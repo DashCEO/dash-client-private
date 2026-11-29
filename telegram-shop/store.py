@@ -57,6 +57,7 @@ class Delivery:
     user_id: int
     chat_id: int
     document_sent: bool
+    repair_sent: bool
     instructions_sent: bool
 
 
@@ -114,6 +115,7 @@ class Store:
                 chat_id INTEGER NOT NULL,
                 admin_grant INTEGER NOT NULL DEFAULT 0,
                 document_sent INTEGER NOT NULL DEFAULT 0,
+                repair_sent INTEGER NOT NULL DEFAULT 0,
                 instructions_sent INTEGER NOT NULL DEFAULT 0,
                 failures INTEGER NOT NULL DEFAULT 0,
                 retry_at INTEGER NOT NULL DEFAULT 0
@@ -127,6 +129,13 @@ class Store:
             );
             """
         )
+        entitlement_columns = {
+            column["name"] for column in self.db.execute("PRAGMA table_info(entitlements)")
+        }
+        if "repair_sent" not in entitlement_columns:
+            self.db.execute(
+                "ALTER TABLE entitlements ADD COLUMN repair_sent INTEGER NOT NULL DEFAULT 0"
+            )
         with self._transaction():
             columns = {column["name"] for column in self.db.execute("PRAGMA table_info(users)")}
             if "language" not in columns:
@@ -440,14 +449,14 @@ class Store:
 
     def pending_deliveries(self, now=None):
         rows = self.db.execute(
-            "SELECT user_id,chat_id,document_sent,instructions_sent FROM entitlements "
-            "WHERE (document_sent=0 OR instructions_sent=0) AND retry_at<=? "
+            "SELECT user_id,chat_id,document_sent,repair_sent,instructions_sent FROM entitlements "
+            "WHERE (document_sent=0 OR repair_sent=0 OR instructions_sent=0) AND retry_at<=? "
             "ORDER BY retry_at,user_id LIMIT 50",
             (self._now(now),),
         ).fetchall()
         return [
             Delivery(row["user_id"], row["chat_id"], bool(row["document_sent"]),
-                     bool(row["instructions_sent"]))
+                     bool(row["repair_sent"]), bool(row["instructions_sent"]))
             for row in rows
         ]
 
@@ -455,6 +464,13 @@ class Store:
         with self._transaction():
             self.db.execute(
                 "UPDATE entitlements SET document_sent=1,failures=0,retry_at=0 WHERE user_id=?",
+                (user_id,),
+            )
+
+    def mark_repair_sent(self, user_id):
+        with self._transaction():
+            self.db.execute(
+                "UPDATE entitlements SET repair_sent=1,failures=0,retry_at=0 WHERE user_id=?",
                 (user_id,),
             )
 
@@ -481,7 +497,7 @@ class Store:
     def retry_delivery(self, user_id, chat_id):
         with self._transaction():
             result = self.db.execute(
-                "UPDATE entitlements SET chat_id=?,document_sent=0,instructions_sent=0,"
+                "UPDATE entitlements SET chat_id=?,document_sent=0,repair_sent=0,instructions_sent=0,"
                 "failures=0,retry_at=0 WHERE user_id=?",
                 (chat_id, user_id),
             )
