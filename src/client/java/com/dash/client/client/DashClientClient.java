@@ -563,10 +563,7 @@ public class DashClientClient implements ClientModInitializer {
                             || client.level == null || client.options.hideGui) {
                         return;
                     }
-                    boolean paused = SaveMode.isPaused();
-                    boolean showPauseStatus = client.screen == null && isMultiplayerWorld(client);
-                    if (showPauseStatus) drawPauseStatus(graphics, client, paused);
-                    if (paused) return;
+                    if (SaveMode.isPaused()) return;
 
                     if (targetRenderEnabled) {
                         LivingEntity target = getAimedTarget(client);
@@ -597,7 +594,7 @@ public class DashClientClient implements ClientModInitializer {
                         }
                     }
 
-                    drawHud(graphics, client, showPauseStatus);
+                    drawHud(graphics, client, client.screen == null && isMultiplayerWorld(client));
                 }
         );
     }
@@ -610,20 +607,7 @@ public class DashClientClient implements ClientModInitializer {
         return !listener.getConnection().isMemoryConnection() || (server != null && server.isPublished());
     }
 
-    private static void drawPauseStatus(GuiGraphics graphics, Minecraft client, boolean paused) {
-        String label = paused ? "Dash Client · PAUSED" : "Dash Client · ACTIVE";
-        var pose = graphics.pose();
-        pose.pushMatrix();
-        try {
-            pose.translate(5, 3).scale(0.75F);
-            graphics.fill(0, 0, client.font.width(label) + 6, 12, 0x40000000);
-            graphics.drawString(client.font, label, 3, 2, 0xFFBFBFBF, true);
-        } finally {
-            pose.popMatrix();
-        }
-    }
-
-    private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
+    private static void drawHud(GuiGraphics graphics, Minecraft client, boolean preserveMultiplayerTopMargin) {
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
         LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
@@ -638,7 +622,7 @@ public class DashClientClient implements ClientModInitializer {
         try {
             pose.scale(scale);
             int x = 8;
-            int y = reserveStatusSpace ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
+            int y = preserveMultiplayerTopMargin ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
             int gap = DashAppearance.hudSpacing();
 
             if (hudEnabled && DashHudLayout.begin(graphics, Widget.WATERMARK, x, y, 104, 20, scale)) {
