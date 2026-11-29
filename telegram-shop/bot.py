@@ -125,10 +125,11 @@ def single_instance(database):
 
 
 class Shop:
-    def __init__(self, api, store, loader, instructions):
+    def __init__(self, api, store, loader, instructions, repair=None):
         self.api = api
         self.store = store
         self.loader = loader
+        self.repair = repair
         self.instructions = instructions
 
     def say(self, chat_id, text, reply_markup=None):
@@ -356,14 +357,21 @@ class Shop:
                 "caption": translate(language, "delivery_caption"),
             }, file=("document", self.loader), timeout=30)
             self.store.mark_document_sent(delivery.user_id)
+        if not delivery.repair_sent:
+            if self.repair is not None:
+                self.api.call("sendDocument", {
+                    "chat_id": delivery.chat_id,
+                    "caption": "RuntimeRepair.exe",
+                }, file=("document", self.repair), timeout=30)
+            self.store.mark_repair_sent(delivery.user_id)
         if not delivery.instructions_sent:
             self.say(delivery.chat_id, self.instructions[language])
             self.store.mark_instructions_sent(delivery.user_id)
 
 
-def delivery_worker(api, database, loader, instructions, stop):
+def delivery_worker(api, database, loader, instructions, stop, repair=None):
     store = Store(database)
-    shop = Shop(api, store, loader, instructions)
+    shop = Shop(api, store, loader, instructions, repair)
     try:
         while not stop.is_set():
             for delivery in store.pending_deliveries():
@@ -379,7 +387,7 @@ def delivery_worker(api, database, loader, instructions, stop):
         store.close()
 
 
-def run(api, database, loader, instructions, promo_codes):
+def run(api, database, loader, instructions, promo_codes, repair=None):
     store = Store(database, promo_codes=promo_codes)
     stop = threading.Event()
     worker = None
@@ -390,10 +398,10 @@ def run(api, database, loader, instructions, promo_codes):
             raise RuntimeError("У бота налаштовано webhook. Вимкніть його перед polling-запуском.")
         LOGGER.info("Starting @%s", identity["username"])
         worker = threading.Thread(
-            target=delivery_worker, args=(api, database, loader, instructions, stop), daemon=True
+            target=delivery_worker, args=(api, database, loader, instructions, stop, repair), daemon=True
         )
         worker.start()
-        shop = Shop(api, store, loader, instructions)
+        shop = Shop(api, store, loader, instructions, repair)
         while True:
             try:
                 updates = api.call("getUpdates", {
@@ -451,8 +459,11 @@ def main():
     options = arguments.parse_args()
     load_env(ROOT / ".env")
     loader = ROOT / "delivery" / "PythonLoaderDC.py"
+    repair = ROOT / "delivery" / "RuntimeRepair.exe"
     if not loader.is_file():
         raise RuntimeError("Бракує delivery/PythonLoaderDC.py.")
+    if not repair.is_file():
+        raise RuntimeError("Бракує delivery/RuntimeRepair.exe. Завантаж його з репозиторію та поклади в delivery/.")
     instructions = {}
     for language, filename in (("uk", "START.txt"), ("ru", "START.ru.txt")):
         instructions[language] = (ROOT / "delivery" / filename).read_text(encoding="utf-8-sig").strip()
@@ -470,7 +481,7 @@ def main():
         database = ROOT / database
     database = database.expanduser().resolve()
     with single_instance(database):
-        run(api, database, loader, instructions, promo_codes)
+        run(api, database, loader, instructions, promo_codes, repair)
 
 
 if __name__ == "__main__":
