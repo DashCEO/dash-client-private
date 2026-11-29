@@ -45,7 +45,6 @@ TEXT = {
         "invoice_description": "Лоадер та інструкція. Одиночна гра. Замовлення {order}.",
         "already_owned": "Покупка доступна. Натисни «Моя покупка».",
         "redelivery": "Надсилаю комплект.",
-        "admin": "Адміністратор • 0 XTR. Надсилаю комплект.",
         "not_owned": "Спочатку натисни «Оплата».",
         "promo_hint": "Щоб використати промокод скористайтесь командою /promo promocode",
         "promo_invalid": "Промокод недійсний. Перевір код і повтори команду /promo.",
@@ -53,7 +52,7 @@ TEXT = {
         "choose_language": "Обери мову / Выбери язык",
         "language_changed": "Мова — українська 🇺🇦",
         "menu_hint": "Обери дію в меню.",
-        "support": "Питання щодо оплати й повернень — адміністратору.",
+        "support": "Зв’язатися з адміністратором — {admin}.",
         "contact_admin": "Написати адміністратору",
         "admin_only": "Команда для адміністратора.",
         "refund_missing": "Вкажи номер оплаченого замовлення після /refund.",
@@ -85,7 +84,6 @@ TEXT = {
         "invoice_description": "Лоадер и инструкция. Одиночная игра. Заказ {order}.",
         "already_owned": "Покупка доступна. Нажми «Моя покупка».",
         "redelivery": "Отправляю комплект.",
-        "admin": "Администратор • 0 XTR. Отправляю комплект.",
         "not_owned": "Сначала нажми «Оплата».",
         "promo_hint": "Чтобы использовать промокод, воспользуйтесь командой /promo promocode",
         "promo_invalid": "Промокод недействителен. Проверь код и повтори команду /promo.",
@@ -93,7 +91,7 @@ TEXT = {
         "choose_language": "Обери мову / Выбери язык",
         "language_changed": "Язык — русский 🇷🇺",
         "menu_hint": "Выбери действие в меню.",
-        "support": "Вопросы об оплате и возвратах — администратору.",
+        "support": "Связаться с администратором — {admin}.",
         "contact_admin": "Написать администратору",
         "admin_only": "Команда для администратора.",
         "refund_missing": "Укажи номер оплаченного заказа после /refund.",
@@ -120,6 +118,11 @@ def menu(language):
         "resize_keyboard": True,
         "is_persistent": True,
     }
+
+
+def purchase_button(language):
+    labels = LABELS.get(language, LABELS["uk"])
+    return {"inline_keyboard": [[{"text": labels["download"], "callback_data": "download"}]]}
 
 
 def button_action(text):

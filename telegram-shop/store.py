@@ -10,8 +10,8 @@ from pathlib import Path
 
 
 ADMIN_ID = 6662507956
-BASE_PRICE = 99
-PROMO_PRICE = 84
+BASE_PRICE = 116
+PROMO_PRICE = (BASE_PRICE * 85 + 50) // 100
 ORDER_LIFETIME = 30 * 60
 LANGUAGES = {"uk", "ru"}
 CHECKOUT_ERRORS = {
@@ -131,6 +131,17 @@ class Store:
             columns = {column["name"] for column in self.db.execute("PRAGMA table_info(users)")}
             if "language" not in columns:
                 self.db.execute("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'uk'")
+            # Remove the retired free grant while preserving a real, unrefunded purchase.
+            self.db.execute(
+                "DELETE FROM entitlements WHERE user_id=? AND admin_grant=1 AND NOT EXISTS ("
+                "SELECT 1 FROM payments p JOIN orders o ON p.order_id=o.id "
+                "WHERE o.user_id=entitlements.user_id AND o.amount>0 AND p.refunded=0)",
+                (ADMIN_ID,),
+            )
+            self.db.execute(
+                "UPDATE entitlements SET admin_grant=0 WHERE user_id=? AND admin_grant=1",
+                (ADMIN_ID,),
+            )
 
     def close(self):
         self.db.close()
@@ -320,7 +331,9 @@ class Store:
                     return None
                 if order["expires_at"] > now:
                     return "Попередній платіж уже обробляється."
-            if order["status"] != "pending" or order["expires_at"] <= now:
+            current_amount = PROMO_PRICE if order["promo"] else BASE_PRICE
+            if (order["status"] != "pending" or order["expires_at"] <= now
+                    or order["amount"] != current_amount):
                 return "Рахунок застарів."
             self.db.execute(
                 "UPDATE orders SET status='checkout',checkout_at=?,checkout_id=? WHERE id=?",
@@ -328,12 +341,11 @@ class Store:
             )
         return None
 
-    def _grant(self, user_id, chat_id, admin=False):
+    def _grant(self, user_id, chat_id):
         self.db.execute(
-            "INSERT INTO entitlements(user_id,chat_id,admin_grant) VALUES (?,?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,"
-            "admin_grant=MAX(entitlements.admin_grant,excluded.admin_grant)",
-            (user_id, chat_id, int(admin)),
+            "INSERT INTO entitlements(user_id,chat_id) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id",
+            (user_id, chat_id),
         )
 
     def accept_payment(self, payload, user_id, currency, amount, charge_id, now=None):
@@ -374,14 +386,6 @@ class Store:
             self.db.execute("UPDATE orders SET status='paid' WHERE id=?", (order["id"],))
             self._grant(user_id, order["chat_id"])
         return PaymentResult(order["id"], False, already_owned, charge_id)
-
-    def grant_admin(self, user_id, chat_id):
-        if user_id != ADMIN_ID:
-            raise StoreError(
-                "Безкоштовний доступ доступний тільки адміністратору.", key="admin_only"
-            )
-        with self._transaction():
-            self._grant(user_id, chat_id, admin=True)
 
     def _refund_receipt(self, order_id, charge_id):
         order = self.get_order(order_id)

@@ -69,7 +69,7 @@ class BotTests(unittest.TestCase):
         invoice = next(data for name, data, _ in self.api.calls if name == "sendInvoice")
         self.assertEqual(invoice["currency"], "XTR")
         self.assertEqual(invoice["provider_token"], "")
-        self.assertEqual(invoice["prices"], [{"label": "Dash Client", "amount": 84}])
+        self.assertEqual(invoice["prices"], [{"label": "Dash Client", "amount": 99}])
         self.assertTrue(invoice["start_parameter"])
         self.assertLessEqual(len(invoice["payload"].encode()), 128)
         self.assertFalse(self.store.entitlement(123))
@@ -79,7 +79,7 @@ class BotTests(unittest.TestCase):
             self.shop.message(self.message(message))
         replies = [params["text"] for name, params, _ in self.api.calls if name == "sendMessage"]
         self.assertIn("Промокод недійсний", replies[1])
-        self.assertIn("84 XTR", replies[-1])
+        self.assertIn("99 XTR", replies[-1])
         self.assertNotIn("TEST15-CHECK", "\n".join(replies))
         self.assertNotIn("WRONG-CODE", "\n".join(replies))
 
@@ -146,12 +146,62 @@ class BotTests(unittest.TestCase):
         self.assertEqual([name for name, *_ in self.api.calls], ["sendDocument", "sendMessage"])
         self.assertTrue(self.store.get_order(order.id).charge_id)
 
-    def test_admin_is_free_without_invoice(self):
+    def test_admin_pays_regular_price_and_can_use_promo(self):
         self.shop.message(self.message("/pay", ADMIN_ID))
-        self.assertTrue(self.store.entitlement(ADMIN_ID))
         self.assertFalse(any(name == "sendInvoice" for name, *_ in self.api.calls))
-        self.shop.message(self.message("/pay", 6662507955))
-        self.assertFalse(self.store.entitlement(6662507955))
+        self.assertIn("Приймаю умови", self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["text"])
+        self.store.accept_terms(ADMIN_ID)
+        self.shop.message(self.message("/pay", ADMIN_ID))
+        self.assertEqual(self.api.calls[-1][0], "sendInvoice")
+        self.assertEqual(self.api.calls[-1][1]["prices"][0]["amount"], 116)
+        self.shop.message(self.message("/promo TEST15-CHECK", ADMIN_ID))
+        self.assertIn("99 XTR", self.api.calls[-1][1]["text"])
+        self.shop.message(self.message("/pay", ADMIN_ID))
+        self.assertEqual(self.api.calls[-1][0], "sendInvoice")
+        self.assertEqual(self.api.calls[-1][1]["prices"][0]["amount"], 99)
+        self.assertFalse(self.store.entitlement(ADMIN_ID))
+        self.assertFalse(self.store.pending_deliveries())
+
+    def test_admin_can_still_refund_paid_orders(self):
+        order = self.paid_order()
+        self.shop.message(self.message(f"/refund {order.id}", user=123))
+        self.assertNotIn("refundStarPayment", [name for name, *_ in self.api.calls])
+        self.shop.message(self.message(f"/refund {order.id}", user=ADMIN_ID))
+        self.assertEqual(self.api.calls[-2][0], "refundStarPayment")
+        self.assertEqual(self.store.get_order(order.id).status, "refunded")
+        self.assertFalse(self.store.entitlement(123))
+
+    def test_support_links_to_requested_admin_in_both_languages(self):
+        for language, command in (("uk", "/support"), ("ru", "/paysupport")):
+            with self.subTest(language=language):
+                self.store.set_language(123, language)
+                self.shop.message(self.message(command))
+                method, params, _ = self.api.calls[-1]
+                self.assertEqual(method, "sendMessage")
+                self.assertIn("@DashClientCEO", params["text"])
+                self.assertEqual(params["reply_markup"]["inline_keyboard"][0][0]["url"],
+                                 "https://t.me/DashClientCEO")
+
+    def test_my_purchase_button_resends_previously_delivered_loader(self):
+        self.paid_order()
+        self.shop.deliver(self.store.pending_deliveries()[0])
+        self.assertFalse(self.store.pending_deliveries())
+        for language in ("uk", "ru"):
+            with self.subTest(language=language):
+                self.store.set_language(123, language)
+                self.shop.message(self.message("/buy"))
+                button = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]
+                self.assertEqual(button, {"text": "📥 Моя покупка", "callback_data": "download"})
+                self.shop.callback({
+                    "id": "my-purchase", "from": {"id": 123}, "data": button["callback_data"],
+                    "message": {"chat": {"id": 123, "type": "private"}},
+                })
+                delivery, = self.store.pending_deliveries()
+                self.assertFalse(delivery.document_sent)
+                self.shop.deliver(delivery)
+                self.assertEqual(self.api.calls[-2][0], "sendDocument")
+                self.assertEqual(self.api.calls[-2][2], ("document", self.loader))
+                self.assertFalse(self.store.pending_deliveries())
 
     def test_failed_instruction_delivery_does_not_resend_document(self):
         self.paid_order()
@@ -171,22 +221,28 @@ class BotTests(unittest.TestCase):
             "from": {"id": 123}, "chat": {"id": 123, "type": "private"},
             "successful_payment": {
                 "invoice_payload": order.payload, "currency": "XTR",
-                "total_amount": 99, "telegram_payment_charge_id": "charge1",
+                "total_amount": order.amount, "telegram_payment_charge_id": "charge1",
             },
         })
         self.assertEqual(self.store.pending_deliveries(), [])
 
     def test_download_before_payment_does_not_send_loader(self):
-        self.shop.message(self.message("/download"))
+        for user_id in (123, ADMIN_ID):
+            self.shop.message(self.message("/download", user_id))
+            self.shop.callback({
+                "id": "unpaid", "from": {"id": user_id}, "data": "download",
+                "message": {"chat": {"id": user_id, "type": "private"}},
+            })
         self.assertEqual(self.store.pending_deliveries(), [])
         self.assertFalse(any(name == "sendDocument" for name, *_ in self.api.calls))
 
-    def test_group_and_foreign_callback_cannot_grant_admin(self):
+    def test_group_and_foreign_callback_cannot_start_purchase(self):
         self.shop.message({"from": {"id": ADMIN_ID}, "chat": {"id": -5, "type": "group"}, "text": "/pay"})
         self.shop.callback({
             "id": "wrong", "from": {"id": 123}, "data": "agree",
             "message": {"chat": {"id": ADMIN_ID, "type": "private"}},
         })
+        self.assertNotIn("sendInvoice", [name for name, *_ in self.api.calls])
         self.assertFalse(self.store.entitlement(ADMIN_ID))
         self.assertFalse(self.store.has_accepted_terms(123))
 
@@ -196,7 +252,7 @@ class BotTests(unittest.TestCase):
             "from": {"id": 123}, "chat": {"id": 123, "type": "private"},
             "refunded_payment": {
                 "invoice_payload": order.payload, "currency": "XTR",
-                "total_amount": 99, "telegram_payment_charge_id": "charge1",
+                "total_amount": order.amount, "telegram_payment_charge_id": "charge1",
             },
         })
         self.assertFalse(self.store.entitlement(123))

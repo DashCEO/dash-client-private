@@ -1,4 +1,9 @@
-"""Launch Dash Client directly with local Minecraft 1.21.11 and Java 25."""
+"""Launch Dash Client for Windows/TLauncher Minecraft 1.21.11.
+
+JAR завантажується з GitHub у пам'ять з індикатором прогресу, перевіряється
+за SHA-256, тимчасово записується в %TEMP% і видаляється після виходу з гри.
+Підтримується профіль TLauncher "Fabric 1.21.11".
+"""
 
 import argparse
 import hashlib
@@ -10,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import winreg
 import zipfile
 from contextlib import contextmanager
@@ -28,7 +34,6 @@ LATEST_PAGE = f"{REPOSITORY_URL}/releases/latest"
 MINECRAFT_VERSION = "1.21.11"
 FABRIC_VERSION = "0.19.5"
 MAVEN = "https://maven.fabricmc.net"
-INSTALL_JAR_NAME = "dash-client-1.0.0.jar"
 DOWNLOAD_HOSTS = {
     "api.github.com",
     "github.com",
@@ -143,7 +148,7 @@ def read_release_page():
         prefix = f"/{REPOSITORY}/releases/tag/"
         if page.hostname != "github.com" or not page.path.startswith(prefix):
             raise DashError("Сторінка GitHub не вказує на стабільний реліз.")
-        version = tag_version(page.path[len(prefix) :])
+        version = tag_version(page.path[len(prefix):])
         body = metadata_body(response).decode("utf-8")
 
     expected_name = f"dash-client-{version}.jar"
@@ -181,7 +186,7 @@ def jar_version(path, verify_archive=False):
             MINECRAFT_VERSION,
             f"~{MINECRAFT_VERSION}",
         ):
-            raise DashError("Цей JAR не призначений для Minecraft 1.21.11.")
+            raise DashError(f"Цей JAR не призначений для Minecraft {MINECRAFT_VERSION}.")
         version = mod.get("version")
         version_key(version)
         if verify_archive and archive.testzip() is not None:
@@ -197,84 +202,89 @@ def file_hash(path):
     return checksum.hexdigest()
 
 
-def download_jar(url, destination, size, sha256, dash_version=None):
-    destination.parent.mkdir(parents=True, exist_ok=True)
+def fetch_jar_bytes(url, size, sha256):
+    """Завантажує JAR у пам'ять із видимим прогресом і перевіркою SHA-256."""
+    payload = bytearray()
+    checksum = hashlib.sha256()
+    started = time.monotonic()
+    last_report = 0.0
+    print(f"Підключаюся до GitHub. Розмір JAR: {size / 1024 / 1024:.1f} MB.", flush=True)
+    with request_url(url, "application/octet-stream", 60) as response:
+        while True:
+            chunk = response.read(BUFFER_SIZE)
+            if not chunk:
+                break
+            payload.extend(chunk)
+            downloaded = len(payload)
+            if downloaded > size:
+                raise DashError("GitHub повернув завеликий файл.")
+            checksum.update(chunk)
+            now = time.monotonic()
+            if now - last_report >= 0.5 or downloaded == size:
+                percent = downloaded * 100 / size
+                elapsed = max(now - started, 0.001)
+                speed = downloaded / elapsed / 1024 / 1024
+                print(
+                    f"\rЗавантажено: {downloaded / 1024 / 1024:.1f} / "
+                    f"{size / 1024 / 1024:.1f} MB ({percent:.1f}%) — {speed:.1f} MB/s",
+                    end="",
+                    flush=True,
+                )
+                last_report = now
+    print("", flush=True)
+    if len(payload) != size or checksum.hexdigest() != sha256:
+        raise DashError("Розмір або SHA-256 не збігається. Спробуй запустити ще раз.")
+    return bytes(payload)
+
+
+def resolve_release_jar():
+    """Повертає (Release, bytes) — JAR у RAM, на диску нічого не залишається."""
+    release = latest_release()
+    print(f"Знайдено реліз {release.version}. Завантажую в пам'ять...", flush=True)
+    data = fetch_jar_bytes(release.url, release.size, release.sha256)
+    # Швидка перевірка, що це справді Dash Client (zip без розпакування на диск).
+    with tempfile.SpooledTemporaryFile(max_size=BUFFER_SIZE) as spool:
+        spool.write(data)
+        spool.seek(0)
+        with zipfile.ZipFile(spool) as archive:
+            metadata = archive.getinfo("fabric.mod.json")
+            if metadata.file_size > 64 * 1024:
+                raise DashError("Метадані Fabric у JAR завеликі.")
+            mod = json.loads(archive.read(metadata))
+        if not isinstance(mod, dict) or mod.get("id") != "dash-client":
+            raise DashError("Отриманий JAR не є Dash Client.")
+        if version_key(mod.get("version")) != version_key(release.version):
+            raise DashError("Версія у JAR не відповідає тегу релізу.")
+    print(f"JAR {release.version} перевірено (SHA-256 OK), тримаю в RAM.", flush=True)
+    return release, data
+
+
+def download_to(path, url, size, digest):
+    """Скачує залежність (Fabric API/Sodium/бібліотеки) на диск — вони статичні."""
     stage = None
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with tempfile.NamedTemporaryFile(
-            mode="wb", dir=destination.parent, prefix=".dash-download-", suffix=".part", delete=False
+            mode="wb", dir=path.parent, prefix=".dash-download-", suffix=".part", delete=False
         ) as target:
             stage = Path(target.name)
             downloaded = 0
             checksum = hashlib.sha256()
-            print(f"Завантажую {destination.name} ({size / BUFFER_SIZE:.1f} МБ).", flush=True)
             with request_url(url, "application/octet-stream", 30) as response:
                 for chunk in iter(lambda: response.read(BUFFER_SIZE), b""):
                     downloaded += len(chunk)
                     if downloaded > size:
-                        raise DashError(f"Сервер повернув завеликий файл: {destination.name}.")
+                        raise DashError(f"Сервер повернув завеликий файл: {path.name}.")
                     target.write(chunk)
                     checksum.update(chunk)
             target.flush()
             os.fsync(target.fileno())
-        if downloaded != size or checksum.hexdigest() != sha256:
-            raise DashError(f"Розмір або SHA-256 не збігається: {destination.name}.")
-        if dash_version is not None and jar_version(stage) != dash_version:
-            raise DashError("Версія у завантаженому JAR не відповідає тегу релізу.")
-        try:
-            os.replace(stage, destination)
-        except PermissionError as error:
-            raise DashError("JAR зайнятий або недоступний. Закрий Minecraft і повтори.") from error
+        if downloaded != size or checksum.hexdigest() != digest:
+            raise DashError(f"Розмір або SHA-256 не збігається: {path.name}.")
+        os.replace(stage, path)
     finally:
         if stage is not None:
             stage.unlink(missing_ok=True)
-
-
-JAR_ERRORS = (DashError, OSError, ValueError, KeyError, zipfile.BadZipFile)
-UPDATE_ERRORS = JAR_ERRORS + (HTTPException,)
-
-
-def ensure_jar(installed_jar, update_only):
-    installed = None
-    if installed_jar.exists():
-        try:
-            installed = jar_version(installed_jar)
-        except JAR_ERRORS as error:
-            print(f"Локальний JAR не пройшов перевірку: {error}")
-    print(f"Встановлена версія: {installed or 'відсутня або пошкоджена'}.")
-
-    try:
-        release = latest_release()
-    except UPDATE_ERRORS as error:
-        print(f"Остання доступна версія: не вдалося перевірити ({error}).")
-        if installed is None or update_only:
-            raise DashError("Перевірка релізу не завершилася.") from error
-        jar_version(installed_jar, verify_archive=True)
-        print(f"Запускаю наявний локальний JAR {installed}.")
-        return
-
-    print(f"Остання доступна версія: {release.version}.")
-    if installed is not None:
-        if version_key(installed) > version_key(release.version):
-            jar_version(installed_jar, verify_archive=True)
-            print("Локальна версія новіша. Залишаю її.")
-            return
-        if (
-            installed == release.version
-            and installed_jar.stat().st_size == release.size
-            and file_hash(installed_jar) == release.sha256
-        ):
-            print("Версія актуальна. JAR повторно не завантажується.")
-            return
-
-    try:
-        download_jar(release.url, installed_jar, release.size, release.sha256, release.version)
-        print(f"Встановлено {release.version}. SHA-256 перевірено.")
-    except UPDATE_ERRORS as error:
-        if installed is None or installed == release.version or update_only:
-            raise
-        jar_version(installed_jar, verify_archive=True)
-        print(f"Оновлення не встановлено ({error}). Використовую версію {installed}.")
 
 
 # Byte-identical to the Fabric/Sodium stack used by the verified RTX profile.
@@ -306,7 +316,7 @@ def cached_dependency(destination, url, size, digest):
         or destination.stat().st_size != size
         or file_hash(destination) != digest
     ):
-        download_jar(url, destination, size, digest)
+        download_to(destination, url, size, digest)
     return destination.resolve()
 
 
@@ -386,6 +396,7 @@ def find_java():
 
 
 def find_minecraft():
+    """Знаходить звичайний або TLauncher-профіль Minecraft 1.21.11."""
     configured = os.environ.get("DASH_MINECRAFT_HOME")
     if configured:
         candidates = [Path(configured)]
@@ -407,17 +418,34 @@ def find_minecraft():
         candidates.append(Path.home() / "Desktop" / ".minecraft")
 
     for home in dict.fromkeys(candidates):
-        version = home / "versions" / MINECRAFT_VERSION
-        if all((version / f"{MINECRAFT_VERSION}.{extension}").is_file() for extension in ("json", "jar")):
-            return home.resolve()
+        versions = home / "versions"
+        # У друга TLauncher створив саме "Fabric 1.21.11".
+        for folder_name in (MINECRAFT_VERSION, f"Fabric {MINECRAFT_VERSION}"):
+            version_dir = versions / folder_name
+            profile = version_dir / f"{folder_name}.json"
+            client = version_dir / f"{folder_name}.jar"
+            if profile.is_file() and client.is_file():
+                try:
+                    metadata = json.loads(profile.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    continue
+                if (isinstance(metadata, dict)
+                        and metadata.get("id") in (MINECRAFT_VERSION, f"Fabric {MINECRAFT_VERSION}")
+                        and metadata.get("mainClass") in (
+                            "net.minecraft.client.main.Main",
+                            "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                        )):
+                    return home.resolve(), version_dir.resolve()
     raise DashError(
-        f"Не знайдено встановлений Minecraft {MINECRAFT_VERSION}. "
-        "Запусти цю версію в Minecraft Launcher або задай DASH_MINECRAFT_HOME."
+        f"Не знайдено профіль Minecraft/TLauncher {MINECRAFT_VERSION}. "
+        "Переконайся, що версія Fabric 1.21.11 встановлена в TLauncher."
     )
 
 
 def is_windows_library(library):
-    if library.get("name", "").endswith((":natives-windows-x86", ":natives-windows-arm64")):
+    name = library.get("name", "")
+    # Нативні JAR-файли додаємо в окрему папку, не в Java classpath.
+    if ":natives-" in name or name.endswith((":natives-windows-x86", ":natives-windows-arm64")):
         return False
     rules = library.get("rules")
     if not rules:
@@ -425,7 +453,9 @@ def is_windows_library(library):
     allowed = False
     for rule in rules:
         operating_system = rule.get("os", {})
-        if rule.get("features") or operating_system.get("name", "windows") != "windows":
+        if rule.get("features"):
+            continue
+        if operating_system.get("name") not in (None, "windows"):
             continue
         if operating_system.get("arch") and not re.search(operating_system["arch"], "amd64"):
             continue
@@ -437,15 +467,121 @@ def is_windows_library(library):
     return allowed
 
 
-def minecraft_layout(home):
-    version_dir = home / "versions" / MINECRAFT_VERSION
-    profile = version_dir / f"{MINECRAFT_VERSION}.json"
+def _maven_library_path(name):
+    """Перетворює Maven coordinate на шлях у .minecraft/libraries."""
+    if not isinstance(name, str):
+        return None
+    coordinate, _, extension = name.partition("@")
+    parts = coordinate.split(":")
+    if len(parts) not in (3, 4):
+        return None
+    group, artifact, version = parts[:3]
+    classifier = parts[3] if len(parts) == 4 else None
+    if not all(parts[:3]) or (classifier and classifier.startswith("natives-")):
+        return None
+    extension = extension or "jar"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", extension):
+        return None
+    filename = f"{artifact}-{version}" + (f"-{classifier}" if classifier else "") + f".{extension}"
+    return Path(*group.split(".")) / artifact / version / filename
+
+
+def _pe_machine(data):
+    """Повертає PE machine DLL: 0x8664 для x64, 0x14c для x86."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        return None
+    pe_offset = int.from_bytes(data[0x3C:0x40], "little")
+    if pe_offset < 64 or pe_offset + 6 > len(data):
+        return None
+    if data[pe_offset:pe_offset + 4] != b"PE\0\0":
+        return None
+    return int.from_bytes(data[pe_offset + 4:pe_offset + 6], "little")
+
+
+def _archive_dlls_are_x64(archive_path):
+    """Перевіряє, що всі DLL у native JAR мають архітектуру AMD64."""
+    found = False
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            for member in archive.infolist():
+                if not Path(member.filename).name.lower().endswith(".dll"):
+                    continue
+                found = True
+                with archive.open(member) as source:
+                    if _pe_machine(source.read(4096)) != 0x8664:
+                        return False
+    except (OSError, zipfile.BadZipFile):
+        return False
+    return found
+
+
+def _native_library_file(home, library):
+    downloads = library.get("downloads", {})
+    natives = library.get("natives", {})
+    native_key = natives.get("windows") if isinstance(natives, dict) else None
+    classifiers = downloads.get("classifiers", {})
+    candidates = []
+
+    # Для 64-бітної Java ніколи не беремо natives-windows-x86 або ARM.
+    if native_key and isinstance(classifiers, dict):
+        classifier = native_key.replace("${arch}", "64")
+        if "x86" not in classifier.lower() and "arm" not in classifier.lower():
+            info = classifiers.get(classifier)
+            if isinstance(info, dict) and info.get("path"):
+                relative = Path(info["path"])
+                if not relative.is_absolute() and ".." not in relative.parts:
+                    candidate = home / "libraries" / relative
+                    if candidate.is_file():
+                        candidates.append(candidate)
+
+    coordinate = library.get("name", "")
+    if isinstance(coordinate, str):
+        parts = coordinate.split("@", 1)[0].split(":")
+        if len(parts) >= 3:
+            group, artifact, version = parts[:3]
+            classifier = parts[3] if len(parts) >= 4 else native_key
+            if classifier and "natives-windows" in classifier and "x86" not in classifier.lower() and "arm" not in classifier.lower():
+                candidate = (home / "libraries" / Path(*group.split(".")) / artifact / version
+                             / f"{artifact}-{version}-{classifier}.jar")
+                if candidate.is_file():
+                    candidates.append(candidate)
+            if native_key:
+                classifier = native_key.replace("${arch}", "64")
+                if "x86" not in classifier.lower() and "arm" not in classifier.lower():
+                    candidate = (home / "libraries" / Path(*group.split(".")) / artifact / version
+                                 / f"{artifact}-{version}-{classifier}.jar")
+                    if candidate.is_file():
+                        candidates.append(candidate)
+
+            # TLauncher іноді не додає natives у JSON. Перевіряємо лише
+            # нейтральний Windows classifier та x86_64, ніколи не x86/ARM.
+            if group == "org.lwjgl":
+                version_dir = home / "libraries" / Path(*group.split(".")) / artifact / version
+                for safe_classifier in ("natives-windows", "natives-windows-x86_64"):
+                    candidate = version_dir / f"{artifact}-{version}-{safe_classifier}.jar"
+                    if candidate.is_file():
+                        candidates.append(candidate)
+
+    for candidate in dict.fromkeys(candidates):
+        if ("natives-windows-x86" not in candidate.name.lower()
+                and "natives-windows-arm" not in candidate.name.lower()
+                and _archive_dlls_are_x64(candidate)):
+            return candidate
+    return None
+
+
+def minecraft_layout(home, version_dir):
+    profile = version_dir / f"{version_dir.name}.json"
     metadata = json.loads(profile.read_text(encoding="utf-8-sig"))
+    expected_ids = (MINECRAFT_VERSION, f"Fabric {MINECRAFT_VERSION}")
     if (not isinstance(metadata, dict)
-            or metadata.get("id") != MINECRAFT_VERSION
-            or metadata.get("mainClass") != "net.minecraft.client.main.Main"
+            or metadata.get("id") not in expected_ids
+            or metadata.get("mainClass") not in (
+                "net.minecraft.client.main.Main",
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            )
             or not isinstance(metadata.get("libraries"), list)):
-        raise DashError(f"Непридатний профіль Minecraft {MINECRAFT_VERSION} {profile}")
+        raise DashError(f"Непридатний профіль Minecraft/TLauncher {profile}")
 
     assets = home / "assets"
     asset_index = str(metadata.get("assetIndex", {}).get("id", ""))
@@ -455,20 +591,45 @@ def minecraft_layout(home):
         raise DashError(f"Відсутні ресурси Minecraft {MINECRAFT_VERSION} у папці {assets}")
 
     classpath = []
+    native_jars = []
     for library in metadata["libraries"]:
+        if not isinstance(library, dict):
+            continue
+
+        # Native JAR збираємо ДО фільтра classpath: DLL потрібні LWJGL окремо.
+        native_file = _native_library_file(home, library)
+        if native_file and native_file not in native_jars:
+            native_jars.append(native_file)
+
+        if not is_windows_library(library):
+            continue
         relative = library.get("downloads", {}).get("artifact", {}).get("path")
-        if not relative or not is_windows_library(library):
+        if not relative:
+            relative = _maven_library_path(library.get("name"))
+        if not relative:
             continue
         location = Path(relative)
         if location.drive or location.root or ".." in location.parts:
-            raise DashError(f"Неприпустимий шлях бібліотеки в профілі Minecraft {relative}")
+            raise DashError(f"Неприпустимий шлях бібліотеки в профілі Minecraft: {relative}")
         file = home / "libraries" / location
+        name = library.get("name", "")
+        if name.startswith(("net.fabricmc:", "org.ow2.asm:", "org.spongepowered:")):
+            continue
         if not file.is_file():
-            raise DashError(f"Відсутня встановлена бібліотека Minecraft {file}")
+            raise DashError(f"Відсутня бібліотека Minecraft: {file}")
         classpath.append(file)
+
     if not classpath:
-        raise DashError(f"У профілі Minecraft немає бібліотек {profile}")
-    classpath.append(version_dir / f"{MINECRAFT_VERSION}.jar")
+        raise DashError(f"У профілі Minecraft немає Java-бібліотек: {profile}")
+    if not native_jars:
+        raise DashError(
+            "Не знайдено Windows native-бібліотеки у профілі TLauncher. "
+            "Запусти Fabric 1.21.11 у TLauncher один раз, потім повтори."
+        )
+
+    client_jar = version_dir / f"{version_dir.name}.jar"
+    if not client_jar.is_file():
+        raise DashError(f"Не знайдено клієнтський JAR: {client_jar}")
 
     log_config = metadata.get("logging", {}).get("client", {}).get("file", {}).get("id")
     logging_file = None
@@ -476,7 +637,7 @@ def minecraft_layout(home):
         path = assets / "log_configs" / log_config
         if path.is_file():
             logging_file = path
-    return assets, asset_index, classpath, logging_file
+    return assets, asset_index, classpath + [client_jar], logging_file, native_jars
 
 
 def _read_mod_id(path):
@@ -552,10 +713,54 @@ def _saved_nickname(path):
     return value if NICKNAME_PATTERN.fullmatch(value) else None
 
 
-def play(java, data_dir, game_dir, minecraft, fabric_libraries, mod_paths):
-    assets, asset_index, minecraft_libraries, logging_file = minecraft
-    native_folder = game_dir / "natives"
-    native_folder.mkdir(parents=True, exist_ok=True)
+def _extract_windows_natives(native_jars, destination):
+    # Прибираємо старі DLL, щоб x86 lwjgl.dll не залишився після попереднього запуску.
+    if destination.exists():
+        for old_dll in destination.glob("*.dll"):
+            try:
+                old_dll.unlink()
+            except OSError as error:
+                raise DashError(f"Не вдалося видалити стару DLL: {old_dll}") from error
+    destination.mkdir(parents=True, exist_ok=True)
+    for archive_path in native_jars:
+        try:
+            with zipfile.ZipFile(archive_path) as archive:
+                for member in archive.infolist():
+                    name = Path(member.filename).name
+                    if not name.lower().endswith(".dll") or not name:
+                        continue
+                    with archive.open(member) as source:
+                        payload = source.read()
+                    machine = _pe_machine(payload)
+                    if machine != 0x8664:
+                        if name.lower() == "lwjgl.dll":
+                            arch = "x86 (32-bit)" if machine == 0x14C else f"невідома (0x{machine or 0:04x})"
+                            raise DashError(
+                                f"Знайдено {arch} {name} у {archive_path.name}; потрібна 64-бітна AMD64 DLL."
+                            )
+                        continue
+                    (destination / name).write_bytes(payload)
+        except DashError:
+            raise
+        except (OSError, zipfile.BadZipFile) as error:
+            raise DashError(f"Не вдалося розпакувати Windows-бібліотеку {archive_path}") from error
+
+    lwjgl = destination / "lwjgl.dll"
+    if not lwjgl.is_file():
+        raise DashError(
+            "Не знайдено 64-бітний lwjgl.dll (AMD64). Потрібен natives-windows або "
+            "natives-windows-x86_64 JAR тієї самої версії, що й основний LWJGL."
+        )
+    if _pe_machine(lwjgl.read_bytes()) != 0x8664:
+        raise DashError("lwjgl.dll не є 64-бітною AMD64-бібліотекою; запуск зупинено.")
+
+
+def play(java, data_dir, game_dir, minecraft, fabric_libraries, dash_jar_path, extra_mods):
+    """dash_jar_path — путь к временному JAR в %TEMP%, extra_mods — статичные моды."""
+    assets, asset_index, minecraft_libraries, logging_file, native_jars = minecraft
+    game_dir.mkdir(parents=True, exist_ok=True)
+    native_folder = game_dir / "dash-natives"
+    _extract_windows_natives(native_jars, native_folder)
     options = game_dir / "options.txt"
     try:
         with options.open("x", encoding="utf-8", newline="\n") as file:
@@ -563,11 +768,12 @@ def play(java, data_dir, game_dir, minecraft, fabric_libraries, mod_paths):
     except FileExistsError:
         pass
 
-    mods = _extra_mods(game_dir, mod_paths)
+    mods = _extra_mods(game_dir, extra_mods)
     jvm = [
         "--enable-native-access=ALL-UNNAMED",
         "-Xmx4G",
         f"-Djava.library.path={native_folder}",
+        f"-Dorg.lwjgl.librarypath={native_folder}",
         f"-Dorg.lwjgl.system.SharedLibraryExtractPath={native_folder}",
         f"-Djna.tmpdir={native_folder}",
         f"-Dio.netty.native.workdir={native_folder}",
@@ -577,8 +783,9 @@ def play(java, data_dir, game_dir, minecraft, fabric_libraries, mod_paths):
         "-Ddash.rtxFpsCap=840",
         "-Ddash.rtxBorderless=true",
     ]
-    if mods:
-        jvm.append(f"-Dfabric.addMods={_java_path_list(mods)}")
+    # Dash JAR грузимо з тимчасового файлу, інші моди — з кешу.
+    add_mods = [dash_jar_path, *mods]
+    jvm.append(f"-Dfabric.addMods={_java_path_list(add_mods)}")
     if logging_file:
         jvm.append(f"-Dlog4j.configurationFile={logging_file}")
 
@@ -610,7 +817,7 @@ def play(java, data_dir, game_dir, minecraft, fabric_libraries, mod_paths):
             "net.fabricmc.loader.impl.launch.knot.KnotClient",
             "--username", nickname or "Player", "--version", MINECRAFT_VERSION,
             "--gameDir", game_dir, "--assetsDir", assets, "--assetIndex", asset_index,
-            "--accessToken", "0", "--versionType", "release", "--disableMultiplayer",
+            "--accessToken", "", "--versionType", "release",
         ]
         argument_file.write_text(
             "\n".join(map(_quote_java_arg, launch)) + "\n", encoding="utf-8", newline="\n"
@@ -640,6 +847,18 @@ def play(java, data_dir, game_dir, minecraft, fabric_libraries, mod_paths):
         print("Нікнейм збережено. Перезапускаю Dash Client.", flush=True)
 
 
+@contextmanager
+def ephemeral_dash_jar(data):
+    """Кладём JAR во временную папку и гарантированно удаляем после выхода."""
+    temp_dir = Path(tempfile.mkdtemp(prefix="dash-client-ram-"))
+    jar_path = temp_dir / "dash-client.jar"
+    try:
+        jar_path.write_bytes(data)
+        yield jar_path
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure") and not stream.isatty():
@@ -657,19 +876,22 @@ def main():
         data_dir.mkdir(parents=True, exist_ok=True)
         data_dir = data_dir.resolve(strict=True)
         java = find_java()
-        minecraft = minecraft_layout(find_minecraft())
+        minecraft_home, minecraft_version_dir = find_minecraft()
+        minecraft = minecraft_layout(minecraft_home, minecraft_version_dir)
         print(f"Папка даних: {data_dir}")
-        installed_jar = data_dir / INSTALL_JAR_NAME
         with profile_lock(data_dir / "run"):
-            ensure_jar(installed_jar, arguments.update_only)
+            # Статичні залежності кешуємо, Dash JAR — тільки в RAM/темп.
             libraries, mods = ensure_runtime(data_dir)
+            release, jar_bytes = resolve_release_jar()
             if arguments.update_only:
+                print(f"Готово: Dash Client {release.version} доступний для запуску (JAR не збережено).")
                 return 0
             game_dir = data_dir / "run" / "rtx-profile"
-            result = play(java, data_dir, game_dir, minecraft, libraries, [installed_jar, *mods])
+            with ephemeral_dash_jar(jar_bytes) as dash_jar:
+                result = play(java, data_dir, game_dir, minecraft, libraries, dash_jar, mods)
         print(f"Minecraft завершився з кодом {result}.")
         return result
-    except UPDATE_ERRORS as error:
+    except (DashError, OSError, ValueError, KeyError, zipfile.BadZipFile, HTTPException) as error:
         print(f"Помилка Dash Client: {error}", file=sys.stderr)
         return 1
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from messages import LANGUAGE_PICKER, button_action, menu, translate
+from messages import LANGUAGE_PICKER, button_action, menu, purchase_button, translate
 from store import ADMIN_ID, BASE_PRICE, CHECKOUT_ERRORS, PROMO_PRICE, Store, StoreError
 
 
@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 LOGGER = logging.getLogger("dash_shop")
 BASE_STARS = BASE_PRICE
 PROMO_STARS = PROMO_PRICE
+SUPPORT_USERNAME = "DashClientCEO"
 
 
 class TelegramError(Exception):
@@ -137,13 +138,11 @@ class Shop:
         return self.api.call("sendMessage", payload)
 
     def price(self, user_id):
-        if user_id == ADMIN_ID:
-            return 0
         return PROMO_STARS if self.store.get_promo(user_id) else BASE_STARS
 
     def show_product(self, user_id, chat_id, language):
         if self.store.entitlement(user_id):
-            self.say(chat_id, translate(language, "already_owned"), menu(language))
+            self.say(chat_id, translate(language, "already_owned"), purchase_button(language))
             return
         self.say(
             chat_id,
@@ -161,13 +160,8 @@ class Shop:
         self.say(chat_id, translate(language, "choose_language"), LANGUAGE_PICKER)
 
     def invoice(self, user_id, chat_id, language):
-        if user_id == ADMIN_ID:
-            self.store.grant_admin(user_id, chat_id)
-            self.say(chat_id, translate(language, "admin"))
-            return
         if self.store.entitlement(user_id):
-            self.store.retry_delivery(user_id, chat_id)
-            self.say(chat_id, translate(language, "redelivery"))
+            self.download(user_id, chat_id, language)
             return
         if not self.store.has_accepted_terms(user_id):
             self.show_terms(chat_id, language)
@@ -177,6 +171,8 @@ class Shop:
         except StoreError as error:
             if error.key == "accept_terms":
                 self.show_terms(chat_id, language)
+            elif error.key == "already_owned":
+                self.say(chat_id, translate(language, "already_owned"), purchase_button(language))
             else:
                 self.say(chat_id, translate(language, error.key or "payment_pending"))
             return
@@ -190,6 +186,16 @@ class Shop:
             "prices": [{"label": "Dash Client", "amount": order.amount}],
             "start_parameter": "dash_purchase",
         })
+
+    def download(self, user_id, chat_id, language):
+        try:
+            self.store.retry_delivery(user_id, chat_id)
+        except StoreError as error:
+            if error.key != "purchase_required":
+                raise
+            self.say(chat_id, translate(language, "not_owned"), menu(language))
+            return
+        self.say(chat_id, translate(language, "redelivery"))
 
     def checkout(self, query):
         user_id = query["from"]["id"]
@@ -297,18 +303,12 @@ class Shop:
         elif command == "/pay" or action == "pay":
             self.invoice(user_id, chat_id, language)
         elif command == "/download" or action == "download":
-            if user_id == ADMIN_ID:
-                self.store.grant_admin(user_id, chat_id)
-            if self.store.entitlement(user_id):
-                self.store.retry_delivery(user_id, chat_id)
-                self.say(chat_id, translate(language, "redelivery"))
-            else:
-                self.say(chat_id, translate(language, "not_owned"), menu(language))
+            self.download(user_id, chat_id, language)
         elif command in ("/paysupport", "/support"):
-            self.say(chat_id, translate(language, "support"), {
+            self.say(chat_id, translate(language, "support", admin=f"@{SUPPORT_USERNAME}"), {
                 "inline_keyboard": [[{
                     "text": translate(language, "contact_admin"),
-                    "url": f"tg://user?id={ADMIN_ID}",
+                    "url": f"https://t.me/{SUPPORT_USERNAME}",
                 }]],
             })
         elif command == "/refund":
@@ -331,6 +331,8 @@ class Shop:
             if action == "agree":
                 self.store.accept_terms(user_id)
             self.invoice(user_id, chat["id"], language)
+        elif action == "download":
+            self.download(user_id, chat["id"], language)
         elif action in ("language:uk", "language:ru"):
             language = action.split(":", 1)[1]
             self.store.set_language(user_id, language)
