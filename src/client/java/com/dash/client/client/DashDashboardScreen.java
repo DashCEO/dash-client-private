@@ -806,6 +806,8 @@ public final class DashDashboardScreen extends Screen {
         PLAYER("Player", "Гравець", "Игрок", Icon.PLAYER),
         RENDER("Render", "Рендер", "Рендер", Icon.RENDER),
         VISUAL("Visual", "Візуал", "Визуал", Icon.VISUAL),
+        COSMETICS("Cosmetics", "Косметика", "Косметика", Icon.PALETTE),
+        UTILITY("Utility", "Утиліти", "Утилиты", Icon.SLIDERS),
         CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT),
         CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
         FRIENDS("Friends", "Друзі", "Друзья", Icon.FRIEND),

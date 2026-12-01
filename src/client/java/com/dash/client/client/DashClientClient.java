@@ -5,7 +5,6 @@ import static com.dash.client.client.DashLanguage.text;
 import com.dash.client.client.DashHudLayout.Widget;
 import com.dash.client.client.mixin.MinecraftAttackInvoker;
 import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -13,7 +12,6 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.KeyMapping;
@@ -26,7 +24,6 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -59,8 +56,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
-import org.joml.Vector3fc;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayDeque;
@@ -106,7 +101,6 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean autoTotemEnabled = true;
     private static boolean unInvisibilityEnabled = true;
     private static boolean targetRenderEnabled = true;
-    private static boolean targetEspEnabled = false;
 
     private static boolean packetFlyEnabled = false;
     private static int packetFlyCounter = 0;
@@ -130,18 +124,6 @@ public class DashClientClient implements ClientModInitializer {
     private static final StringBuilder SB = new StringBuilder();
     private static final EquipmentSlot[] HUD_ARMOR_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-    };
-    private static final float[] TARGET_CORNER = {
-            .16F, 0, .88F, 0, .965F, .035F, 1, .12F, .965F, .205F, .88F, .24F,
-            .37F, .24F, .28F, .28F, .24F, .37F,
-            .24F, .88F, .205F, .965F, .12F, 1, .035F, .965F, 0, .88F,
-            0, .16F, .045F, .045F
-    };
-    private static final float[] TARGET_CORNER_GLOW = {
-            .16F, -.13F, .88F, -.13F, 1.06F, -.06F, 1.13F, .12F, 1.06F, .30F, .88F, .37F,
-            .37F, .37F, .37F, .37F, .37F, .37F,
-            .37F, .88F, .30F, 1.06F, .12F, 1.13F, -.06F, 1.06F, -.13F, .88F,
-            -.13F, .16F, -.05F, -.05F
     };
 
     // ==================== GETTERS ====================
@@ -225,6 +207,8 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Freelook", Freelook::reset);
         PauseManager.step("Zoom", Zoom::reset);
         PauseManager.step("Target HUD", TargetActivity::reset);
+        PauseManager.step("Target ESP", TargetEsp::clear);
+        PauseManager.step("Playlist", Playlist::pauseForDash);
         PauseManager.step("Velocity", Velocity::disable);
         pendingHits.clear();
         PauseManager.step("Hit Feedback", ManualHitFeedback::clear);
@@ -301,8 +285,10 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case UTILITY -> switch (id) {
                             case "Waypoints", "Marks" -> "Client";
+                            case "Playlist" -> "Utility";
                             default -> "Player";
                         };
+                        case COSMETICS -> "Cosmetics";
                         default -> "Client";
                     };
                     choices.add(new DashboardModule(id, category, module::displayName, module.enabledState(),
@@ -382,7 +368,7 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean isProfileModule(String label) {
         return switch (label) {
             // Auction sessions use dedicated controls. HUD settings have their own profile data.
-            case "AutoBuy", "AutoSell", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
+            case "AutoBuy", "AutoSell", "Playlist", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
             default -> true;
         };
     }
@@ -400,6 +386,9 @@ public class DashClientClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         HudSettings.load();
+        Atmosphere.initialize();
+        TargetEsp.load();
+        Wings.register();
         DashAppearance.load();
         DashNicknameSetupScreen.register();
         AutoBuyScreen.registerAuctionPicker();
@@ -421,6 +410,7 @@ public class DashClientClient implements ClientModInitializer {
             ConsumableBind.reset();
             InventoryBindSupport.clearReservation();
             ManualHitFeedback.clear();
+            TargetEsp.clear();
             killAuraEnabled = false;
             pvp18Enabled = false;
             TriggerBot.disable();
@@ -458,7 +448,16 @@ public class DashClientClient implements ClientModInitializer {
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TriggerBot.saveSettings());
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashIntroVideo::finish);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            Playlist.shutdown();
+            TargetEsp.save();
+        });
         AttackEntityCallback.EVENT.register((player, level, hand, target, hitResult) -> {
+            var client = Minecraft.getInstance();
+            if (level.isClientSide() && level == client.level && player == client.player
+                    && !player.isSpectator() && target != player && target instanceof LivingEntity living) {
+                TargetEsp.recordAttack(living);
+            }
             recordLocalAttack(player, level, target);
             return InteractionResult.PASS;
         });
@@ -544,7 +543,11 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(AutoBuy::tick);
         registerModuleTick(AutoSell::tick);
         registerModuleTick(TerrainVisuals::refresh);
-        WorldRenderEvents.AFTER_ENTITIES.register(DashClientClient::renderTargetEsp);
+        WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
+        WorldRenderEvents.AFTER_ENTITIES.register(context -> {
+            Minecraft client = Minecraft.getInstance();
+            TargetEsp.render(context, client, TargetEsp.isEnabled() ? getAimedTarget(client) : null);
+        });
         WorldRenderEvents.AFTER_ENTITIES.register(ChinaHat::render);
         registerModuleTick(AutoChunkReload::tick);
         WorldRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !XRay.isRendering());
@@ -581,7 +584,7 @@ public class DashClientClient implements ClientModInitializer {
                             float angleOffset = time * (float) Math.PI * 2;
                             float radius = 30.0F;
                             int segments = 20;
-                            int ringColor = targetEspEnabled ? 0xFFC0EDFF : 0xFFBB86FC;
+                            int ringColor = TargetEsp.isEnabled() ? 0xFFC0EDFF : 0xFFBB86FC;
 
                             int x1 = (int) (centerX + Math.cos(angleOffset) * radius);
                             int y1 = (int) (centerY + Math.sin(angleOffset) * radius);
@@ -768,88 +771,6 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     // ==================== TARGET ESP ====================
-
-    private static void renderTargetEsp(WorldRenderContext context) {
-        Minecraft client = Minecraft.getInstance();
-        if (SaveMode.isPaused() || !targetEspEnabled || client.player == null || client.level == null
-                || client.options.hideGui || context.consumers() == null) {
-            return;
-        }
-
-        LivingEntity target = getAimedTarget(client);
-        if (target == null || !target.isAlive()
-                || target.level() != client.level
-                || client.player.distanceTo(target) > 6.0F) {
-            return;
-        }
-
-        var camera = client.gameRenderer.getMainCamera();
-        float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(
-                !client.level.tickRateManager().isEntityFrozen(target));
-        var box = target.getBoundingBox();
-        Vec3 center = box.getCenter().add(
-                Mth.lerp(partialTick, target.xOld, target.getX()) - target.getX(),
-                Mth.lerp(partialTick, target.yOld, target.getY()) - target.getY() + box.getYsize() * .11,
-                Mth.lerp(partialTick, target.zOld, target.getZ()) - target.getZ()
-        ).subtract(camera.position());
-
-        double halfX = box.getXsize() * .5;
-        double halfY = box.getYsize() * .17;
-        double halfZ = box.getZsize() * .5;
-        Vector3fc forward = camera.forwardVector();
-        double depth = center.x * forward.x() + center.y * forward.y() + center.z * forward.z();
-        if (depth <= .12) {
-            return;
-        }
-        double front = Math.min(depth - .12, projectedTargetExtent(halfX, halfY, halfZ, forward) + .02);
-        center = center.add(-forward.x() * front, -forward.y() * front, -forward.z() * front);
-
-        float drift = (float) Math.sin((client.level.getGameTime() % 60 + partialTick) * (Math.TAU / 60));
-        float padding = .075F + drift * .012F;
-        float halfWidth = projectedTargetExtent(halfX, halfY, halfZ, camera.leftVector()) + padding;
-        float halfHeight = projectedTargetExtent(halfX, halfY, halfZ, camera.upVector()) + padding;
-        float arm = Math.min(.30F, Math.min(halfWidth, halfHeight) * .80F);
-        Matrix4f billboard = new Matrix4f().translation((float) center.x, (float) center.y, (float) center.z)
-                .rotate(camera.rotation()).rotateZ(drift * .07F);
-        Matrix4f corner = new Matrix4f();
-        VertexConsumer quads = context.consumers().getBuffer(RenderTypes.debugQuads());
-
-        for (int side = -1; side <= 1; side += 2) {
-            for (int end = -1; end <= 1; end += 2) {
-                corner.set(billboard).translate(side * halfWidth, end * halfHeight, 0)
-                        .scale(-side * arm, -end * arm, 1);
-                drawTargetCorner(quads, corner);
-            }
-        }
-    }
-
-    private static float projectedTargetExtent(double halfX, double halfY, double halfZ, Vector3fc axis) {
-        return (float) (halfX * Math.abs(axis.x()) + halfY * Math.abs(axis.y()) + halfZ * Math.abs(axis.z()));
-    }
-
-    private static void drawTargetCorner(VertexConsumer out, Matrix4f pose) {
-        int innerGlow = 0xB279D9FF;
-        int outerGlow = 0x0079D9FF;
-        int core = 0xFFF5FDFF;
-        int edge = 0xF2B6EBFF;
-        for (int point = 0; point < TARGET_CORNER.length; point += 2) {
-            int next = (point + 2) % TARGET_CORNER.length;
-            float x = TARGET_CORNER[point];
-            float y = TARGET_CORNER[point + 1];
-            float nextX = TARGET_CORNER[next];
-            float nextY = TARGET_CORNER[next + 1];
-            out.addVertex(pose, x, y, 0).setColor(innerGlow);
-            out.addVertex(pose, nextX, nextY, 0).setColor(innerGlow);
-            out.addVertex(pose, TARGET_CORNER_GLOW[next], TARGET_CORNER_GLOW[next + 1], 0).setColor(outerGlow);
-            out.addVertex(pose, TARGET_CORNER_GLOW[point], TARGET_CORNER_GLOW[point + 1], 0).setColor(outerGlow);
-
-            // The rounded core is a fan of triangles in the existing quad buffer.
-            out.addVertex(pose, .12F, .12F, 0).setColor(core);
-            out.addVertex(pose, x, y, 0).setColor(edge);
-            out.addVertex(pose, nextX, nextY, 0).setColor(edge);
-            out.addVertex(pose, nextX, nextY, 0).setColor(edge);
-        }
-    }
 
     // ==================== AIM ASSIST ====================
 
@@ -2292,10 +2213,16 @@ public class DashClientClient implements ClientModInitializer {
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",
                             HudSettings::autoChunkReload, HudSettings::toggleAutoChunkReload),
+                    new Module("Atmosphere", "Атмосфера", "Атмосфера", Atmosphere::isEnabled, Atmosphere::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new AtmosphereScreen(client.screen));
+                    }),
                     new Module("Cosmic Sky", "Космічне небо", "Космическое небо", CosmicSky::isEnabled, CosmicSky::toggle),
                     new Module("No Fire", "Приховати вогонь", "Скрыть огонь", () -> noFireEnabled, () -> noFireEnabled = !noFireEnabled),
-                    new Module("Target ESP", "Контур цілі", "Контур цели", () -> targetEspEnabled, () -> targetEspEnabled = !targetEspEnabled),
-                    new Module("China Hat", "Конусний капелюх", "Коническая шляпа", ChinaHat::isEnabled, ChinaHat::toggle),
+                    new Module("Target ESP", "Контур цілі", "Контур цели", TargetEsp::isEnabled, TargetEsp::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new TargetEspScreen(client.screen));
+                    }),
                     new Module("Ore Highlight", "Підсвітка руд", "Подсветка руд", OreHighlight::isEnabled, OreHighlight::toggle),
                     new Module("XRay", "XRay", "XRay", XRay::isEnabled, XRay::toggle),
                     new Module("Target Render", "Позначка цілі", "Метка цели",
@@ -2305,6 +2232,10 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Night Vision", "Нічне бачення", "Ночное зрение",
                             () -> nightVisionEnabled, () -> nightVisionEnabled = !nightVisionEnabled),
                     new Module("Background Blur", "Розмиття фону", "Размытие фона", HudSettings::blur, HudSettings::toggleBlur)),
+            COSMETICS("Косметика", "Косметика", "Cosmetics", "Зовнішність персонажа", "Внешность персонажа", "Player cosmetics",
+                    new Module("China Hat", "Конусний капелюх", "Коническая шляпа", ChinaHat::isEnabled, ChinaHat::toggle),
+                    new Module("Wings", "Крила", "Крылья", Wings::isEnabled, Wings::toggle),
+                    new Module("Goth Skin", "Готичний скін", "Готический скин", GothSkin::isEnabled, GothSkin::toggle)),
             HUD("HUD", "HUD", "HUD", "Інформація на екрані", "Информация на экране", "Information on screen",
                     new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled, () -> hudEnabled = !hudEnabled),
                     new Module("Target HUD", "Панель цілі", "Панель цели", () -> targetHudEnabled, () -> targetHudEnabled = !targetHudEnabled),
@@ -2323,6 +2254,7 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
+                    new Module("Playlist", "Плейлист", "Плейлист", Playlist::isPlaying, Tab::openPlaylist, Tab::openPlaylist),
                     new Module("AutoBuy", "Автокупівля", "Автопокупка", AutoBuy::isEnabled, AutoBuy::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AutoBuyScreen(client.screen, AutoBuy::isEnabled,
@@ -2390,6 +2322,11 @@ public class DashClientClient implements ClientModInitializer {
 
             String label() {
                 return text(ukrainian, russian, english);
+            }
+
+            private static void openPlaylist() {
+                Minecraft client = Minecraft.getInstance();
+                client.setScreen(new PlaylistScreen(client.screen));
             }
 
             String summary() {

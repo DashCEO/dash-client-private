@@ -13,6 +13,8 @@
     "CosmicFogMixin",
     "CosmicCloudMixin",
     "CosmicGrassMixin",
+    "AtmosphereLightmapMixin",
+    "GothSkinMixin",
     "ClientPacketListenerMixin",
     "MinecraftAttackInvoker",
     "MinecraftManualAttackMixin",
