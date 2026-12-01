@@ -22,6 +22,12 @@ uniform float uFormationMix;
 uniform int uCloudSteps;
 uniform int uLightSteps;
 
+#ifdef DASH_CLOUD_SHADOW_MAP
+uniform vec2 uShadowOrigin;
+uniform float uShadowSpan;
+uniform vec2 uSunSlope;
+#endif
+
 const float PI = 3.14159265;
 const float MAX_DISTANCE = 2700.0;
 
@@ -96,11 +102,52 @@ float lightThroughCloud(vec3 position, float bottom, float thickness, vec2 wind,
     return mix(0.17, 1.0, exp(-depth * extinction));
 }
 
+vec2 activeFormations() {
+    return mix(formationWeights(uPreviousFormation), formationWeights(uFormation),
+            clamp(uFormationMix, 0.0, 1.0));
+}
+
+float volumeThickness(vec2 forms) {
+    return max(uCloudThickness, 4.0) * (1.0 + dot(forms, vec2(-0.45, 0.35)));
+}
+
+vec3 volumeFrequency(vec2 forms) {
+    float scale = max(uScale, 0.15);
+    return (vec3(0.0057, 0.017, 0.0057) / scale)
+            * (vec3(1.0) - forms.x * vec3(0.28, 0.38, 0.14) - forms.y * vec3(0.31, 0.17, 0.27));
+}
+
+float volumeExtinction(vec2 forms) {
+    return uDensity * mix(0.122, 0.145, max(forms.y, uRain * 0.7));
+}
+
+#ifdef DASH_CLOUD_SHADOW_MAP
+void main() {
+    vec2 forms = activeFormations();
+    float thickness = volumeThickness(forms);
+    vec3 frequency = volumeFrequency(forms);
+    vec2 wind = vec2(5.1, 2.4) * (uTime * uSpeed);
+    // This map is defined on the cloud's bottom plane. Each texel integrates the
+    // same volume used by the sky, along the path a sun ray takes to that point.
+    vec2 base = uShadowOrigin + vUv * uShadowSpan;
+    const int samples = 12;
+    float stride = thickness / float(samples);
+    float opticalDepth = 0.0;
+    for (int i = 0; i < samples; ++i) {
+        float h = (float(i) + 0.5) * stride;
+        vec2 xz = base + uSunSlope * h;
+        vec3 point = vec3(xz.x, uCloudAltitude + h, xz.y);
+        opticalDepth += densityAt(point, uCloudAltitude, thickness, wind, frequency, forms, false);
+    }
+    float rayStride = stride * sqrt(1.0 + dot(uSunSlope, uSunSlope));
+    float opacity = 1.0 - exp(-opticalDepth * volumeExtinction(forms) * rayStride);
+    FragColor = vec4(opacity, 0.0, 0.0, 1.0);
+}
+#else
 void main() {
     vec3 ray = viewRay();
-    vec2 forms = mix(formationWeights(uPreviousFormation), formationWeights(uFormation),
-            clamp(uFormationMix, 0.0, 1.0));
-    float thickness = max(uCloudThickness, 4.0) * (1.0 + dot(forms, vec2(-0.45, 0.35)));
+    vec2 forms = activeFormations();
+    float thickness = volumeThickness(forms);
     float bottom = uCloudAltitude;
 
     float start = 0.0;
@@ -121,9 +168,7 @@ void main() {
         return;
     }
 
-    float scale = max(uScale, 0.15);
-    vec3 frequency = vec3(0.0057, 0.017, 0.0057) / scale;
-    frequency *= vec3(1.0) - forms.x * vec3(0.28, 0.38, 0.14) - forms.y * vec3(0.31, 0.17, 0.27);
+    vec3 frequency = volumeFrequency(forms);
     vec2 wind = vec2(5.1, 2.4) * (uTime * uSpeed);
     vec3 origin = vec3(uCameraXZ.x, uCameraHeight, uCameraXZ.y);
     int steps = clamp(uCloudSteps, 4, 64);
@@ -131,7 +176,7 @@ void main() {
     float stride = (finish - start) / float(steps);
     // Direction-space jitter suppresses fixed march layers without changing per frame.
     float t = start + stride * mix(0.38, 0.62, hash(floor(ray * 512.0)));
-    float extinction = uDensity * mix(0.122, 0.145, max(forms.y, uRain * 0.7));
+    float extinction = volumeExtinction(forms);
     float day = smoothstep(-0.13, 0.20, uSunDirection.y);
     float solar = smoothstep(-0.085, 0.13, uSunDirection.y) * mix(1.0, 0.30, uRain);
     float warm = 1.0 - smoothstep(-0.01, 0.32, uSunDirection.y);
@@ -165,3 +210,4 @@ void main() {
     }
     FragColor = vec4(accumulated, 1.0 - transmittance);
 }
+#endif

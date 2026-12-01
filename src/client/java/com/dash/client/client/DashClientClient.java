@@ -4,6 +4,7 @@ import static com.dash.client.client.DashLanguage.text;
 
 import com.dash.client.client.DashHudLayout.Widget;
 import com.dash.client.client.mixin.MinecraftAttackInvoker;
+import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -544,6 +545,7 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(AutoBuy::tick);
         registerModuleTick(AutoSell::tick);
         registerModuleTick(TerrainVisuals::refresh);
+        WorldRenderEvents.BEFORE_ENTITIES.register(context -> DashSkyRenderer.renderCloudShadows());
         WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
         WorldRenderEvents.AFTER_ENTITIES.register(context -> {
             Minecraft client = Minecraft.getInstance();

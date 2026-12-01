@@ -14,6 +14,7 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.SkyRenderState;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
@@ -27,17 +28,19 @@ public final class DashSkyRenderer {
     private static final Frame FRAME = new Frame();
     private static final DashVolumetricCloudRenderer CLOUDS = new DashVolumetricCloudRenderer();
     private static final DashAtmosphereRenderer ATMOSPHERE = new DashAtmosphereRenderer();
+    private static final DashCloudShadowRenderer SHADOWS = new DashCloudShadowRenderer();
     private static Values settings;
     private static boolean drawnSky;
     private static boolean drawnClouds;
-    private static boolean failed;
+    private static boolean drawnShadows;
+    private static Values failedSettings;
     private static int vao;
 
     private DashSkyRenderer() {}
 
-    public static boolean isRequested(ClientLevel level) {
+    private static boolean isRequested(ClientLevel level, Values requested) {
         return level != null && level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD
-                && DashGraphicsSettings.current().sky() && !SaveMode.isPaused()
+                && (requested.sky() || requested.clouds()) && !SaveMode.isPaused()
                 && RenderSystem.isOnRenderThread() && RenderSystem.getDevice() instanceof GlDevice;
     }
 
@@ -45,17 +48,27 @@ public final class DashSkyRenderer {
                                   float partialTick, boolean skyAllowed) {
         drawnSky = false;
         drawnClouds = false;
+        drawnShadows = false;
         settings = null;
-        if (!DashGraphicsSettings.current().sky()) {
-            failed = false;
+        Values requested = DashGraphicsSettings.current();
+        if (failedSettings != requested) {
+            failedSettings = null;
         }
-        if (!skyAllowed || failed || !isRequested(level) || camera.getFluidInCamera() != FogType.NONE) {
+        if (!skyAllowed || failedSettings != null || !isRequested(level, requested)
+                || camera.getFluidInCamera() != FogType.NONE) {
             CLOUDS.releaseTarget();
+            SHADOWS.reset();
             return;
         }
-        settings = DashGraphicsSettings.current();
+        settings = requested;
         if (!settings.clouds()) {
             CLOUDS.releaseTarget();
+        }
+        if (settings.clouds() && settings.shadows()) {
+            FRAME.skyLight = level.getBrightness(LightLayer.SKY, camera.blockPosition());
+            INVERSE.set(projection).mul(view).invert().get(FRAME.inverseTerrainClip);
+        } else {
+            SHADOWS.reset();
         }
         var eye = camera.position();
         FRAME.x = (float) eye.x;
@@ -70,12 +83,27 @@ public final class DashSkyRenderer {
         return settings != null;
     }
 
+    public static boolean usesCustomSky() {
+        return settings != null && settings.sky();
+    }
+
     public static boolean skyRenderedThisFrame() {
         return drawnSky;
     }
 
     public static boolean cloudsRenderedThisFrame() {
         return drawnClouds;
+    }
+
+    public static boolean cloudShadowsRenderedThisFrame() {
+        return drawnShadows;
+    }
+
+    public static void renderCloudShadows() {
+        if (drawnClouds && settings != null && settings.shadows()
+                && settings.density() > 0 && settings.coverage() > 0) {
+            drawnShadows = SHADOWS.render(FRAME, CLOUDS, vao);
+        }
     }
 
     public static int cloudBufferWidth() {
@@ -120,12 +148,16 @@ public final class DashSkyRenderer {
             int liveFramebuffer = view.getFbo(device.directStateAccess(), target.getDepthTexture());
             GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, liveFramebuffer);
             GlStateManager._viewport(0, 0, target.width, target.height);
-            ATMOSPHERE.render(FRAME, settings, cloudsTexture);
+            if (settings.sky()) {
+                ATMOSPHERE.render(FRAME, settings, cloudsTexture);
+                drawnSky = true;
+            } else if (cloudsTexture != 0) {
+                ATMOSPHERE.renderCloudsOverVanilla(cloudsTexture);
+            }
             drawnClouds = cloudsTexture != 0;
-            drawnSky = true;
             return true;
         } catch (RuntimeException error) {
-            failed = true;
+            failedSettings = settings;
             DashClient.LOGGER.error("Dash sky rendering failed. Restoring Minecraft's sky pass.", error);
             return false;
         }
@@ -135,15 +167,18 @@ public final class DashSkyRenderer {
         settings = null;
         drawnSky = false;
         drawnClouds = false;
-        failed = false;
+        drawnShadows = false;
+        failedSettings = null;
         CLOUDS.resetWorld();
         ATMOSPHERE.resetWorld();
+        SHADOWS.reset();
     }
 
     public static void shutdown() {
         resetWorld();
         CLOUDS.close();
         ATMOSPHERE.close();
+        SHADOWS.close();
         if (vao != 0) {
             GL33C.glDeleteVertexArrays(vao);
             vao = 0;
@@ -161,7 +196,9 @@ public final class DashSkyRenderer {
     static final class Frame {
         final float[] inverseProjection = new float[16];
         final float[] inverseView = new float[16];
+        final float[] inverseTerrainClip = new float[16];
         float x, y, z, time, rain, sunX, sunY;
+        int skyLight;
 
         void bind(DashShader shader) {
             shader.bind();

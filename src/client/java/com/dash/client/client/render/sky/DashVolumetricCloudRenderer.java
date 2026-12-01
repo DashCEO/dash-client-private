@@ -63,17 +63,7 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
         target.bind();
         frame.bind(shader);
         GL33C.glUniform2f(shader.uniform("uCameraXZ"), frame.x, frame.z);
-        set(shader, "uCloudAltitude", altitude);
-        set(shader, "uCloudThickness", thickness);
-        set(shader, "uDensity", density);
-        set(shader, "uCoverage", coverage);
-        // Advance the displacement itself, so changing wind speed never teleports the volume.
-        set(shader, "uTime", windTime);
-        set(shader, "uSpeed", 1.0F);
-        set(shader, "uScale", scale);
-        set(shader, "uPreviousFormation", lastFormation);
-        set(shader, "uFormation", formation);
-        set(shader, "uFormationMix", formationMix);
+        bindDensityParameters(shader, frame.rain);
         set(shader, "uCloudSteps", switch (settings.cloudQuality()) {
             case LOW -> 22;
             case MEDIUM -> 36;
@@ -88,6 +78,33 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
         });
         GL33C.glDrawArrays(GL33C.GL_TRIANGLES, 0, 3);
         return target.colorTextureId();
+    }
+
+    void bindDensityParameters(DashShader shader, float rain) {
+        set(shader, "uCloudAltitude", altitude);
+        set(shader, "uCloudThickness", thickness);
+        set(shader, "uDensity", density);
+        set(shader, "uCoverage", coverage);
+        set(shader, "uRain", rain);
+        // Advance the displacement itself, so changing wind speed never teleports the volume.
+        set(shader, "uTime", windTime);
+        set(shader, "uSpeed", 1.0F);
+        set(shader, "uScale", scale);
+        set(shader, "uPreviousFormation", lastFormation);
+        set(shader, "uFormation", formation);
+        set(shader, "uFormationMix", formationMix);
+    }
+
+    float altitude() {
+        return altitude;
+    }
+
+    float thickness() {
+        return thickness;
+    }
+
+    float windTime() {
+        return windTime;
     }
 
     int width() {

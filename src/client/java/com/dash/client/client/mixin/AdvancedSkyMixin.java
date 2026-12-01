@@ -43,9 +43,14 @@ abstract class AdvancedSkyMixin {
             return;
         }
         original.call(pass, (Runnable) () -> {
-            RenderSystem.setShaderFog(fog);
-            if (!DashSkyRenderer.render(levelRenderState.skyRenderState)) {
+            if (!DashSkyRenderer.usesCustomSky()) {
                 vanilla.run();
+                DashSkyRenderer.render(levelRenderState.skyRenderState);
+            } else {
+                RenderSystem.setShaderFog(fog);
+                if (!DashSkyRenderer.render(levelRenderState.skyRenderState)) {
+                    vanilla.run();
+                }
             }
         });
     }

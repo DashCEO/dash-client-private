@@ -47,12 +47,13 @@ public final class DashGraphicsSettings {
     }
 
     public enum Flag {
-        SKY, CLOUDS, STARS, POST_PROCESSING, BLOOM;
+        SKY, CLOUDS, CLOUD_SHADOWS, STARS, POST_PROCESSING, BLOOM;
 
         public boolean enabled(Values value) {
             return switch (this) {
                 case SKY -> value.sky;
                 case CLOUDS -> value.clouds;
+                case CLOUD_SHADOWS -> value.shadows;
                 case STARS -> value.stars;
                 case POST_PROCESSING -> value.postProcessing;
                 case BLOOM -> value.bloom;
@@ -99,6 +100,7 @@ public final class DashGraphicsSettings {
     public static final class Values implements Cloneable {
         private boolean sky = true;
         private boolean clouds = true;
+        private boolean shadows = true;
         private boolean stars = true;
         private boolean bloom = true;
         private boolean postProcessing = true;
@@ -119,6 +121,7 @@ public final class DashGraphicsSettings {
 
         public boolean sky() { return sky; }
         public boolean clouds() { return clouds; }
+        public boolean shadows() { return shadows; }
         public boolean stars() { return stars; }
         public boolean bloom() { return bloom; }
         public boolean postProcessing() { return postProcessing; }
@@ -169,6 +172,7 @@ public final class DashGraphicsSettings {
             switch (flag) {
                 case SKY -> next.sky = !next.sky;
                 case CLOUDS -> next.clouds = !next.clouds;
+                case CLOUD_SHADOWS -> next.shadows = !next.shadows;
                 case STARS -> next.stars = !next.stars;
                 case POST_PROCESSING -> next.postProcessing = !next.postProcessing;
                 case BLOOM -> next.bloom = !next.bloom;

@@ -19,13 +19,18 @@ public final class DashShader implements AutoCloseable {
     }
 
     public static DashShader load(String vertexResource, String fragmentResource) {
+        return load(vertexResource, fragmentResource, null);
+    }
+
+    /** A fragment-stage variant of the same shader, with one compile-time flag. */
+    public static DashShader load(String vertexResource, String fragmentResource, String fragmentDefinition) {
         RenderSystem.assertOnRenderThread();
-        int vertex = compile(GL33C.GL_VERTEX_SHADER, vertexResource);
+        int vertex = compile(GL33C.GL_VERTEX_SHADER, vertexResource, null);
         int fragment = 0;
         int program = 0;
         boolean linked = false;
         try {
-            fragment = compile(GL33C.GL_FRAGMENT_SHADER, fragmentResource);
+            fragment = compile(GL33C.GL_FRAGMENT_SHADER, fragmentResource, fragmentDefinition);
             program = GL33C.glCreateProgram();
             GL33C.glAttachShader(program, vertex);
             GL33C.glAttachShader(program, fragment);
@@ -50,8 +55,8 @@ public final class DashShader implements AutoCloseable {
         }
     }
 
-    private static int compile(int type, String resource) {
-        final String source;
+    private static int compile(int type, String resource, String definition) {
+        String source;
         try (InputStream input = DashShader.class.getResourceAsStream(resource)) {
             if (input == null) {
                 throw new IOException("Shader resource was not found");
@@ -59,6 +64,11 @@ public final class DashShader implements AutoCloseable {
             source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException error) {
             throw new IllegalStateException("Could not read shader " + resource, error);
+        }
+        if (definition != null) {
+            int nextLine = source.indexOf('\n') + 1;
+            source = source.substring(0, nextLine) + "#define " + definition + "\n#line 2\n"
+                    + source.substring(nextLine);
         }
         int shader = GL33C.glCreateShader(type);
         GL33C.glShaderSource(shader, source);

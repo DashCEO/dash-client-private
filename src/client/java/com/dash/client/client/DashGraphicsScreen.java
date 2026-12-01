@@ -76,6 +76,7 @@ final class DashGraphicsScreen extends Screen {
                 quality(0, 1, text("Атмосфера", "Атмосфера", "Scattering"),
                         () -> DashGraphicsSettings.current().scattering(), DashGraphicsSettings::setScattering);
                 slider(1, 1, Tuning.HAZE, text("Імла", "Дымка", "Haze"));
+                toggle(0, 2, Flag.CLOUD_SHADOWS, text("Тіні хмар", "Тени облаков", "Cloud shadows"));
             }
             case CLOUDS -> {
                 toggle(0, 0, Flag.CLOUDS, text("Об’ємні хмари", "Объёмные облака", "Volumetric clouds"));
