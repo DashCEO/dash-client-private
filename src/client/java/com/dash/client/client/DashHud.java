@@ -65,10 +65,8 @@ final class DashHud {
         int text = HudSettings.textColor(textColor());
         DashShape.fill(graphics, x + 6, y + 4, x + 18, y + 16, 3,
                 HudSettings.color(HudSettings.shade(.22F)));
-        graphics.fill(x + 9, y + 7, x + 15, y + 8, accent);
-        graphics.fill(x + 8, y + 10, x + 16, y + 11, text);
-        graphics.fill(x + 9, y + 13, x + 15, y + 14, secondary);
-        graphics.drawString(font, "DASH CLIENT", x + 23, y + 6, text, false);
+        DashDashboardIcons.draw(graphics, DashDashboardScreen.Icon.DASH, x + 7, y + 5, accent);
+        DashUIRenderer.drawString(graphics, font, "DASH CLIENT", x + 23, y + 6, text, false);
         DashShape.fill(graphics, x + 95, y + 8, x + 99, y + 12, 2, secondary);
     }
 
@@ -77,17 +75,17 @@ final class DashHud {
         Font font = DashTypography.font(vanillaFont);
         panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
         String compactValue = fit(font, value, (WIDTH - 12) * 2 / 3);
-        int valueX = x + WIDTH - 6 - font.width(compactValue);
-        graphics.drawString(font, fit(font, label, valueX - x - 10),
+        int valueX = x + WIDTH - 6 - DashUIRenderer.width(font, compactValue);
+        DashUIRenderer.drawString(graphics, font, fit(font, label, valueX - x - 10),
                 x + 6, y + 3, HudSettings.textColor(mutedColor()), false);
-        graphics.drawString(font, compactValue, valueX, y + 3,
+        DashUIRenderer.drawString(graphics, font, compactValue, valueX, y + 3,
                 HudSettings.textColor(valueColor(valueTint)), false);
     }
 
     static void drawKeys(GuiGraphics graphics, Minecraft client, int x, int y) {
         Font font = DashTypography.font(client.font);
         panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
-        graphics.drawString(font, text("Рух", "Движ.", "Move"), x + 6, y + 3,
+        DashUIRenderer.drawString(graphics, font, text("Рух", "Движ.", "Move"), x + 6, y + 3,
                 HudSettings.textColor(mutedColor()), false);
         drawKey(graphics, font, x + 44, y, "W", client.options.keyUp.isDown());
         drawKey(graphics, font, x + 58, y, "A", client.options.keyLeft.isDown());
@@ -98,7 +96,7 @@ final class DashHud {
     private static void drawKey(GuiGraphics graphics, Font font, int x, int y, String label, boolean pressed) {
         int surface = pressed && HudSettings.isObsidian() ? 0xFF174554 : HudSettings.shade(pressed ? .34F : .10F);
         DashShape.fill(graphics, x, y + 2, x + 12, y + 11, 3, HudSettings.color(surface));
-        graphics.drawString(font, label, x + (12 - font.width(label)) / 2, y + 3,
+        DashUIRenderer.drawString(graphics, font, label, x + (12 - DashUIRenderer.width(font, label)) / 2, y + 3,
                 HudSettings.textColor(pressed ? HudSettings.secondary() : mutedColor()), false);
     }
 
@@ -184,16 +182,16 @@ final class DashHud {
         } else {
             String initial = name.isBlank() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1));
             DashShape.fill(graphics, 6, 6, 28, 28, 4, HudSettings.color(HudSettings.shade(.20F)));
-            graphics.drawString(font, initial, 17 - font.width(initial) / 2, 13,
+            DashUIRenderer.drawString(graphics, font, initial, 17 - DashUIRenderer.width(font, initial) / 2, 13,
                     HudSettings.color(HudSettings.accent()), false);
         }
         float health = Math.max(0.0F, target.getHealth());
         int tenths = Math.round(health * 10);
         String amount = tenths % 10 == 0 ? Integer.toString(tenths / 10) : Float.toString(tenths / 10.0F);
         String hp = fit(font, amount + " HP", 60);
-        int hpX = TARGET_WIDTH - 7 - font.width(hp);
-        graphics.drawString(font, fit(font, name, hpX - 38), 34, 6, HudSettings.textColor(textColor()), false);
-        graphics.drawString(font, hp, hpX, 6, HudSettings.textColor(textColor()), false);
+        int hpX = TARGET_WIDTH - 7 - DashUIRenderer.width(font, hp);
+        DashUIRenderer.drawString(graphics, font, fit(font, name, hpX - 38), 34, 6, HudSettings.textColor(textColor()), false);
+        DashUIRenderer.drawString(graphics, font, hp, hpX, 6, HudSettings.textColor(textColor()), false);
 
         int gearX = 34;
         for (EquipmentSlot slot : TARGET_EQUIPMENT) {
@@ -210,10 +208,10 @@ final class DashHud {
             graphics.fill(6, TARGET_HEIGHT, TARGET_WIDTH - 6, TARGET_HEIGHT + 1, HudSettings.color(divider));
             drawSmallItem(graphics, target, activity, 7, TARGET_HEIGHT + 2);
             String label = usingItem ? text("Використовує", "Использует", "Using") : text("Щойно", "Недавно", "Recent");
-            int nameX = 23 + font.width(label);
+            int nameX = 23 + DashUIRenderer.width(font, label);
             String itemName = StringDecomposer.getPlainText(NameProtect.mask(activity.getHoverName()));
-            graphics.drawString(font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
-            graphics.drawString(font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
+            DashUIRenderer.drawString(graphics, font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
+            DashUIRenderer.drawString(graphics, font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
                     HudSettings.textColor(textColor()), false);
         }
     }
@@ -243,9 +241,20 @@ final class DashHud {
     }
 
     static String fit(Font font, String text, int width) {
-        if (font.width(text) <= width) return text;
-        int ellipsisWidth = font.width("…");
-        return width < ellipsisWidth ? "" : font.plainSubstrByWidth(text, width - ellipsisWidth) + "…";
+        if (DashUIRenderer.width(font, text) <= width) return text;
+        if (DashUIRenderer.width(font, "…") > width) return "";
+        int lower = 0;
+        int upper = text.codePointCount(0, text.length());
+        while (lower < upper) {
+            int count = (lower + upper + 1) >>> 1;
+            int end = text.offsetByCodePoints(0, count);
+            if (DashUIRenderer.width(font, text.substring(0, end) + "…") <= width) {
+                lower = count;
+            } else {
+                upper = count - 1;
+            }
+        }
+        return text.substring(0, text.offsetByCodePoints(0, lower)) + "…";
     }
 
     private static float smoothHealth(UUID target, float fraction) {

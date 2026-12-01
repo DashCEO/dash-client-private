@@ -133,25 +133,25 @@ public final class AutoBuyScreen extends Screen {
             if (index >= rules.size()) break;
             AutoBuySettings.Rule rule = rules.get(index);
             String label = (rule.enabled() ? "✓ " : "○ ") + rule.label();
-            addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(label, listWidth - 26)), button -> {
+            addRenderableWidget(DashButton.create(Component.literal(font.plainSubstrByWidth(label, listWidth - 26)), button -> {
                 loadDraft(rule);
                 notice = "";
                 init();
             }).bounds(left + 10, top + 53 + row * 24, listWidth - 14, 21).build());
         }
-        addRenderableWidget(Button.builder(Component.literal("‹"), button -> {
+        addRenderableWidget(DashButton.create(Component.literal("‹"), button -> {
             page--;
             init();
         }).bounds(left + 10, top + panelHeight - 80, 28, 20).build()).active = page > 0;
-        addRenderableWidget(Button.builder(Component.literal("›"), button -> {
+        addRenderableWidget(DashButton.create(Component.literal("›"), button -> {
             page++;
             init();
         }).bounds(left + listWidth - 32, top + panelHeight - 80, 28, 20).build()).active = (page + 1) * rows < rules.size();
         int halfList = (listWidth - 20) / 2;
-        addRenderableWidget(Button.builder(Component.literal(text("Предмети", "Предметы", "Items")), button ->
+        addRenderableWidget(DashButton.create(Component.literal(text("Предмети", "Предметы", "Items")), button ->
                 minecraft.setScreen(new ItemPicker(this, stack -> selectItem(stack, false))))
                 .bounds(left + 10, top + panelHeight - 54, halfList, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(text("Із руки", "Из руки", "Use held")), button -> {
+        addRenderableWidget(DashButton.create(Component.literal(text("Із руки", "Из руки", "Use held")), button -> {
             if (minecraft.player == null || minecraft.player.getMainHandItem().isEmpty()) {
                 showNotice(text("Візьми потрібний предмет у головну руку.", "Возьми нужный предмет в основную руку.",
                         "Hold the item in your main hand."), true);
@@ -187,18 +187,18 @@ public final class AutoBuyScreen extends Screen {
         });
         maxPriceField.active = itemId != null;
         addRenderableWidget(maxPriceField);
-        addRenderableWidget(Button.builder(modeLabel(), button -> {
+        addRenderableWidget(DashButton.create(modeLabel(), button -> {
             mode = mode == AutoBuySettings.PriceMode.PER_ITEM ? AutoBuySettings.PriceMode.PER_LOT
                     : AutoBuySettings.PriceMode.PER_ITEM;
             draftDirty = true;
             button.setMessage(modeLabel());
         }).bounds(contentX, top + 143, fieldWidth, 18).build()).active = itemId != null;
-        addRenderableWidget(Button.builder(ruleLabel(), button -> {
+        addRenderableWidget(DashButton.create(ruleLabel(), button -> {
             ruleEnabled = !ruleEnabled;
             draftDirty = true;
             button.setMessage(ruleLabel());
         }).bounds(contentX + fieldWidth + gap, top + 143, fieldWidth, 18).build()).active = itemId != null;
-        addRenderableWidget(Button.builder(quantityLabel(), button -> {
+        addRenderableWidget(DashButton.create(quantityLabel(), button -> {
             quantityMode = switch (quantityMode) {
                 case ANY -> AutoBuySettings.QuantityMode.SINGLE;
                 case SINGLE -> AutoBuySettings.QuantityMode.FULL_STACK;
@@ -208,14 +208,14 @@ public final class AutoBuyScreen extends Screen {
             button.setMessage(quantityLabel());
         }).bounds(contentX, top + 163, contentWidth, 18).build()).active = itemId != null;
 
-        addRenderableWidget(Button.builder(Component.literal(text("Зберегти", "Сохранить", "Save")), button -> saveDraft())
+        addRenderableWidget(DashButton.create(Component.literal(text("Зберегти", "Сохранить", "Save")), button -> saveDraft())
                 .bounds(contentX, top + panelHeight - 54, fieldWidth, 20).build()).active = itemId != null;
-        addRenderableWidget(Button.builder(Component.literal(text("Видалити", "Удалить", "Delete")), button -> deleteDraft())
+        addRenderableWidget(DashButton.create(Component.literal(text("Видалити", "Удалить", "Delete")), button -> deleteDraft())
                 .bounds(contentX + fieldWidth + gap, top + panelHeight - 54, fieldWidth, 20).build())
                 .active = draftId != null && rules.stream().anyMatch(rule -> rule.id().equals(draftId));
-        addRenderableWidget(Button.builder(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
+        addRenderableWidget(DashButton.create(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
                 .bounds(left + 10, top + panelHeight - 27, 88, 20).build());
-        moduleButton = addRenderableWidget(Button.builder(moduleLabel(), button -> {
+        moduleButton = addRenderableWidget(DashButton.create(moduleLabel(), button -> {
             if (!moduleEnabled.getAsBoolean() && draftDirty && !saveDraft()) return;
             if (!moduleEnabled.getAsBoolean() && AutoBuySettings.rules().stream().noneMatch(AutoBuySettings.Rule::enabled)) {
                 showNotice(text("Збережи й увімкни хоча б одне правило.", "Сохрани и включи хотя бы одно правило.",
@@ -239,14 +239,14 @@ public final class AutoBuyScreen extends Screen {
         graphics.fillGradient(left, top, left + panelWidth, top + panelHeight,
                 HudSettings.shade(0.03F), HudSettings.shade(0.13F));
         graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-        graphics.drawString(font, title, left + 12, top + 12, TEXT, false);
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 12, TEXT, false);
         String status = notice.isEmpty() ? moduleStatus.get() : notice;
-        graphics.drawString(font, font.plainSubstrByWidth(status == null ? "" : status, panelWidth - 24),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, status == null ? "" : status, panelWidth - 24),
                 left + 12, top + 29, noticeError && !notice.isEmpty() ? ERROR : MUTED, false);
         graphics.fill(left + listWidth + 5, top + 47, left + listWidth + 6, top + panelHeight - 34, 0x405D708F);
-        graphics.drawString(font, text("Правила", "Правила", "Rules"), left + 12, top + 43, MUTED, false);
+        DashUIRenderer.drawString(graphics, font, text("Правила", "Правила", "Rules"), left + 12, top + 43, MUTED, false);
         if (AutoBuySettings.rules().isEmpty()) {
-            graphics.drawString(font, text("Додай предмет", "Добавь предмет", "Add an item"), left + 14, top + 61, MUTED, false);
+            DashUIRenderer.drawString(graphics, font, text("Додай предмет", "Добавь предмет", "Add an item"), left + 14, top + 61, MUTED, false);
         }
         List<AutoBuySettings.Rule> rules = AutoBuySettings.rules();
         for (int row = 0; row < rows; row++) {
@@ -255,23 +255,23 @@ public final class AutoBuyScreen extends Screen {
                 graphics.fill(left + 6, top + 55 + row * 24, left + 8, top + 72 + row * 24, HudSettings.accent());
             }
         }
-        graphics.drawCenteredString(font, (page + 1) + " / " + Math.max(1, (rules.size() + rows - 1) / rows),
+        DashUIRenderer.drawCenteredString(graphics, font, (page + 1) + " / " + Math.max(1, (rules.size() + rows - 1) / rows),
                 left + listWidth / 2, top + panelHeight - 74, MUTED);
         if (itemId == null) {
             String prompt = text("Серверні предмети: /ah → AutoBuy: з лота.",
                     "Предметы сервера: /ah → AutoBuy: из лота.", "Custom items: /ah → AutoBuy: from lot.");
-            graphics.drawString(font, font.plainSubstrByWidth(prompt, contentWidth), contentX, top + 56, MUTED, false);
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, prompt, contentWidth), contentX, top + 56, MUTED, false);
         } else {
             if (!preview.isEmpty()) graphics.renderItem(preview, contentX, top + 51);
-            graphics.drawString(font, font.plainSubstrByWidth(itemLabel, contentWidth - 24), contentX + 23, top + 54, TEXT, false);
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, itemLabel, contentWidth - 24), contentX + 23, top + 54, TEXT, false);
             String detail = matchItemLore ? text("Точний предмет і опис", "Точный предмет и описание", "Exact item and lore")
                     : stackJson == null ? text("Тип предмета", "Тип предмета", "Item type")
                     : text("Точні властивості", "Точные свойства", "Exact properties");
-            graphics.drawString(font, font.plainSubstrByWidth(detail, contentWidth), contentX, top + 75, MUTED, false);
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, detail, contentWidth), contentX, top + 75, MUTED, false);
         }
-        graphics.drawString(font, text("Мін. ціна", "Мин. цена", "Min. price"), contentX, top + 87, MUTED, false);
-        graphics.drawString(font, text("Макс. ціна", "Макс. цена", "Max. price"), maxPriceField.getX(), top + 87, MUTED, false);
-        graphics.drawString(font, font.plainSubstrByWidth(rangeLabel, contentWidth),
+        DashUIRenderer.drawString(graphics, font, text("Мін. ціна", "Мин. цена", "Min. price"), contentX, top + 87, MUTED, false);
+        DashUIRenderer.drawString(graphics, font, text("Макс. ціна", "Макс. цена", "Max. price"), maxPriceField.getX(), top + 87, MUTED, false);
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, rangeLabel, contentWidth),
                 contentX, top + 129, HudSettings.accent(), false);
         moduleButton.setMessage(moduleLabel());
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -477,15 +477,15 @@ public final class AutoBuyScreen extends Screen {
                 updateMatches();
             });
             addRenderableWidget(search);
-            previous = addRenderableWidget(Button.builder(Component.literal("‹"), button -> {
+            previous = addRenderableWidget(DashButton.create(Component.literal("‹"), button -> {
                 page--;
                 updateButtons();
             }).bounds(left + 12, top + panelHeight - 29, 34, 20).build());
-            next = addRenderableWidget(Button.builder(Component.literal("›"), button -> {
+            next = addRenderableWidget(DashButton.create(Component.literal("›"), button -> {
                 page++;
                 updateButtons();
             }).bounds(left + 52, top + panelHeight - 29, 34, 20).build());
-            addRenderableWidget(Button.builder(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
+            addRenderableWidget(DashButton.create(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
                     .bounds(left + panelWidth - 100, top + panelHeight - 29, 88, 20).build());
             updateMatches();
             setInitialFocus(search);
@@ -508,7 +508,7 @@ public final class AutoBuyScreen extends Screen {
                 if (index >= matches.size()) break;
                 ItemStack stack = matches.get(index);
                 String label = font.plainSubstrByWidth(stack.getHoverName().getString(), panelWidth - 72);
-                itemButtons.add(addRenderableWidget(Button.builder(Component.literal(label), button -> {
+                itemButtons.add(addRenderableWidget(DashButton.create(Component.literal(label), button -> {
                     selected.accept(stack.copy());
                     minecraft.setScreen(parent);
                 }).bounds(left + 12, top + 70 + row * 24, panelWidth - 24, 21).build()));
@@ -528,8 +528,8 @@ public final class AutoBuyScreen extends Screen {
             graphics.fillGradient(left, top, left + panelWidth, top + panelHeight,
                     HudSettings.shade(0.03F), HudSettings.shade(0.13F));
             graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-            graphics.drawString(font, title, left + 12, top + 15, TEXT, false);
-            graphics.drawCenteredString(font, (page + 1) + " / " + Math.max(1, (matches.size() + rows - 1) / rows),
+            DashUIRenderer.drawString(graphics, font, title, left + 12, top + 15, TEXT, false);
+            DashUIRenderer.drawCenteredString(graphics, font, (page + 1) + " / " + Math.max(1, (matches.size() + rows - 1) / rows),
                     left + panelWidth / 2, top + panelHeight - 23, MUTED);
             super.render(graphics, mouseX, mouseY, partialTick);
             for (int row = 0; row < itemButtons.size(); row++) {

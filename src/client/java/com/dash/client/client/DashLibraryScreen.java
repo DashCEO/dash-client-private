@@ -89,7 +89,7 @@ final class DashLibraryScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         DashShape.frame(graphics, left, top, right, bottom, 12, 0xFF343A45, DashAppearance.background());
-        graphics.drawString(ui, page.label(), left + INSET, top + 13, WHITE, false);
+        DashUIRenderer.drawString(graphics, ui, page.label(), left + INSET, top + 13, WHITE, false);
         actionLabel(graphics, right - INSET - 44, top + 8, right - INSET, top + 27,
                 text("Назад", "Назад", "Back"), mouseX, mouseY);
         DashShape.frame(graphics, left + INSET, top + 32, right - INSET, top + 53, 5, 0xFF3D4654, 0xFF171C24);
@@ -97,7 +97,7 @@ final class DashLibraryScreen extends Screen {
             String empty = page == Page.WAYPOINTS && minecraft.level == null
                     ? text("Відкрий світ, щоб керувати мітками.", "Открой мир, чтобы управлять метками.", "Open a world to manage waypoints.")
                     : text("Список порожній", "Список пуст", "No entries");
-            graphics.drawString(ui, DashHud.fit(ui, empty, right - left - INSET * 2), left + INSET, top + 65, MUTED, false);
+            DashUIRenderer.drawString(graphics, ui, DashHud.fit(ui, empty, right - left - INSET * 2), left + INSET, top + 65, MUTED, false);
         }
         for (int row = 0; row < capacity() && scroll + row < entries.size(); row++) {
             int index = scroll + row;
@@ -107,11 +107,11 @@ final class DashLibraryScreen extends Screen {
             DashShape.fill(graphics, left + INSET, y, right - INSET, y + ROW_HEIGHT - 3, 5,
                     selected == index ? 0xFF273644 : hover ? 0xFF252B34 : 0xFF181D25);
             int end = right - INSET - 8;
-            int detailWidth = entry.detail().isEmpty() ? 0 : Math.min(ui.width(entry.detail()), (right - left) / 3);
-            graphics.drawString(ui, DashHud.fit(ui, entry.name(), end - detailWidth - left - INSET - 12),
+            int detailWidth = entry.detail().isEmpty() ? 0 : Math.min(DashUIRenderer.width(ui, entry.detail()), (right - left) / 3);
+            DashUIRenderer.drawString(graphics, ui, DashHud.fit(ui, entry.name(), end - detailWidth - left - INSET - 12),
                     left + INSET + 8, y + 5, WHITE, false);
             if (detailWidth > 0) {
-                graphics.drawString(ui, DashHud.fit(ui, entry.detail(), detailWidth), end - detailWidth, y + 5, MUTED, false);
+                DashUIRenderer.drawString(graphics, ui, DashHud.fit(ui, entry.detail(), detailWidth), end - detailWidth, y + 5, MUTED, false);
             }
         }
 
@@ -120,7 +120,7 @@ final class DashLibraryScreen extends Screen {
             int x = left + INSET + i * (actionWidth + 5);
             actionLabel(graphics, x, bottom - 48, x + actionWidth, bottom - 26, page.actions[i].label(), mouseX, mouseY);
         }
-        graphics.drawString(ui, DashHud.fit(ui, status, right - left - INSET * 2),
+        DashUIRenderer.drawString(graphics, ui, DashHud.fit(ui, status, right - left - INSET * 2),
                 left + INSET, bottom - 17, DashAppearance.accent(), false);
         super.render(graphics, mouseX, mouseY, delta);
     }
@@ -130,7 +130,7 @@ final class DashLibraryScreen extends Screen {
         DashShape.frame(graphics, x, y, end, lower, 6,
                 hover ? DashAppearance.accent() : 0xFF3D4654, hover ? 0xFF2A3442 : 0xFF1B222C);
         String clipped = DashHud.fit(ui, label, end - x - 4);
-        graphics.drawString(ui, clipped, x + (end - x - ui.width(clipped)) / 2, y + (lower - y - 9) / 2, WHITE, false);
+        DashUIRenderer.drawString(graphics, ui, clipped, x + (end - x - DashUIRenderer.width(ui, clipped)) / 2, y + (lower - y - 9) / 2, WHITE, false);
     }
 
     @Override

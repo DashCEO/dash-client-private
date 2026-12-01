@@ -34,7 +34,7 @@ final class TargetEspScreen extends Screen {
         Button[] choices = new Button[TargetEsp.Style.values().length];
         for (var choice : TargetEsp.Style.values()) {
             int index = choice.ordinal();
-            choices[index] = addRenderableWidget(Button.builder(Component.literal(label(choice)), button -> {
+            choices[index] = addRenderableWidget(DashButton.create(Component.literal(label(choice)), button -> {
                 style = choice;
                 apply();
                 for (var available : TargetEsp.Style.values()) {
@@ -50,7 +50,7 @@ final class TargetEspScreen extends Screen {
         addRenderableWidget(slider(left + 17 + half, top + 68, half,
                 text("Прозорість", "Прозрачность", "Opacity"), 20, 100, opacity,
                 value -> { opacity = value; apply(); }));
-        addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
+        addRenderableWidget(DashButton.create(Component.translatable("gui.done"), button -> onClose())
                 .bounds(left + 11, top + 109, content, 20).build());
     }
 
@@ -65,12 +65,12 @@ final class TargetEspScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.drawString(font, "Target ESP", left + 11, top + 14, 0xFFF2EEFF, false);
-        graphics.drawString(font, text("Стиль", "Стиль", "Style") + " · " + label(style), left + 11,
+        DashUIRenderer.drawString(graphics, font, "Target ESP", left + 11, top + 14, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, text("Стиль", "Стиль", "Style") + " · " + label(style), left + 11,
                 top + 27, 0xFFCFC6DC, false);
         String rule = text("Під час грози форма складається з розрядів.",
                 "Во время грозы форма состоит из разрядов.", "During a storm, lightning forms the selected shape.");
-        graphics.drawString(font, font.plainSubstrByWidth(rule, panelWidth - 22),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, rule, panelWidth - 22),
                 left + 11, top + 94, 0xFFCFC6DC, false);
         super.render(graphics, mouseX, mouseY, partialTick);
     }

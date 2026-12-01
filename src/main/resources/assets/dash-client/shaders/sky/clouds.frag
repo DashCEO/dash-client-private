@@ -1,0 +1,167 @@
+#version 330 core
+
+in vec2 vUv;
+out vec4 FragColor;
+
+uniform mat4 uInverseProjection;
+uniform mat4 uInverseView;
+uniform vec3 uSunDirection;
+uniform vec2 uCameraXZ;
+uniform float uCameraHeight;
+uniform float uTime;
+uniform float uCloudAltitude;
+uniform float uCloudThickness;
+uniform float uDensity;
+uniform float uCoverage;
+uniform float uSpeed;
+uniform float uScale;
+uniform float uRain;
+uniform int uFormation;
+uniform int uPreviousFormation;
+uniform float uFormationMix;
+uniform int uCloudSteps;
+uniform int uLightSteps;
+
+const float PI = 3.14159265;
+const float MAX_DISTANCE = 2700.0;
+
+vec3 viewRay() {
+    vec3 view = (uInverseProjection * vec4(vUv * 2.0 - 1.0, 1.0, 1.0)).xyz;
+    return normalize(mat3(uInverseView) * normalize(view));
+}
+
+float hash(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3(vec3 p) {
+    vec3 grid = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(hash(grid), hash(grid + vec3(1, 0, 0)), f.x);
+    float b = mix(hash(grid + vec3(0, 1, 0)), hash(grid + vec3(1, 1, 0)), f.x);
+    float c = mix(hash(grid + vec3(0, 0, 1)), hash(grid + vec3(1, 0, 1)), f.x);
+    float d = mix(hash(grid + vec3(0, 1, 1)), hash(grid + vec3(1, 1, 1)), f.x);
+    return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+
+vec2 formationWeights(int formation) {
+    return vec2(formation == 1 ? 1.0 : 0.0, formation == 2 ? 1.0 : 0.0);
+}
+
+float densityAt(vec3 position, float bottom, float thickness, vec2 wind,
+                vec3 frequency, vec2 forms, bool detail) {
+    float h = (position.y - bottom) / thickness;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+
+    vec3 p = vec3(position.x - wind.x, position.y - bottom, position.z - wind.y) * frequency;
+    float field = noise3(p * 0.66 + vec3(9.7, 16.1, 3.8));
+    float threshold = mix(0.76, 0.31, uCoverage) - dot(forms, vec2(0.035, 0.055)) - uRain * 0.064;
+    if (field < threshold - 0.27) return 0.0;
+
+    // Independent octaves shape individual towers and erode the cloud boundary.
+    float body = noise3(p * 1.80 + vec3(4.1, 8.2, 12.4));
+    float lumps = noise3(p * 4.30 - vec3(14.2, 3.5, 10.7));
+    float core = 0.41 * field + 0.38 * body + 0.21 * lumps;
+    float top = mix(mix(0.48, 1.08, field), 0.68, forms.x);
+    float profile = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(top - 0.27, top, h));
+    float density = smoothstep(threshold - 0.026, threshold + 0.19, core) * profile;
+    if (detail && density > 0.004) {
+        float erosion = noise3(p * 9.10 + vec3(5.7, 11.8, 21.6));
+        // The large masses survive, while fine gaps remain on their exposed edges.
+        density = max(0.0, density - (1.0 - density) * erosion * 0.20);
+    }
+    return density;
+}
+
+float phaseHG(float g, float mu) {
+    float d = max(1.0 + g * g - 2.0 * g * mu, 0.02);
+    return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));
+}
+
+float lightThroughCloud(vec3 position, float bottom, float thickness, vec2 wind,
+                        vec3 frequency, vec2 forms, int samples, float extinction) {
+    if (samples == 0) return 1.0;
+    float stride = thickness * 0.35;
+    float depth = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        if (i >= samples) break;
+        position += uSunDirection * stride;
+        if (position.y >= bottom + thickness || position.y <= bottom) break;
+        depth += densityAt(position, bottom, thickness, wind, frequency, forms, false) * stride;
+    }
+    // A small diffuse term models light returning from nearby parts of the cloud.
+    return mix(0.17, 1.0, exp(-depth * extinction));
+}
+
+void main() {
+    vec3 ray = viewRay();
+    vec2 forms = mix(formationWeights(uPreviousFormation), formationWeights(uFormation),
+            clamp(uFormationMix, 0.0, 1.0));
+    float thickness = max(uCloudThickness, 4.0) * (1.0 + dot(forms, vec2(-0.45, 0.35)));
+    float bottom = uCloudAltitude;
+
+    float start = 0.0;
+    float finish = MAX_DISTANCE;
+    if (abs(ray.y) < 0.0001) {
+        if (uCameraHeight <= bottom || uCameraHeight >= bottom + thickness) {
+            FragColor = vec4(0.0);
+            return;
+        }
+    } else {
+        float lower = (bottom - uCameraHeight) / ray.y;
+        float upper = (bottom + thickness - uCameraHeight) / ray.y;
+        start = max(start, min(lower, upper));
+        finish = min(finish, max(lower, upper));
+    }
+    if (finish <= start || uDensity <= 0.0 || uCoverage <= 0.0) {
+        FragColor = vec4(0.0);
+        return;
+    }
+
+    float scale = max(uScale, 0.15);
+    vec3 frequency = vec3(0.0057, 0.017, 0.0057) / scale;
+    frequency *= vec3(1.0) - forms.x * vec3(0.28, 0.38, 0.14) - forms.y * vec3(0.31, 0.17, 0.27);
+    vec2 wind = vec2(5.1, 2.4) * (uTime * uSpeed);
+    vec3 origin = vec3(uCameraXZ.x, uCameraHeight, uCameraXZ.y);
+    int steps = clamp(uCloudSteps, 4, 64);
+    int lights = clamp(uLightSteps, 0, 5);
+    float stride = (finish - start) / float(steps);
+    // Direction-space jitter suppresses fixed march layers without changing per frame.
+    float t = start + stride * mix(0.38, 0.62, hash(floor(ray * 512.0)));
+    float extinction = uDensity * mix(0.122, 0.145, max(forms.y, uRain * 0.7));
+    float day = smoothstep(-0.13, 0.20, uSunDirection.y);
+    float solar = smoothstep(-0.085, 0.13, uSunDirection.y) * mix(1.0, 0.30, uRain);
+    float warm = 1.0 - smoothstep(-0.01, 0.32, uSunDirection.y);
+    float mu = dot(ray, uSunDirection);
+    float phase = min(1.45, 0.57 + 2.0 * phaseHG(0.64, mu) + 0.26 * phaseHG(-0.32, mu));
+    vec3 sunlight = mix(vec3(1.16, 1.10, 0.99), vec3(1.52, 0.69, 0.29), warm);
+    vec3 skyLight = mix(vec3(0.040, 0.056, 0.103), vec3(0.58, 0.65, 0.79), day * mix(1.0, 0.63, uRain));
+    float sunsetLight = warm * smoothstep(-0.15, 0.025, uSunDirection.y);
+    skyLight = mix(skyLight, vec3(0.52, 0.28, 0.16) * mix(0.37, 1.0, day), sunsetLight * 0.76);
+    vec3 accumulated = vec3(0.0);
+    float transmittance = 1.0;
+    bool details = steps > 12;
+    for (int i = 0; i < 64; ++i) {
+        if (i >= steps || transmittance < 0.015) break;
+        vec3 point = origin + ray * t;
+        float density = densityAt(point, bottom, thickness, wind, frequency, forms, details);
+        float distanceFade = 1.0 - smoothstep(1400.0, MAX_DISTANCE, t);
+        if (density > 0.001 && distanceFade > 0.001) {
+            float height = clamp((point.y - bottom) / thickness, 0.0, 1.0);
+            float shadow = solar > 0.01
+                    ? lightThroughCloud(point, bottom, thickness, wind, frequency, forms, lights, extinction)
+                    : 0.0;
+            vec3 lit = skyLight * (0.43 + 0.67 * height)
+                    + sunlight * (0.84 * phase * shadow * solar);
+            lit *= mix(1.0, mix(0.64, 0.89, height), forms.y);
+            float alpha = 1.0 - exp(-density * extinction * stride * distanceFade);
+            accumulated += transmittance * alpha * lit;
+            transmittance *= 1.0 - alpha;
+        }
+        t += stride;
+    }
+    FragColor = vec4(accumulated, 1.0 - transmittance);
+}

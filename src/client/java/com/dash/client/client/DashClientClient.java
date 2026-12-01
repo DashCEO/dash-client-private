@@ -385,6 +385,7 @@ public class DashClientClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        DashRenderManager.register();
         HudSettings.load();
         Atmosphere.initialize();
         TargetEsp.load();
@@ -1298,7 +1299,7 @@ public class DashClientClient implements ClientModInitializer {
         DashHud.panel(graphics, x, y, x + 104, y + 40);
 
         Font font = DashTypography.font(client.font);
-        graphics.drawString(font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
+        DashUIRenderer.drawString(graphics, font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
                 HudSettings.textColor(HudSettings.accent()), false);
 
         for (int i = 0; i < HUD_ARMOR_SLOTS.length; i++) {
@@ -1314,7 +1315,8 @@ public class DashClientClient implements ClientModInitializer {
                         )
                         : "OK";
 
-                graphics.drawString(
+                DashUIRenderer.drawString(
+                        graphics,
                         font,
                         durability,
                         drawX,
@@ -1322,7 +1324,8 @@ public class DashClientClient implements ClientModInitializer {
                         HudSettings.textColor(DashHud.textColor()), false
                 );
             } else {
-                graphics.drawString(
+                DashUIRenderer.drawString(
+                        graphics,
                         font,
                         "--",
                         drawX + 2,
@@ -1376,11 +1379,11 @@ public class DashClientClient implements ClientModInitializer {
             SB.append(s);
 
             String duration = effect.isInfiniteDuration() ? "∞" : SB.toString();
-            int durationX = x + 98 - font.width(duration);
+            int durationX = x + 98 - DashUIRenderer.width(font, duration);
             DashHud.panel(graphics, x, y, x + 104, y + 13);
-            graphics.drawString(font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
                     HudSettings.textColor(DashHud.textColor()), false);
-            graphics.drawString(font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
+            DashUIRenderer.drawString(graphics, font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
 
             y += 15;
             count++;
@@ -1489,7 +1492,7 @@ public class DashClientClient implements ClientModInitializer {
 
         @Override
         public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-            if (HudSettings.blur()) {
+            if (Dash2DRenderer.backdropBlur(HudSettings.blur())) {
                 renderBlurredBackground(graphics);
             }
             minecraft.gui.renderDeferredSubtitles();
@@ -1529,10 +1532,10 @@ public class DashClientClient implements ClientModInitializer {
                 if (selectedTab == Tab.MOVEMENT) {
                     drawSlider(graphics, 0, text("Відкидання", "Отбрасывание", "Knockback"), Velocity.force(), Velocity.force(), localX, localY);
                     boolean serverKnockback = Velocity.isServerKnockback();
-                    graphics.drawString(uiFont, serverKnockback ? text("Серверне · 100%", "Серверное · 100%", "Server · 100%")
+                    DashUIRenderer.drawString(graphics, uiFont, serverKnockback ? text("Серверне · 100%", "Серверное · 100%", "Server · 100%")
                                     : text("0% · без поштовху", "0% · без толчка", "0% · no knockback"),
                             sliderX(1), SLIDER_TOP + 2, MUTED, false);
-                    graphics.drawString(uiFont, serverKnockback ? text("Після корекції позиції", "После коррекции", "Position corrected")
+                    DashUIRenderer.drawString(graphics, uiFont, serverKnockback ? text("Після корекції позиції", "После коррекции", "Position corrected")
                                     : text("100% · повна сила", "100% · полная сила", "100% · full force"),
                             sliderX(1), SLIDER_TOP + 14, MUTED, false);
                 } else if (selectedTab == Tab.STYLE) {
@@ -1595,7 +1598,7 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.fill(graphics, 23, 21, 36, 23, 1, secondary);
             DashShape.fill(graphics, 20, 27, 34, 29, 1, accent);
             DashShape.fill(graphics, 17, 33, 30, 35, 1, secondary);
-            graphics.drawString(uiFont, "DASH CLIENT", 53, 24, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, "DASH CLIENT", 53, 24, WHITE, false);
 
             int searchX = searchX();
             DashShape.frame(graphics, searchX, SEARCH_Y, searchX + searchWidth(), SEARCH_Y + SEARCH_HEIGHT, 5,
@@ -1614,12 +1617,12 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.frame(graphics, 10, CONTENT_BOTTOM + 4, 101, PANEL_HEIGHT - 4, 6, 0xFF5D343A, 0xFF2A1B1E);
             String pauseAction = text("ПАУЗА", "ПАУЗА", "PAUSE");
             drawCenteredLabel(graphics, pauseAction, 55, CONTENT_BOTTOM + 8, 0xFFFFB7BF);
-            graphics.drawString(uiFont, "RSHIFT / ESC", contentRight() - uiFont.width("RSHIFT / ESC"),
+            DashUIRenderer.drawString(graphics, uiFont, "RSHIFT / ESC", contentRight() - DashUIRenderer.width(uiFont, "RSHIFT / ESC"),
                     CONTENT_BOTTOM + 8, MUTED, false);
         }
 
         private void drawCenteredLabel(GuiGraphics graphics, String label, int center, int y, int color) {
-            graphics.drawString(uiFont, label, center - uiFont.width(label) / 2, y, color, false);
+            DashUIRenderer.drawString(graphics, uiFont, label, center - DashUIRenderer.width(uiFont, label) / 2, y, color, false);
         }
 
         private void drawNavigation(GuiGraphics graphics, double mouseX, double mouseY) {
@@ -1634,14 +1637,14 @@ public class DashClientClient implements ClientModInitializer {
                     DashShape.fill(graphics, NAV_LEFT + 2, y + 6, NAV_LEFT + 4, y + NAV_HEIGHT - 6, 1,
                             HudSettings.accent());
                 }
-                graphics.drawString(uiFont, DashHud.fit(uiFont, tab.label(), NAV_RIGHT - NAV_LEFT - 18),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, tab.label(), NAV_RIGHT - NAV_LEFT - 18),
                         NAV_LEFT + 12, y + 8, selected ? WHITE : MUTED, false);
             }
         }
 
         private void drawSettings(GuiGraphics graphics, double mouseX, double mouseY) {
-            graphics.drawString(uiFont, text("Налаштування", "Настройки", "Settings"), CONTENT_LEFT, 68, WHITE, false);
-            graphics.drawString(uiFont, text("Мова інтерфейсу Dash", "Язык интерфейса Dash", "Dash interface language"),
+            DashUIRenderer.drawString(graphics, uiFont, text("Налаштування", "Настройки", "Settings"), CONTENT_LEFT, 68, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("Мова інтерфейсу Dash", "Язык интерфейса Dash", "Dash interface language"),
                     CONTENT_LEFT, 85, MUTED, false);
             for (int i = 0; i < LANGUAGES.length; i++) {
                 DashLanguage language = LANGUAGES[i];
@@ -1721,7 +1724,7 @@ public class DashClientClient implements ClientModInitializer {
                 boolean trigger = isTriggerBot(module);
                 boolean configurable = trigger || module.configure() != null;
                 int labelRight = right - (configurable ? 59 : 38);
-                graphics.drawString(uiFont, DashHud.fit(uiFont, module.displayName(), labelRight - left - 10),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, module.displayName(), labelRight - left - 10),
                         left + 10, middle - 4, enabled ? WHITE : MUTED, false);
                 if (configurable) {
                     boolean actionHovered = overModuleAction(mouseX, mouseY, right, middle);
@@ -1739,18 +1742,18 @@ public class DashClientClient implements ClientModInitializer {
 
             String status = searching ? text("Знайдено ", "Найдено ", "Found ") + modules.length
                     : active + "/" + modules.length + text(" УВІМК.", " ВКЛ.", " ON");
-            int statusLeft = contentRight() - uiFont.width(status) - 6;
+            int statusLeft = contentRight() - DashUIRenderer.width(uiFont, status) - 6;
             String title = searching ? text("Результати пошуку", "Результаты поиска", "Search results") : selectedTab.label();
-            graphics.drawString(uiFont, DashHud.fit(uiFont, title, statusLeft - CONTENT_LEFT - 12),
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, title, statusLeft - CONTENT_LEFT - 12),
                     CONTENT_LEFT, 68, WHITE, false);
             if (!searching) {
-                graphics.drawString(uiFont, DashHud.fit(uiFont, selectedTab.summary(), contentRight() - CONTENT_LEFT),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, selectedTab.summary(), contentRight() - CONTENT_LEFT),
                         CONTENT_LEFT, 81, MUTED, false);
             }
             DashShape.fill(graphics, statusLeft - 6, 64, contentRight(), 80, 6, HudSettings.shade(.13F));
-            graphics.drawString(uiFont, status, statusLeft, 68, HudSettings.secondary(), false);
+            DashUIRenderer.drawString(graphics, uiFont, status, statusLeft, 68, HudSettings.secondary(), false);
             if (searching && modules.length == 0) {
-                graphics.drawString(uiFont, text("Модулів не знайдено", "Модули не найдены", "No matching modules"),
+                DashUIRenderer.drawString(graphics, uiFont, text("Модулів не знайдено", "Модули не найдены", "No matching modules"),
                         CONTENT_LEFT, ROW_TOP + 6, MUTED, false);
             }
         }
@@ -1817,10 +1820,10 @@ public class DashClientClient implements ClientModInitializer {
             int chipWidth = targetChipWidth();
             DashShape.fill(graphics, CONTENT_LEFT, top, contentRight(), top + TRIGGER_OPTIONS_HEIGHT - 2, 6,
                     HudSettings.shade(.13F));
-            graphics.drawString(uiFont, text("Макс. дистанція", "Макс. дистанция", "Max distance"), TRIGGER_TRACK_LEFT, top + 4, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("Макс. дистанція", "Макс. дистанция", "Max distance"), TRIGGER_TRACK_LEFT, top + 4, WHITE, false);
             int tenths = (int) Math.round(TriggerBot.range() * 10.0);
             String value = (tenths / 10) + text(",", ",", ".") + (tenths % 10) + text(" бл.", " бл.", " bl.");
-            graphics.drawString(uiFont, value, right - uiFont.width(value), top + 4, HudSettings.accent(), false);
+            DashUIRenderer.drawString(graphics, uiFont, value, right - DashUIRenderer.width(uiFont, value), top + 4, HudSettings.accent(), false);
 
             double fraction = (TriggerBot.range() - TriggerBot.MIN_RANGE) / (TriggerBot.MAX_RANGE - TriggerBot.MIN_RANGE);
             int knob = TRIGGER_TRACK_LEFT + (int) Math.round(fraction * (right - TRIGGER_TRACK_LEFT));
@@ -1850,7 +1853,7 @@ public class DashClientClient implements ClientModInitializer {
                     case NEUTRAL -> "Neutral";
                     case PASSIVE -> "Passive";
                 });
-                graphics.drawString(uiFont, DashHud.fit(uiFont, label, chipWidth - 19),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, chipWidth - 19),
                         x + 14, y + 2, selected ? WHITE : MUTED, false);
             }
         }
@@ -1904,7 +1907,7 @@ public class DashClientClient implements ClientModInitializer {
 
         private void drawThemePicker(GuiGraphics graphics, double mouseX, double mouseY) {
             int rightEdge = contentRight();
-            graphics.drawString(uiFont, text("ПАЛІТРА", "ПАЛИТРА", "COLOR PRESET"), CONTENT_LEFT, THEME_TOP - 11, MUTED, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("ПАЛІТРА", "ПАЛИТРА", "COLOR PRESET"), CONTENT_LEFT, THEME_TOP - 11, MUTED, false);
             DashShape.fill(graphics, CONTENT_LEFT, THEME_TOP, rightEdge, THEME_BOTTOM, 6, HudSettings.shade(.14F));
             boolean left = inside(mouseX, mouseY, CONTENT_LEFT, THEME_TOP, CONTENT_LEFT + 28, THEME_BOTTOM);
             boolean right = inside(mouseX, mouseY, rightEdge - 28, THEME_TOP, rightEdge, THEME_BOTTOM);
@@ -1916,7 +1919,7 @@ public class DashClientClient implements ClientModInitializer {
             drawCenteredLabel(graphics, ">", rightEdge - 14, THEME_TOP + 9, WHITE);
             drawCenteredLabel(graphics, HudSettings.themeName(), (CONTENT_LEFT + rightEdge) / 2,
                     THEME_TOP + 9, HudSettings.accent());
-            graphics.drawString(uiFont, text("ПЕРЕГЛЯД HUD", "ПРЕДПРОСМОТР HUD", "HUD PREVIEW"), CONTENT_LEFT, 203, MUTED, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("ПЕРЕГЛЯД HUD", "ПРЕДПРОСМОТР HUD", "HUD PREVIEW"), CONTENT_LEFT, 203, MUTED, false);
             DashHud.drawBrand(graphics, uiFont, CONTENT_LEFT, 215);
             DashHud.drawMetric(graphics, uiFont, CONTENT_LEFT + 112, 215, text("ПІНГ", "ПИНГ", "PING"),
                     text("42 мс", "42 мс", "42 ms"), HudSettings.secondary());
@@ -1931,10 +1934,10 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.fill(graphics, x - 3, y, x + width + 4, y + 25, 5,
                     HudSettings.shade(highlighted ? .23F : .10F));
             String percent = Math.round(shown * 100.0F) + "%";
-            int percentWidth = uiFont.width(percent);
-            graphics.drawString(uiFont, DashHud.fit(uiFont, label, width - percentWidth - 4),
+            int percentWidth = DashUIRenderer.width(uiFont, percent);
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, width - percentWidth - 4),
                     x, y + 3, WHITE, false);
-            graphics.drawString(uiFont, percent, x + width - percentWidth, y + 3, HudSettings.accent(), false);
+            DashUIRenderer.drawString(graphics, uiFont, percent, x + width - percentWidth, y + 3, HudSettings.accent(), false);
             int handle = x + Math.round(value * width);
             DashShape.fill(graphics, x, y + 17, x + width, y + 20, 1, HudSettings.shade(.18F));
             if (handle > x) {

@@ -296,7 +296,7 @@ final class PlaylistScreen extends Screen {
         DashShape.frame(graphics, x, y, x + panelWidth, y + panelHeight, DashAppearance.cornerRadius(),
                 DashAppearance.MENU_BORDER, DashAppearance.panel(DashAppearance.MENU_SURFACE));
         DashShape.fill(graphics, left(), y + 15, left() + 2, y + 25, 1, accent);
-        graphics.drawString(uiFont, title, left() + 7, y + 16, TEXT, false);
+        DashUIRenderer.drawString(graphics, uiFont, title, left() + 7, y + 16, TEXT, false);
 
         String status = dialogStatus.isEmpty() ? Playlist.status() : dialogStatus;
         if (status.isEmpty() && !Playlist.hasFfmpeg()) {
@@ -306,22 +306,22 @@ final class PlaylistScreen extends Screen {
                     : text("Для музики потрібен встановлений FFmpeg.", "Для музыки нужен установленный FFmpeg.",
                         "Choose an installed FFmpeg to play music.");
         }
-        graphics.drawString(uiFont, DashHud.fit(uiFont, status, insideWidth()), left(), y + 29, MUTED, false);
+        DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, status, insideWidth()), left(), y + 29, MUTED, false);
 
         Playlist.Track current = Playlist.current();
         String clock = time(Playlist.position()) + " / " + (current == null ? "—:—" : time(current.duration()));
-        int clockX = left() + insideWidth() - uiFont.width(clock);
-        graphics.drawString(uiFont, clock, clockX, y + 42, MUTED, false);
+        int clockX = left() + insideWidth() - DashUIRenderer.width(uiFont, clock);
+        DashUIRenderer.drawString(graphics, uiFont, clock, clockX, y + 42, MUTED, false);
         String playing = current == null ? text("Нічого не відтворюється", "Ничего не воспроизводится",
                 "Nothing is playing") : current.title();
-        graphics.drawString(uiFont, DashHud.fit(uiFont, playing, clockX - left() - 7), left(), y + 42, TEXT, false);
+        DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, playing, clockX - left() - 7), left(), y + 42, TEXT, false);
 
         List<Playlist.Track> entries = Playlist.tracks();
         String queue = text("Черга", "Очередь", "Queue") + "  ·  " + entries.size();
-        graphics.drawString(uiFont, queue, left(), listY - 11, MUTED, false);
+        DashUIRenderer.drawString(graphics, uiFont, queue, left(), listY - 11, MUTED, false);
         if (entries.isEmpty()) {
             String empty = text("Перетягни сюди MP3 або MP4", "Перетащи сюда MP3 или MP4", "Drop MP3 or MP4 files here");
-            graphics.drawString(uiFont, DashHud.fit(uiFont, empty, insideWidth()), left() + 4, listY + 5, MUTED, false);
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, empty, insideWidth()), left() + 4, listY + 5, MUTED, false);
         } else {
             Playlist.Track selected = selected();
             for (int row = 0; row < visibleRows && scroll + row < entries.size(); row++) {
@@ -336,11 +336,11 @@ final class PlaylistScreen extends Screen {
                         focused ? accent : DashAppearance.MENU_BORDER, fill);
                 boolean activeTrack = entry.equals(current) && Playlist.isPlaying();
                 String number = activeTrack ? "▶" : Integer.toString(index + 1);
-                graphics.drawString(uiFont, number, left() + 6, top + 4, activeTrack ? accent : MUTED, false);
+                DashUIRenderer.drawString(graphics, uiFont, number, left() + 6, top + 4, activeTrack ? accent : MUTED, false);
                 String duration = time(entry.duration());
-                int durationX = left() + insideWidth() - 11 - uiFont.width(duration);
-                graphics.drawString(uiFont, duration, durationX, top + 4, MUTED, false);
-                graphics.drawString(uiFont, DashHud.fit(uiFont, entry.title(), durationX - left() - 31),
+                int durationX = left() + insideWidth() - 11 - DashUIRenderer.width(uiFont, duration);
+                DashUIRenderer.drawString(graphics, uiFont, duration, durationX, top + 4, MUTED, false);
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, entry.title(), durationX - left() - 31),
                         left() + 27, top + 4, TEXT, false);
             }
             if (entries.size() > visibleRows) {
@@ -431,7 +431,7 @@ final class PlaylistScreen extends Screen {
             DashShape.fill(graphics, handle - 2, row - 2, handle + 3, row + 4, 2, accent);
             if (!progress) {
                 String shown = DashHud.fit(uiFont, getMessage().getString(), right - left - 6);
-                graphics.drawString(uiFont, shown, left + (getWidth() - uiFont.width(shown)) / 2, top + 2, TEXT, false);
+                DashUIRenderer.drawString(graphics, uiFont, shown, left + (getWidth() - DashUIRenderer.width(uiFont, shown)) / 2, top + 2, TEXT, false);
             }
         }
     }
@@ -453,7 +453,7 @@ final class PlaylistScreen extends Screen {
                     active && (hovered || primary) ? accent : DashAppearance.MENU_BORDER,
                     hovered ? 0xFF332944 : primary && active ? 0xFF282134 : DashAppearance.MENU_CONTROL);
             String shown = DashHud.fit(uiFont, getMessage().getString(), getWidth() - 5);
-            graphics.drawString(uiFont, shown, left + (getWidth() - uiFont.width(shown)) / 2, top + 4,
+            DashUIRenderer.drawString(graphics, uiFont, shown, left + (getWidth() - DashUIRenderer.width(uiFont, shown)) / 2, top + 4,
                     active ? TEXT : MUTED, false);
         }
     }

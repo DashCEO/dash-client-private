@@ -1,5 +1,6 @@
 package com.dash.client.client;
 
+import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.minecraft.client.Camera;
@@ -40,6 +41,7 @@ final class AtmosphereEffects {
         Minecraft client = Minecraft.getInstance();
         Atmosphere.Mode mode = Atmosphere.activeMode(client.level);
         if (mode == null || context.consumers() == null) return;
+        if (mode != Atmosphere.Mode.LIGHTING && DashSkyRenderer.skyRenderedThisFrame()) return;
         Camera camera = client.gameRenderer.getMainCamera();
         if (!camera.isInitialized() || camera.getFluidInCamera() != FogType.NONE) return;
 

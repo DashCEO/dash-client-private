@@ -23,11 +23,11 @@ final class AutoSwapScreen extends Screen {
         left = (width - panelWidth) / 2;
         top = Math.max(4, (height - 206) / 2);
         choices = AutoSwap.choices(minecraft);
-        addRenderableWidget(Button.builder(label(false), button -> cycle(false, button))
+        addRenderableWidget(DashButton.create(label(false), button -> cycle(false, button))
                 .bounds(left + 12, top + 63, panelWidth - 24, 20).build());
-        addRenderableWidget(Button.builder(label(true), button -> cycle(true, button))
+        addRenderableWidget(DashButton.create(label(true), button -> cycle(true, button))
                 .bounds(left + 12, top + 91, panelWidth - 24, 20).build());
-        addRenderableWidget(Button.builder(runLabel(), button -> {
+        addRenderableWidget(DashButton.create(runLabel(), button -> {
             AutoSwap.toggle();
             button.setMessage(runLabel());
         }).bounds(left + 12, top + 119, panelWidth - 24, 20).build());
@@ -62,7 +62,7 @@ final class AutoSwapScreen extends Screen {
         renderBackground(graphics, mouseX, mouseY, partialTick);
         graphics.fillGradient(left, top, left + panelWidth, top + 206, HudSettings.shade(.03F), HudSettings.shade(.13F));
         graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-        graphics.drawString(font, title, left + 12, top + 13, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 13, 0xFFF2EEFF, false);
         line(graphics, text("Обери сферу або талісман для лівої руки.", "Выбери сферу или талисман для левой руки.",
                 "Choose an orb or talisman for your offhand."), 35);
         line(graphics, text("Авто: порівняння бонусів сфер і талісманів.", "Авто: сравнение бонусов сфер и талисманов.",
@@ -76,7 +76,7 @@ final class AutoSwapScreen extends Screen {
     }
 
     private void line(GuiGraphics graphics, String value, int y) {
-        graphics.drawString(font, font.plainSubstrByWidth(value, panelWidth - 24), left + 12, top + y, 0xFFD6CEE5, false);
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, value, panelWidth - 24), left + 12, top + y, 0xFFD6CEE5, false);
     }
 
     @Override public boolean isPauseScreen() { return false; }

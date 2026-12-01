@@ -37,10 +37,10 @@ final class AutoSellScreen extends Screen {
         item.setResponder(value -> itemText = value);
         search.setResponder(value -> searchText = value);
         int buttonWidth = (fieldWidth - 8) / 2;
-        addRenderableWidget(Button.builder(Component.literal(text("Предмет із руки", "Предмет из руки", "Use held item")),
+        addRenderableWidget(DashButton.create(Component.literal(text("Предмет із руки", "Предмет из руки", "Use held item")),
                         button -> useHeldItem())
                 .bounds(left + 12, top + 122, buttonWidth, 20).build());
-        runButton = addRenderableWidget(Button.builder(runLabel(), button -> runOrStop())
+        runButton = addRenderableWidget(DashButton.create(runLabel(), button -> runOrStop())
                 .bounds(left + 20 + buttonWidth, top + 122, buttonWidth, 20).build());
         setInitialFocus(item);
     }
@@ -85,7 +85,7 @@ final class AutoSellScreen extends Screen {
         renderBackground(graphics, mouseX, mouseY, partialTick);
         graphics.fillGradient(left, top, left + panelWidth, top + 176, HudSettings.shade(.03F), HudSettings.shade(.13F));
         graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-        graphics.drawString(font, title, left + 12, top + 13, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 13, 0xFFF2EEFF, false);
         drawLine(graphics, text("Предмет · ID або назва в інвентарі", "Предмет · ID или название в инвентаре",
                 "Item · ID or inventory name"), 39);
         drawLine(graphics, text("Назва для /ah search · якщо відрізняється", "Название для /ah search · если отличается",
@@ -95,7 +95,7 @@ final class AutoSellScreen extends Screen {
     }
 
     private void drawLine(GuiGraphics graphics, String value, int y) {
-        graphics.drawString(font, font.plainSubstrByWidth(value, panelWidth - 24),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, value, panelWidth - 24),
                 left + 12, top + y, 0xFFD6CEE5, false);
     }
 

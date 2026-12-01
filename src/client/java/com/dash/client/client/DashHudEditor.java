@@ -99,8 +99,8 @@ final class DashHudEditor extends Screen {
         DashShape.frame(g, left, top, right, bottom, DashAppearance.cornerRadius(), 0xFF3A4652, 0xFF10171E);
         DashShape.fill(g, left + 1, top + 1, right - 1, top + 31, 7, 0xFF1B2630);
         DashShape.fill(g, left + 8, top + 8, left + 11, top + 23, 1, accent);
-        g.drawString(face, text("Редактор HUD", "Редактор HUD", "HUD Layout"), left + 16, top + 8, WHITE, false);
-        g.drawString(face, DashHud.fit(face, text("Перетягни віджет або його кут", "Перетащи виджет или его угол",
+        DashUIRenderer.drawString(g, face, text("Редактор HUD", "Редактор HUD", "HUD Layout"), left + 16, top + 8, WHITE, false);
+        DashUIRenderer.drawString(g, face, DashHud.fit(face, text("Перетягни віджет або його кут", "Перетащи виджет или его угол",
                 "Drag a widget or its corner"), right - left - 81), left + 16, top + 21, MUTED, false);
         button(g, right - 55, top + 7, right - 8, top + 25,
                 text("Готово", "Готово", "Done"), hit(mouseX, mouseY, right - 55, top + 7, right - 8, top + 25), true);
@@ -131,7 +131,7 @@ final class DashHudEditor extends Screen {
                     widget == selected ? 0xFF253A47 : hover ? 0xFF212E39 : 0xFF1A252E);
             int dot = DashHudLayout.enabled(widget) ? accent : 0xFF6B7680;
             DashShape.fill(g, panelX + 8, rowY + 6, panelX + 12, rowY + 10, 1, dot);
-            g.drawString(face, DashHud.fit(face, widget.label(), panelRight - panelX - 25),
+            DashUIRenderer.drawString(g, face, DashHud.fit(face, widget.label(), panelRight - panelX - 25),
                     panelX + 17, rowY + 4, widget == selected ? WHITE : MUTED, false);
         }
         g.disableScissor();
@@ -175,7 +175,7 @@ final class DashHudEditor extends Screen {
         DashShape.frame(g, left, top, right, bottom, 4, edge, panelAlpha << 24 | (background & 0xFFFFFF));
         var face = DashTypography.font(font);
         if (bottom - top >= 10) {
-            g.drawString(face, DashHud.fit(face, widget.label(), right - left - 7),
+            DashUIRenderer.drawString(g, face, DashHud.fit(face, widget.label(), right - left - 7),
                     left + 3, top + Math.max(1, (bottom - top - 8) / 2), enabled ? WHITE : MUTED, false);
         }
         if (widget == selected) DashShape.fill(g, right - 5, bottom - 5, right, bottom, 1, accent);
@@ -186,8 +186,8 @@ final class DashHudEditor extends Screen {
         int right = this.right - 12;
         var face = DashTypography.font(font);
         String amount = Math.round(100 * value) + "%";
-        g.drawString(face, DashHud.fit(face, title, right - x - face.width(amount) - 4), x, y, MUTED, false);
-        g.drawString(face, amount, right - face.width(amount), y, WHITE, false);
+        DashUIRenderer.drawString(g, face, DashHud.fit(face, title, right - x - DashUIRenderer.width(face, amount) - 4), x, y, MUTED, false);
+        DashUIRenderer.drawString(g, face, amount, right - DashUIRenderer.width(face, amount), y, WHITE, false);
         int at = x + Math.round((right - x) * (value - min) / (max - min));
         DashShape.fill(g, x, y + 12, right, y + 16, 2, 0xFF30414F);
         DashShape.fill(g, x, y + 12, at, y + 16, 2, DashAppearance.accent());
@@ -199,7 +199,7 @@ final class DashHudEditor extends Screen {
         DashShape.fill(g, x, y, right, bottom, 4, color);
         var face = DashTypography.font(font);
         String fitted = DashHud.fit(face, label, right - x - 4);
-        g.drawString(face, fitted, (x + right - face.width(fitted)) / 2, y + (bottom - y - 8) / 2,
+        DashUIRenderer.drawString(g, face, fitted, (x + right - DashUIRenderer.width(face, fitted)) / 2, y + (bottom - y - 8) / 2,
                 accent ? WHITE : MUTED, false);
     }
 

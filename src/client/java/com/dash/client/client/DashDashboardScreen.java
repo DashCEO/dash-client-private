@@ -177,6 +177,9 @@ public final class DashDashboardScreen extends Screen {
         toolbarHint = null;
         lastMouseX = (int) Math.floor((mouseX - panelLeft) / scale);
         lastMouseY = (int) Math.floor((mouseY - panelTop) / scale);
+        if (Dash2DRenderer.backdropBlur(DashAppearance.blur()) && minecraft.level != null) {
+            renderBlurredBackground(graphics);
+        }
         graphics.fill(0, 0, width, height, alpha(0xE0060609));
         var pose = graphics.pose();
         pose.pushMatrix();
@@ -203,7 +206,7 @@ public final class DashDashboardScreen extends Screen {
         int right = x + railWidth;
         frame(graphics, x, 11, right, panelHeight - 12, 8, 0xFF100F16);
         icon(graphics, Icon.DASH, x + 11, 23, accent);
-        label(graphics, "DASH", x + 28, 25, TEXT, right - x - 34);
+        DashUIRenderer.drawHeading(graphics, uiFont, "DASH", x + 28, 25, alpha(TEXT), fontScale);
 
         int rowY = 52;
         int step = Math.min(23, (panelHeight - 90) / NAV.length);
@@ -217,7 +220,11 @@ public final class DashDashboardScreen extends Screen {
             boolean hovered = inside(lastMouseX, lastMouseY, x + 5, rowY, right - 5, rowY + step - 1);
             if (active || hovered) fill(graphics, x + 5, rowY, right - 5, rowY + step - 1,
                     active ? 0xFF292237 : 0xFF201C2B, 5);
-            if (active) fill(graphics, x + 5, rowY + 2, x + 7, rowY + step - 3, accent, 1);
+            if (active) {
+                Dash2DRenderer.glow(graphics, x + 5, rowY + 2, 2, step - 5, 1, 7,
+                        alpha((accent & 0xFFFFFF) | 0x65000000));
+                fill(graphics, x + 5, rowY + 2, x + 7, rowY + step - 3, accent, 1);
+            }
             icon(graphics, nav.icon, x + 11, rowY + (step - 11) / 2, active ? accent : MUTED);
             label(graphics, nav.label(), x + 27, rowY + (step - 9) / 2, active ? TEXT : MUTED, right - x - 31);
             hit(Action.NAVIGATE, i, x + 5, rowY, right - 5, rowY + step - 1);
@@ -550,20 +557,20 @@ public final class DashDashboardScreen extends Screen {
     }
 
     private int width(String text) {
-        return Math.round(uiFont.width(text) * fontScale);
+        return Math.round(DashUIRenderer.width(uiFont, text) * fontScale);
     }
 
     private void label(GuiGraphics graphics, String value, int x, int y, int color, int maxWidth) {
         if (maxWidth <= 0) return;
         String fitted = DashHud.fit(uiFont, value, (int) (maxWidth / fontScale));
         if (Math.abs(fontScale - 1) < .01F) {
-            graphics.drawString(uiFont, fitted, x, y, alpha(color), false);
+            DashUIRenderer.drawString(graphics, uiFont, fitted, x, y, alpha(color), false);
         } else {
             var pose = graphics.pose();
             pose.pushMatrix();
             try {
                 pose.translate(x, y).scale(fontScale);
-                graphics.drawString(uiFont, fitted, 0, 0, alpha(color), false);
+                DashUIRenderer.drawString(graphics, uiFont, fitted, 0, 0, alpha(color), false);
             } finally {
                 pose.popMatrix();
             }
@@ -673,6 +680,8 @@ public final class DashDashboardScreen extends Screen {
         switch (nav) {
             case CONFIGS, FRIENDS, WAYPOINTS -> minecraft.setScreen(new DashLibraryScreen(this, nav.key));
             case SETTINGS -> minecraft.setScreen(new DashAppearanceScreen(this));
+            case GRAPHICS -> minecraft.setScreen(new DashGraphicsScreen(this));
+            case LAB -> minecraft.setScreen(new DashFourDimensionalScreen(this));
             default -> {
                 category = nav;
                 showSection(MODULES);
@@ -812,6 +821,8 @@ public final class DashDashboardScreen extends Screen {
         CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
         FRIENDS("Friends", "Друзі", "Друзья", Icon.FRIEND),
         WAYPOINTS("Waypoints", "Мітки", "Метки", Icon.PIN),
+        LAB("4D Lab", "Лабораторія 4D", "Лаборатория 4D", Icon.PREVIEW),
+        GRAPHICS("Graphics", "Графіка", "Графика", Icon.RENDER),
         SETTINGS("Settings", "Параметри", "Настройки", Icon.SLIDERS);
 
         private final String key, ukrainian, russian;

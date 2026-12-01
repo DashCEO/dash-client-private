@@ -57,9 +57,9 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
         int x = left + 12;
         int innerWidth = panelWidth - 24;
         int half = (innerWidth - 6) / 2;
-        addRenderableWidget(Button.builder(modeLabel(AimAssist.Mode.SMART),
+        addRenderableWidget(DashButton.create(modeLabel(AimAssist.Mode.SMART),
                 button -> selectMode(AimAssist.Mode.SMART)).bounds(x, top + 25, half, 20).build());
-        addRenderableWidget(Button.builder(modeLabel(AimAssist.Mode.AURA),
+        addRenderableWidget(DashButton.create(modeLabel(AimAssist.Mode.AURA),
                 button -> selectMode(AimAssist.Mode.AURA)).bounds(x + half + 6, top + 25, half, 20).build());
         addRenderableWidget(new SettingSlider(x, top + 61, innerWidth, text("Сила", "Сила", "Strength"),
                 strength, 0.0F, 1.0F, Units.PERCENT, value -> strength = (float) value));
@@ -73,12 +73,12 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
                     text("Швидкість повороту", "Скорость поворота", "Turn speed"),
                     auraTurnSpeed, AimAssist.MIN_AURA_TURN_SPEED, AimAssist.MAX_AURA_TURN_SPEED,
                     Units.DEGREES_PER_SECOND, value -> auraTurnSpeed = (int) value));
-            addRenderableWidget(Button.builder(priorityLabel(), button -> {
+            addRenderableWidget(DashButton.create(priorityLabel(), button -> {
                 var priorities = AimAssist.Priority.values();
                 auraPriority = priorities[(auraPriority.ordinal() + 1) % priorities.length];
                 button.setMessage(priorityLabel());
             }).bounds(x, top + 145, half, 20).build());
-            addRenderableWidget(Button.builder(criticalLabel(), button -> {
+            addRenderableWidget(DashButton.create(criticalLabel(), button -> {
                 auraCritTiming = !auraCritTiming;
                 button.setMessage(criticalLabel());
             }).bounds(x + half + 6, top + 145, half, 20).build());
@@ -91,18 +91,18 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
 
         int clearWidth = 92;
         int keyTop = top + (aura ? 166 : 150);
-        keyButton = addRenderableWidget(Button.builder(keyLabel(), button -> {
+        keyButton = addRenderableWidget(DashButton.create(keyLabel(), button -> {
             capturingKey = !capturingKey;
             status = Component.empty();
             button.setMessage(keyLabel());
             clearKeyButton.setMessage(clearKeyLabel());
         }).bounds(x, keyTop, innerWidth - clearWidth - 6, 20).build());
-        clearKeyButton = addRenderableWidget(Button.builder(clearKeyLabel(), button -> {
+        clearKeyButton = addRenderableWidget(DashButton.create(clearKeyLabel(), button -> {
             InventoryBindSupport.unbind(minecraft, aim.key());
             status = Component.empty();
             keyButton.setMessage(keyLabel());
         }).bounds(x + innerWidth - clearWidth, keyTop, clearWidth, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(text("Зберегти", "Сохранить", "Save")), button -> {
+        addRenderableWidget(DashButton.create(Component.literal(text("Зберегти", "Сохранить", "Save")), button -> {
             if (aim.update(new AimAssist.Settings(strength, smoothness, radius, duration, mode,
                     auraTurnSpeed, auraPriority, auraCritTiming))) {
                 onClose();
@@ -206,10 +206,10 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
         graphics.fillGradient(left, top, left + panelWidth, top + PANEL_HEIGHT,
                 HudSettings.shade(.03F), HudSettings.shade(.13F));
         graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-        graphics.drawString(font, title, left + 12, top + 9, 0xFFF2EEFF, false);
-        graphics.drawString(font, font.plainSubstrByWidth(modeHint(), panelWidth - 24), left + 12, top + 50,
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 9, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, modeHint(), panelWidth - 24), left + 12, top + 50,
                 0xFFD6CEE5, false);
-        graphics.drawString(font, font.plainSubstrByWidth(status.getString(), panelWidth - 24), left + 12, top + 213,
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, status.getString(), panelWidth - 24), left + 12, top + 213,
                 0xFFFFD3A5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
     }

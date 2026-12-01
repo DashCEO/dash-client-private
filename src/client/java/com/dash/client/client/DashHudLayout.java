@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Properties;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import org.slf4j.Logger;
 
@@ -495,9 +496,9 @@ public final class DashHudLayout {
             } else {
                 var font = DashTypography.font(client.font);
                 DashHud.panel(graphics, 0, 0, width, METRIC_HEIGHT);
-                graphics.drawString(font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
+                DashUIRenderer.drawString(graphics, font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
                 String amount = DashHud.fit(font, value, width - 30);
-                graphics.drawString(font, amount, width - font.width(amount) - 6, 3,
+                DashUIRenderer.drawString(graphics, font, amount, width - DashUIRenderer.width(font, amount) - 6, 3,
                         HudSettings.textColor(DashHud.textColor()), false);
             }
         } finally {
@@ -517,11 +518,11 @@ public final class DashHudLayout {
             for (int i = 0; i < visibleActiveCount; i++) {
                 int top = 3 + i * spacing;
                 DashShape.fill(graphics, 5, top + 1, 7, top + 8, 1, HudSettings.color(HudSettings.accent()));
-                graphics.drawString(font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
+                DashUIRenderer.drawString(graphics, font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
                         top, HudSettings.textColor(DashHud.textColor()), false);
             }
             if (overflow > 0) {
-                graphics.drawString(font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
+                DashUIRenderer.drawString(graphics, font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
                         HudSettings.textColor(DashHud.mutedColor()), false);
             }
         } finally {
@@ -545,12 +546,15 @@ public final class DashHudLayout {
                 long age = now - notice.started();
                 float fade = Mth.clamp(Math.min(age / 180_000_000F, (NOTICE_DURATION - age) / 240_000_000F), 0, 1);
                 int top = i * 24 + Math.round((1 - fade) * 2);
-                DashShape.fill(graphics, 0, top, width, top + 22, 5, faded(background, fade));
+                int topShade = faded(ARGB.srgbLerp(.14F, background, HudSettings.accent()), fade);
+                int bottomShade = faded(background, fade);
+                Dash2DRenderer.gradient(graphics, 0, top, width, 22, 5, topShade, bottomShade, bottomShade, bottomShade);
+                Dash2DRenderer.glow(graphics, 3, top + 5, 2, 12, 1, 6, faded(HudSettings.accent(), fade * .45F));
                 DashShape.fill(graphics, 3, top + 5, 5, top + 17, 1, faded(HudSettings.accent(), fade));
                 if (fade > .02F) {
-                    graphics.drawString(font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
+                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
                             HudSettings.textColor(withFade(DashHud.textColor(), fade)), false);
-                    graphics.drawString(font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
+                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
                             HudSettings.textColor(withFade(DashHud.mutedColor(), fade)), false);
                 }
             }

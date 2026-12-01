@@ -6,7 +6,6 @@ import com.dash.client.client.Atmosphere.Mode;
 import java.util.Locale;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -33,14 +32,14 @@ final class AtmosphereScreen extends Screen {
         for (Mode mode : Mode.values()) {
             String indicator = Atmosphere.isModeEnabled(mode) ? "● " : mode == selected ? "› " : "";
             String label = font.plainSubstrByWidth(indicator + modeName(mode), Math.max(6, third - 8));
-            addRenderableWidget(Button.builder(Component.literal(label), button -> {
+            addRenderableWidget(DashButton.create(Component.literal(label), button -> {
                         Atmosphere.toggleMode(mode);
                         rebuildWidgets();
                     }).bounds(left + 12 + mode.ordinal() * (third + 4), top + 42, third, 20).build());
         }
         addRenderableWidget(new AtmosphereSlider(selected, true, top + 95, contentWidth));
         addRenderableWidget(new AtmosphereSlider(selected, false, top + 122, contentWidth));
-        addRenderableWidget(Button.builder(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
+        addRenderableWidget(DashButton.create(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
                 .bounds(left + 12, top + 157, contentWidth, 20).build());
     }
 
@@ -57,10 +56,10 @@ final class AtmosphereScreen extends Screen {
         Mode selected = Atmosphere.selected();
         int accent = accent(selected);
         DashShape.fill(graphics, left + 12, top + 29, left + panelWidth - 12, top + 31, 1, accent);
-        graphics.drawString(font, title, left + 12, top + 12, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 12, 0xFFF2EEFF, false);
         String state = Atmosphere.isEnabled() ? text("Увімкнено", "Включено", "Enabled")
                 : text("Вимкнено", "Выключено", "Disabled");
-        graphics.drawString(font, state, left + panelWidth - 12 - font.width(state), top + 12, accent, false);
+        DashUIRenderer.drawString(graphics, font, state, left + panelWidth - 12 - DashUIRenderer.width(font, state), top + 12, accent, false);
         String description = switch (selected) {
             case LIGHTING -> text("Грозове небо, дуги та спалахи освітлення",
                     "Грозовое небо, дуги и вспышки света", "Stormy sky, branching arcs and light flashes");
@@ -69,7 +68,7 @@ final class AtmosphereScreen extends Screen {
             case SUNSET -> text("Горизонт і світло в теплих вечірніх тонах",
                     "Горизонт и свет в тёплых вечерних тонах", "Horizon and light in warm evening tones");
         };
-        graphics.drawString(font, font.plainSubstrByWidth(description, panelWidth - 24),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, description, panelWidth - 24),
                 left + 12, top + 75, 0xFFD6CEE5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
     }

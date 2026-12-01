@@ -20,6 +20,9 @@ public final class DashShape {
             graphics.fill(x, y, right, bottom, argb);
             return;
         }
+        if (Dash2DRenderer.rectangle(graphics, x, y, width, height, corner, argb)) {
+            return;
+        }
 
         if (width > 2 * corner) {
             graphics.fill(x + corner, y, right - corner, y + corner, argb);
@@ -36,6 +39,12 @@ public final class DashShape {
 
     public static void frame(GuiGraphics graphics, int x, int y, int right, int bottom, int radius,
                              int edgeArgb, int fillArgb) {
+        int width = right - x;
+        int height = bottom - y;
+        int corner = Math.min(radius, Math.min(width, height) / 2);
+        if (corner > 0 && Dash2DRenderer.frame(graphics, x, y, width, height, corner, edgeArgb, fillArgb)) {
+            return;
+        }
         fill(graphics, x, y, right, bottom, radius, edgeArgb);
         fill(graphics, x + 1, y + 1, right - 1, bottom - 1, radius - 1, fillArgb);
     }
