@@ -154,7 +154,9 @@ public final class DashSkyRenderer {
             } else if (cloudsTexture != 0) {
                 ATMOSPHERE.renderCloudsOverVanilla(cloudsTexture);
             }
-            drawnClouds = cloudsTexture != 0;
+            // Dash still owns the cloud layer when the camera cannot see its volume.
+            // Its animated density continues to drive the terrain shadow pass.
+            drawnClouds = settings.clouds();
             return true;
         } catch (RuntimeException error) {
             failedSettings = settings;

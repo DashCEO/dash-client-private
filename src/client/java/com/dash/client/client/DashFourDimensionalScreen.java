@@ -142,7 +142,6 @@ final class DashFourDimensionalScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(graphics, mouseX, mouseY, partialTick);
         int accent = DashAppearance.menuAccent();
         Dash2DRenderer.shadow(graphics, left, top, panelWidth, panelHeight, 10, 9, 0xC4000000);
         DashShape.frame(graphics, left, top, left + panelWidth, top + panelHeight, 10, EDGE, 0xFF12101A);

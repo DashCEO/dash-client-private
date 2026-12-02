@@ -3,6 +3,7 @@ package com.dash.client.client.render.sky;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashFramebuffer;
 import com.dash.client.client.render.threed.DashShader;
+import com.mojang.blaze3d.opengl.GlStateManager;
 import org.lwjgl.opengl.GL33C;
 
 import static com.dash.client.client.render.sky.DashSkyRenderer.set;
@@ -17,12 +18,9 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
     private int lastFormation;
     private int formation;
     private float windTime;
+    private int clipX, clipY, clipWidth, clipHeight;
 
     int render(DashSkyRenderer.Frame frame, Values settings, int width, int height) {
-        if (shader == null) {
-            shader = DashShader.load(DashSkyRenderer.SHADERS + "fullscreen.vert",
-                    DashSkyRenderer.SHADERS + "clouds.frag");
-        }
         var formationTarget = settings.formation();
         float desiredThickness = switch (formationTarget) {
             case CUMULUS -> 58;
@@ -58,9 +56,25 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
         }
         previousSeconds = seconds;
 
-        target.resize(Math.max(1, Math.round(width * settings.resolution())),
-                Math.max(1, Math.round(height * settings.resolution())));
-        target.bind();
+        int bufferWidth = Math.max(1, Math.round(width * settings.resolution()));
+        int bufferHeight = Math.max(1, Math.round(height * settings.resolution()));
+        clipToVisibleClouds(frame, bufferWidth, bufferHeight);
+        if (clipWidth == 0 || clipHeight == 0) {
+            return 0;
+        }
+        if (shader == null) {
+            shader = DashShader.load(DashSkyRenderer.SHADERS + "fullscreen.vert",
+                    DashSkyRenderer.SHADERS + "clouds.frag");
+        }
+        target.resize(bufferWidth, bufferHeight);
+        boolean clipped = clipWidth != bufferWidth || clipHeight != bufferHeight;
+        if (clipped) {
+            target.clear(0, 0, 0, 0);
+            GlStateManager._scissorBox(clipX, clipY, clipWidth, clipHeight);
+            GlStateManager._enableScissorTest();
+        } else {
+            target.bind();
+        }
         frame.bind(shader);
         GL33C.glUniform2f(shader.uniform("uCameraXZ"), frame.x, frame.z);
         bindDensityParameters(shader, frame.rain);
@@ -77,7 +91,55 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
             case ULTRA -> 5;
         });
         GL33C.glDrawArrays(GL33C.GL_TRIANGLES, 0, 3);
+        if (clipped) {
+            GlStateManager._disableScissorTest();
+        }
         return target.colorTextureId();
+    }
+
+    private void clipToVisibleClouds(DashSkyRenderer.Frame frame, int width, int height) {
+        clipX = clipY = 0;
+        clipWidth = width;
+        clipHeight = height;
+
+        // The most expanded formation is at most 1.35 times the base thickness.
+        float top = altitude + Math.max(thickness, 4) * 1.35F;
+        if (frame.y >= altitude && frame.y <= top) {
+            return;
+        }
+
+        // The sign of the world-space ray's Y is linear in NDC before normalization.
+        // Keep every ray pointing toward the slab based on the actual camera matrices.
+        float sign = frame.y < altitude ? 1 : -1;
+        float x = sign * rayVerticalCoefficient(frame, 0);
+        float y = sign * rayVerticalCoefficient(frame, 4);
+        float offset = sign * (rayVerticalCoefficient(frame, 8) + rayVerticalCoefficient(frame, 12)) + .00001F;
+        float radius = Math.abs(x) + Math.abs(y);
+        if (offset + radius <= 0) {
+            clipWidth = clipHeight = 0;
+        } else if (offset - radius < 0) {
+            boolean horizontal = Math.abs(x) > Math.abs(y);
+            float slope = horizontal ? x : y;
+            float other = horizontal ? y : x;
+            int size = horizontal ? width : height;
+            float edge = .5F * size * (1 - (offset + Math.abs(other)) / slope);
+            // Keep a texel of padding at the scissor edge for bilinear sampling.
+            int start = slope > 0 ? Math.clamp((int) Math.floor(edge) - 1, 0, size) : 0;
+            int end = slope < 0 ? Math.clamp((int) Math.ceil(edge) + 1, 0, size) : size;
+            if (horizontal) {
+                clipX = start;
+                clipWidth = end - start;
+            } else {
+                clipY = start;
+                clipHeight = end - start;
+            }
+        }
+    }
+
+    private static float rayVerticalCoefficient(DashSkyRenderer.Frame frame, int column) {
+        return frame.inverseView[1] * frame.inverseProjection[column]
+                + frame.inverseView[5] * frame.inverseProjection[column + 1]
+                + frame.inverseView[9] * frame.inverseProjection[column + 2];
     }
 
     void bindDensityParameters(DashShader shader, float rain) {
