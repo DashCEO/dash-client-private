@@ -62,7 +62,7 @@ public final class DashHudLayout {
     }
 
     enum Widget {
-        WATERMARK("Логотип", "Логотип", "Watermark", 104, 20, .00F, .00F),
+        WATERMARK("Водяний знак", "Водяной знак", "Watermark", 200, 25, .50F, .00F),
         FPS("FPS", "FPS", "FPS", 104, 13, .00F, .08F),
         PING("Пінг", "Пинг", "Ping", 104, 13, 1.00F, .00F),
         COORDINATES("Координати", "Координаты", "Coordinates", 166, 13, .00F, .91F),
@@ -190,6 +190,7 @@ public final class DashHudLayout {
     }
 
     static void move(Widget widget, float x, float y, int width, int height) {
+        if (widget == Widget.WATERMARK) return;
         var entry = entry(widget);
         entry.x = normalize(x - MARGIN, width - displayedWidth(widget, width, height) - 2 * MARGIN);
         entry.y = normalize(y - MARGIN, height - displayedHeight(widget, width, height) - 2 * MARGIN);
@@ -206,6 +207,19 @@ public final class DashHudLayout {
 
     static boolean beginProjected(GuiGraphics graphics, Widget widget, float x, float y, int w, int h, float baseScale) {
         return place(graphics, widget, x, y, w, h, baseScale, 1, 0, 0);
+    }
+
+    static void beginWatermark(GuiGraphics graphics, int width, int height, float scale) {
+        RuntimeBounds bounds = bounds(Widget.WATERMARK);
+        bounds.width = width;
+        bounds.height = height;
+        bounds.scale = scale;
+        float displayed = displayedScale(entry(Widget.WATERMARK), bounds, graphics.guiWidth(), graphics.guiHeight());
+        graphics.pose().pushMatrix();
+        graphics.pose().translate(positionX(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()),
+                positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())).scale(displayed);
+        widgetOpacity = entry(Widget.WATERMARK).opacity;
+        widgetAccent = entry(Widget.WATERMARK).accent;
     }
 
     private static boolean place(GuiGraphics graphics, Widget widget, float fallbackX, float fallbackY,
@@ -248,6 +262,7 @@ public final class DashHudLayout {
     }
 
     static float positionX(Widget widget, int width, int height) {
+        if (widget == Widget.WATERMARK) return (width - displayedWidth(widget, width, height)) * .5F;
         float span = Math.max(0, width - 2 * MARGIN - displayedWidth(widget, width, height));
         float custom = entry(widget).x;
         float fallback = bounds(widget).x;
@@ -257,6 +272,9 @@ public final class DashHudLayout {
     }
 
     static float positionY(Widget widget, int width, int height) {
+        if (widget == Widget.WATERMARK) {
+            return (float) (35.0 / Math.max(1.0, Minecraft.getInstance().getWindow().getGuiScale()));
+        }
         float span = Math.max(0, height - 2 * MARGIN - displayedHeight(widget, width, height));
         float custom = entry(widget).y;
         float fallback = bounds(widget).y;
@@ -536,7 +554,11 @@ public final class DashHudLayout {
         int height = noticeCount * 24;
         float defaultScale = Math.min(HudSettings.scale(), graphics.guiWidth() / 408.0F);
         float x = (graphics.guiWidth() - width * defaultScale) * .5F;
-        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, 8, width, height, defaultScale)) return;
+        float y = enabled(Widget.WATERMARK)
+                ? positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())
+                    + displayedHeight(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()) + 6
+                : 8;
+        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, y, width, height, defaultScale)) return;
         try {
             var font = DashTypography.font(client.font);
             long now = System.nanoTime();

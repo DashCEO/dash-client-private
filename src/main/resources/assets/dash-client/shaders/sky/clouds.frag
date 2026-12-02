@@ -21,6 +21,8 @@ uniform int uPreviousFormation;
 uniform float uFormationMix;
 uniform int uCloudSteps;
 uniform int uLightSteps;
+uniform vec3 uAtmosphere;
+uniform float uLightning;
 
 #ifdef DASH_CLOUD_SHADOW_MAP
 uniform vec2 uShadowOrigin;
@@ -184,6 +186,9 @@ void main() {
     float phase = min(1.45, 0.57 + 2.0 * phaseHG(0.64, mu) + 0.26 * phaseHG(-0.32, mu));
     vec3 sunlight = mix(vec3(1.16, 1.10, 0.99), vec3(1.52, 0.69, 0.29), warm);
     vec3 skyLight = mix(vec3(0.040, 0.056, 0.103), vec3(0.58, 0.65, 0.79), day * mix(1.0, 0.63, uRain));
+    sunlight *= mix(vec3(1.0), vec3(0.22, 0.19, 0.55), uAtmosphere.y);
+    skyLight = mix(skyLight, vec3(0.07, 0.045, 0.16), uAtmosphere.y);
+    skyLight += uLightning * uAtmosphere.x * vec3(0.6, 0.75, 1.0);
     float sunsetLight = warm * smoothstep(-0.15, 0.025, uSunDirection.y);
     skyLight = mix(skyLight, vec3(0.52, 0.28, 0.16) * mix(0.37, 1.0, day), sunsetLight * 0.76);
     vec3 accumulated = vec3(0.0);

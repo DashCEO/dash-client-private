@@ -15,6 +15,9 @@ uniform int uAtmosphereSteps;
 uniform float uHaze;
 uniform float uExposure;
 uniform float uRain;
+uniform vec3 uAtmosphere;
+uniform float uLightning;
+uniform float uOpacity;
 
 const float PI = 3.14159265;
 // Lengths are in kilometres. These coefficients are spectral, per kilometre.
@@ -149,12 +152,12 @@ vec3 atmosphere(vec3 ray) {
             smoothstep(-0.03, 0.28, solarHeight));
     color += (disk * 3.3 + pow(max(0.0, mu), 48.0) * 0.19) * solarColor * sunVisible;
 
-    if (uStars != 0 && solarHeight < 0.04 && rise > 0.0) {
+    if ((uStars != 0 || uAtmosphere.y > 0.001) && (solarHeight < 0.04 || uAtmosphere.y > 0.001) && rise > 0.0) {
         vec2 angular = vec2(atan(ray.z, ray.x) / (2.0 * PI) + 0.5,
                 asin(clamp(ray.y, -1.0, 1.0)) / PI + 0.5);
         float stars = starField(angular, vec2(780.0, 390.0), 0.970, uTime * 0.87)
                 + starField(angular + vec2(0.17, 0.0), vec2(410.0, 205.0), 0.992, uTime * 0.61) * 1.80;
-        float darkness = (1.0 - smoothstep(-0.17, 0.04, solarHeight)) * smoothstep(0.02, 0.18, rise);
+        float darkness = max(uAtmosphere.y, 1.0 - smoothstep(-0.17, 0.04, solarHeight)) * smoothstep(0.02, 0.18, rise);
         color += vec3(0.72, 0.84, 1.0) * stars * darkness * 0.72;
     }
 
@@ -163,12 +166,29 @@ vec3 atmosphere(vec3 ray) {
 }
 
 void main() {
-    vec3 color = atmosphere(viewRay());
+    vec3 ray = viewRay();
+    vec3 color = atmosphere(ray);
+    if (uAtmosphere.y > 0.001) {
+        float horizon = exp(-abs(ray.y) * 3.0);
+        vec3 cosmic = mix(vec3(0.018, 0.011, 0.070), vec3(0.15, 0.034, 0.23), horizon);
+        float nebula = pow(max(0.0, sin(ray.x * 4.0 + sin(ray.z * 3.0) + ray.y * 5.0)), 5.0);
+        cosmic += nebula * vec3(0.075, 0.031, 0.16) * smoothstep(-0.2, 0.6, ray.y);
+        // Keep the same angular stars in the cosmic palette, including during daytime.
+        vec2 angular = vec2(atan(ray.z, ray.x) / (2.0 * PI) + 0.5,
+                asin(clamp(ray.y, -1.0, 1.0)) / PI + 0.5);
+        float stars = starField(angular, vec2(780.0, 390.0), 0.970, uTime * 0.87)
+                + starField(angular + vec2(0.17, 0.0), vec2(410.0, 205.0), 0.992, uTime * 0.61) * 1.8;
+        cosmic += vec3(0.72, 0.84, 1.0) * stars * smoothstep(0.02, 0.18, ray.y) * 0.72;
+        color = mix(color, cosmic, uAtmosphere.y);
+    }
+    vec3 storm = mix(color * vec3(0.55, 0.67, 0.86), vec3(0.09, 0.12, 0.18), 0.34);
+    storm += uLightning * vec3(0.65, 0.80, 1.0);
+    color = mix(color, storm, uAtmosphere.x * 0.72);
     if (uHasClouds != 0) {
         vec4 cloud = texture(uCloudTexture, vUv);
         color = cloud.rgb + color * (1.0 - cloud.a);
     }
     // The scene target expects display-encoded RGB. Tonemap both light paths together.
     color = 1.0 - exp(-max(color, vec3(0.0)) * max(uExposure, 0.05));
-    FragColor = vec4(pow(color, vec3(1.0 / 2.2)), 1.0);
+    FragColor = vec4(pow(color, vec3(1.0 / 2.2)), uOpacity);
 }

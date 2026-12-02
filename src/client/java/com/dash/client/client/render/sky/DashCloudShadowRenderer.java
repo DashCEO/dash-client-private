@@ -1,6 +1,7 @@
 package com.dash.client.client.render.sky;
 
 import com.dash.client.DashClient;
+import com.dash.client.client.Atmosphere;
 import com.dash.client.client.render.threed.DashFramebuffer;
 import com.dash.client.client.render.threed.DashGlState;
 import com.dash.client.client.render.threed.DashShader;
@@ -94,7 +95,7 @@ final class DashCloudShadowRenderer implements AutoCloseable {
             set(composite, "uCloudBase", clouds.altitude() - frame.y);
             set(composite, "uCloudThickness", clouds.thickness());
             set(composite, "uStrength", .36F * smoothstep(MIN_SUN_HEIGHT, .42F, frame.sunY)
-                    * smoothstep(3, 12, frame.skyLight) * (1 - frame.rain));
+                    * smoothstep(3, 12, frame.skyLight) * (1 - frame.rain) * Atmosphere.customSkyOpacity());
             GL33C.glDrawArrays(GL33C.GL_TRIANGLES, 0, 3);
             return true;
         } catch (RuntimeException error) {

@@ -4,6 +4,7 @@
   "package": "com.dash.client.client.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "DanceModelMixin",
     "AvatarRendererMixin",
     "LivingEntityRendererMixin",
     "ExampleClientMixin",

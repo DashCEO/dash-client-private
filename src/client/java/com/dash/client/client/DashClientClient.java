@@ -210,6 +210,7 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Target HUD", TargetActivity::reset);
         PauseManager.step("Target ESP", TargetEsp::clear);
         PauseManager.step("Playlist", Playlist::pauseForDash);
+        PauseManager.step("Dance", Dance::stop);
         PauseManager.step("Velocity", Velocity::disable);
         pendingHits.clear();
         PauseManager.step("Hit Feedback", ManualHitFeedback::clear);
@@ -286,7 +287,7 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case UTILITY -> switch (id) {
                             case "Waypoints", "Marks" -> "Client";
-                            case "Playlist" -> "Utility";
+                            case "Playlist", "Dance" -> "Utility";
                             default -> "Player";
                         };
                         case COSMETICS -> "Cosmetics";
@@ -369,7 +370,7 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean isProfileModule(String label) {
         return switch (label) {
             // Auction sessions use dedicated controls. HUD settings have their own profile data.
-            case "AutoBuy", "AutoSell", "Playlist", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
+            case "AutoBuy", "AutoSell", "Playlist", "Dance", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
             default -> true;
         };
     }
@@ -389,6 +390,9 @@ public class DashClientClient implements ClientModInitializer {
         DashRenderManager.register();
         HudSettings.load();
         Atmosphere.initialize();
+        Atmosphere.registerCommands();
+        Dance.load();
+        ClientTickEvents.END_CLIENT_TICK.register(Dance::tick);
         TargetEsp.load();
         Wings.register();
         DashAppearance.load();
@@ -565,10 +569,11 @@ public class DashClientClient implements ClientModInitializer {
 
                     Minecraft client = Minecraft.getInstance();
 
-                    if (client.screen instanceof DashDashboardScreen || client.player == null
-                            || client.level == null || client.options.hideGui) {
+                    DashHud.drawWatermark(graphics, client);
+                    if (client.player == null || client.level == null || client.options.hideGui) {
                         return;
                     }
+                    if (client.screen instanceof DashDashboardScreen) return;
                     boolean paused = SaveMode.isPaused();
                     boolean showPauseStatus = client.screen == null && isMultiplayerWorld(client);
                     if (showPauseStatus) drawPauseStatus(graphics, client, paused);
@@ -630,6 +635,7 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
+        Dance.renderHud(graphics);
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
         LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
@@ -647,11 +653,6 @@ public class DashClientClient implements ClientModInitializer {
             int y = reserveStatusSpace ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
             int gap = DashAppearance.hudSpacing();
 
-            if (hudEnabled && DashHudLayout.begin(graphics, Widget.WATERMARK, x, y, 104, 20, scale)) {
-                try { DashHud.drawBrand(graphics, client.font, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                y += 20 + gap;
-            }
             if (fpsEnabled && DashHudLayout.begin(graphics, Widget.FPS, x, y, 104, 13, scale)) {
                 try {
                     int fps = client.getFps();
@@ -2242,7 +2243,11 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Wings", "Крила", "Крылья", Wings::isEnabled, Wings::toggle),
                     new Module("Goth Skin", "Готичний скін", "Готический скин", GothSkin::isEnabled, GothSkin::toggle)),
             HUD("HUD", "HUD", "HUD", "Інформація на екрані", "Информация на экране", "Information on screen",
-                    new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled, () -> hudEnabled = !hudEnabled),
+                    new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled,
+                            () -> DashHudLayout.toggle(Widget.WATERMARK), () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new DashWatermarkScreen(client.screen));
+                    }),
                     new Module("Target HUD", "Панель цілі", "Панель цели", () -> targetHudEnabled, () -> targetHudEnabled = !targetHudEnabled),
                     new Module("FPS Counter", "Лічильник FPS", "Счётчик FPS", () -> fpsEnabled, () -> fpsEnabled = !fpsEnabled),
                     new Module("Keystrokes", "Натискання клавіш", "Нажатия клавиш", () -> keysEnabled, () -> keysEnabled = !keysEnabled),
@@ -2260,6 +2265,10 @@ public class DashClientClient implements ClientModInitializer {
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
                     new Module("Playlist", "Плейлист", "Плейлист", Playlist::isPlaying, Tab::openPlaylist, Tab::openPlaylist),
+                    new Module("Dance", "Танці", "Танцы", Dance::isEnabled, Dance::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new DanceScreen(client.screen));
+                    }),
                     new Module("AutoBuy", "Автокупівля", "Автопокупка", AutoBuy::isEnabled, AutoBuy::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AutoBuyScreen(client.screen, AutoBuy::isEnabled,

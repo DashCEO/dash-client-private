@@ -8,6 +8,8 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.util.StringDecomposer;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -31,6 +33,17 @@ final class DashHud {
     private static UUID healthTarget;
     private static long healthTime;
     private static float displayedHealth;
+    private static final Identifier WATERMARK_LOGO = Identifier.fromNamespaceAndPath(
+            "dash-client", "textures/gui/watermark_logo.png");
+    private static long watermarkTime;
+    private static float watermarkFade;
+    private static String watermarkName = "";
+    private static String watermarkPing = "";
+    private static String watermarkFps = "";
+    private static int sampledWatermarkPing = Integer.MIN_VALUE;
+    private static int sampledWatermarkFps = Integer.MIN_VALUE;
+    private static int sampledWatermarkWidth = 180;
+    private static Font watermarkFont;
 
     private DashHud() {
     }
@@ -68,6 +81,72 @@ final class DashHud {
         DashDashboardIcons.draw(graphics, DashDashboardScreen.Icon.DASH, x + 7, y + 5, accent);
         DashUIRenderer.drawString(graphics, font, "DASH CLIENT", x + 23, y + 6, text, false);
         DashShape.fill(graphics, x + 95, y + 8, x + 99, y + 12, 2, secondary);
+    }
+
+    static void drawWatermark(GuiGraphics graphics, Minecraft client) {
+        if (client.player == null || client.level == null || client.options.hideGui || SaveMode.isPaused()) {
+            watermarkFade = 0;
+            watermarkTime = 0;
+            return;
+        }
+        long now = System.nanoTime();
+        float target = DashHudLayout.enabled(DashHudLayout.Widget.WATERMARK) ? 1 : 0;
+        float elapsed = watermarkTime == 0 ? 0 : Math.min(.1F, (now - watermarkTime) * 1.0e-9F);
+        watermarkTime = now;
+        watermarkFade += (target - watermarkFade) * (1 - (float) Math.exp(-elapsed * 13));
+        if (watermarkFade < .005F) return;
+
+        Font font = DashTypography.font(client.font);
+        String name = NameProtect.isEnabled() ? "Dash Player" : client.getUser().getName();
+        var playerInfo = client.getConnection() == null ? null : client.getConnection().getPlayerInfo(client.player.getUUID());
+        int ping = HudSettings.watermarkPing() ? (playerInfo == null ? 0 : Math.max(0, playerInfo.getLatency())) : -1;
+        int fps = HudSettings.watermarkFps() ? Math.max(0, client.getFps()) : -1;
+        if (font != watermarkFont || !name.equals(watermarkName) || ping != sampledWatermarkPing || fps != sampledWatermarkFps) {
+            watermarkFont = font;
+            watermarkName = name;
+            sampledWatermarkPing = ping;
+            sampledWatermarkFps = fps;
+            watermarkPing = ping < 0 ? "" : ping + " ms";
+            watermarkFps = fps < 0 ? "" : fps + " FPS";
+            sampledWatermarkWidth = 49 + DashUIRenderer.width(font, name) + 9;
+            if (ping >= 0) sampledWatermarkWidth += 12 + DashUIRenderer.width(font, watermarkPing);
+            if (fps >= 0) sampledWatermarkWidth += 12 + DashUIRenderer.width(font, watermarkFps);
+        }
+        DashHudLayout.beginWatermark(graphics, sampledWatermarkWidth, 25, HudSettings.scale());
+        try {
+            int textColor = watermarkColor(0xFFF3F2FC);
+            Dash2DRenderer.glow(graphics, 0, 0, sampledWatermarkWidth, 25, 12, 5, watermarkColor(0x326B5DFF));
+            DashShape.frame(graphics, 0, 0, sampledWatermarkWidth, 25, 12,
+                    watermarkColor(0x526D83CB), watermarkColor(0xD3151728));
+            graphics.blit(RenderPipelines.GUI_TEXTURED, WATERMARK_LOGO, 5, 3, 0, 0, 20, 20,
+                    1254, 1254, 1254, 1254, watermarkColor(0xFFFFFFFF));
+            if (NameProtect.isEnabled()) {
+                DashShape.fill(graphics, 32, 8, 43, 19, 3, watermarkColor(0xFF464B75));
+                DashShape.fill(graphics, 35, 9, 40, 14, 2, watermarkColor(0xFFC7CEEC));
+                DashShape.fill(graphics, 33, 15, 42, 19, 2, watermarkColor(0xFF929DCA));
+            } else {
+                PlayerFaceRenderer.draw(graphics, client.player.getSkin(), 31, 6, 14, watermarkColor(0xFFFFFFFF));
+            }
+            int x = 49;
+            DashUIRenderer.drawString(graphics, font, watermarkName, x, 9, textColor, false);
+            x += DashUIRenderer.width(font, watermarkName);
+            if (ping >= 0) {
+                x += 12;
+                DashUIRenderer.drawString(graphics, font, watermarkPing, x, 9, textColor, false);
+                x += DashUIRenderer.width(font, watermarkPing);
+            }
+            if (fps >= 0) {
+                x += 12;
+                DashUIRenderer.drawString(graphics, font, watermarkFps, x, 9, textColor, false);
+            }
+        } finally {
+            DashHudLayout.end(graphics);
+        }
+    }
+
+    private static int watermarkColor(int color) {
+        int tinted = HudSettings.color(color);
+        return Math.round((tinted >>> 24) * watermarkFade) << 24 | tinted & 0xFFFFFF;
     }
 
     static void drawMetric(GuiGraphics graphics, Font vanillaFont, int x, int y,

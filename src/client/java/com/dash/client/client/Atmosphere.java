@@ -7,11 +7,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.SkyRenderState;
+import net.minecraft.network.chat.Component;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -20,6 +22,7 @@ import org.slf4j.Logger;
 public final class Atmosphere {
     enum Mode { LIGHTING, COSMIC_SKY, SUNSET }
 
+    private static final Mode[] MODES = Mode.values();
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final float[] INTENSITY = {.72F, 1.0F, .78F};
     private static final float[] DETAIL = {.37F, .80F, .52F};
@@ -35,12 +38,100 @@ public final class Atmosphere {
     private static boolean dirty;
     private static long lastModeChange = System.nanoTime() - 1_000_000_000L;
     private static long burstOrigin = System.nanoTime();
+    private static final float[] FROM = new float[MODES.length];
+    private static Mode transitionTarget;
+    private static long transitionStarted = System.nanoTime();
+    private static int commandMode = -1;
+    private static boolean forcedSkyDuringFade;
+    private static float skyFrom = 1;
+    private static long skyTransitionStarted = System.nanoTime();
 
     private Atmosphere() {}
 
+    static void registerCommands() {
+        ClientSendMessageEvents.ALLOW_COMMAND.register(Atmosphere::allowCommand);
+    }
+
+    static boolean allowCommand(String command) {
+        String[] arguments = command.strip().split("\\s+");
+        if (!arguments[0].equalsIgnoreCase("atmosphere")) return true;
+        Minecraft client = Minecraft.getInstance();
+        if (SaveMode.isPaused()) {
+            message(client, DashLanguage.text("Dash зараз на паузі.", "Dash сейчас на паузе.", "Dash is paused."));
+            return false;
+        }
+        if (arguments.length != 2 || !arguments[1].matches("[0-3]")) {
+            message(client, DashLanguage.text("Використовуй /atmosphere 0, 1, 2 або 3.",
+                    "Используй /atmosphere 0, 1, 2 или 3.", "Use /atmosphere 0, 1, 2 or 3."));
+            return false;
+        }
+        setCommandMode(Integer.parseInt(arguments[1]));
+        String name = switch (commandMode) {
+            case 1 -> "Lighting";
+            case 2 -> "Cosmic Sky";
+            case 3 -> "Sunset";
+            default -> "Minecraft";
+        };
+        message(client, "Atmosphere · " + name);
+        return false;
+    }
+
+    private static void message(Minecraft client, String value) {
+        client.gui.getChat().addMessage(Component.literal("[Dash] " + value));
+    }
+
+    static void setCommandMode(int mode) {
+        if (mode < 0 || mode > 3) throw new IllegalArgumentException("Atmosphere mode must be 0–3");
+        if (commandMode == mode) return;
+        forcedSkyDuringFade = forcesCustomSky();
+        skyFrom = customSkyOpacity();
+        skyTransitionStarted = System.nanoTime();
+        commandMode = mode;
+        setMode(mode == 0 ? null : MODES[mode - 1]);
+    }
+
+    /** Runtime command overrides leave the user's saved graphics preferences intact. */
+    public static boolean forcesCustomSky() {
+        return commandMode > 0 || forcedSkyDuringFade && customSkyOpacity() > .001F;
+    }
+
+    public static float customSkyOpacity() {
+        float destination = commandMode == 0 ? 0 : 1;
+        return Mth.lerp(smooth((System.nanoTime() - skyTransitionStarted) / 650_000_000F), skyFrom, destination);
+    }
+
+    public static float modeWeight(int mode) {
+        if (SaveMode.isPaused() || mode < 0 || mode >= FROM.length) return 0;
+        float progress = smooth((System.nanoTime() - transitionStarted) / 650_000_000F);
+        return Mth.lerp(progress, FROM[mode], transitionTarget != null && transitionTarget.ordinal() == mode ? 1 : 0);
+    }
+
+    private static void startTransition(Mode target) {
+        for (Mode mode : MODES) FROM[mode.ordinal()] = modeWeight(mode.ordinal());
+        transitionTarget = target;
+        transitionStarted = System.nanoTime();
+        lastModeChange = transitionStarted;
+    }
+
+    private static void setMode(Mode mode) {
+        startTransition(mode);
+        if (mode != null) selected = mode;
+        enabled = mode != null;
+        boolean cosmic = mode == Mode.COSMIC_SKY;
+        if (HudSettings.cosmicSky() != cosmic) HudSettings.toggleCosmicSky();
+        burstOrigin = System.nanoTime();
+        HudSettings.save();
+        dirty = true;
+        save();
+    }
+
     static void initialize() {
         Path config = configFile();
-        if (!Files.isRegularFile(config)) return;
+        if (!Files.isRegularFile(config)) {
+            transitionTarget = isEnabled() ? selected : null;
+            transitionStarted = System.nanoTime() - 650_000_000L;
+            return;
+        }
         Properties properties = new Properties();
         try (var input = Files.newBufferedReader(config)) {
             properties.load(input);
@@ -50,7 +141,7 @@ public final class Atmosphere {
                 selected = Mode.COSMIC_SKY;
             }
             enabled = Boolean.parseBoolean(properties.getProperty("enabled", "false"));
-            for (Mode mode : Mode.values()) {
+            for (Mode mode : MODES) {
                 int index = mode.ordinal();
                 INTENSITY[index] = read(properties, mode.name() + ".intensity", INTENSITY[index]);
                 DETAIL[index] = read(properties, mode.name() + ".detail", DETAIL[index]);
@@ -58,6 +149,8 @@ public final class Atmosphere {
         } catch (IOException | IllegalArgumentException exception) {
             LOGGER.warn("Could not read Dash atmosphere settings", exception);
         }
+        transitionTarget = isEnabled() ? selected : null;
+        transitionStarted = System.nanoTime() - 650_000_000L;
     }
 
     static void save() {
@@ -65,7 +158,7 @@ public final class Atmosphere {
         Properties properties = new Properties();
         properties.setProperty("mode", selected.name());
         properties.setProperty("enabled", Boolean.toString(enabled));
-        for (Mode mode : Mode.values()) {
+        for (Mode mode : MODES) {
             properties.setProperty(mode.name() + ".intensity", Float.toString(intensity(mode)));
             properties.setProperty(mode.name() + ".detail", Float.toString(detail(mode)));
         }
@@ -110,17 +203,12 @@ public final class Atmosphere {
 
     static void toggleMode(Mode mode) {
         boolean nextEnabled = !isModeEnabled(mode);
+        skyFrom = customSkyOpacity();
+        skyTransitionStarted = System.nanoTime();
+        commandMode = -1;
+        forcedSkyDuringFade = false;
         selected = mode;
-        if (mode == Mode.COSMIC_SKY) {
-            if (HudSettings.cosmicSky() != nextEnabled) HudSettings.toggleCosmicSky();
-            HudSettings.save();
-        } else {
-            enabled = nextEnabled;
-        }
-        lastModeChange = System.nanoTime();
-        burstOrigin = lastModeChange;
-        dirty = true;
-        save();
+        setMode(nextEnabled ? mode : null);
     }
 
     static float intensity(Mode mode) { return INTENSITY[mode.ordinal()]; }
@@ -164,10 +252,15 @@ public final class Atmosphere {
     }
 
     public static void applySky(ClientLevel level, SkyRenderState state) {
-        Mode mode = activeMode(level);
-        if (mode == null) return;
+        if (!affects(level)) return;
+        for (Mode mode : MODES) applySkyMode(state, mode);
+    }
+
+    private static void applySkyMode(SkyRenderState state, Mode mode) {
         long now = System.nanoTime();
-        float amount = fade(now) * paletteStrength(mode);
+        float weight = modeWeight(mode.ordinal());
+        float amount = weight * paletteStrength(mode);
+        if (amount <= 0.0001F) return;
         float rain = state.rainBrightness;
         switch (mode) {
             case LIGHTING -> {
@@ -180,7 +273,7 @@ public final class Atmosphere {
             }
             case COSMIC_SKY -> {
                 state.skyColor = blend(amount, state.skyColor, COSMIC_ZENITH);
-                state.starBrightness = Mth.lerp(fade(now), state.starBrightness,
+                state.starBrightness = Mth.lerp(weight, state.starBrightness,
                         rain * Mth.lerp(detail(mode), .30F, 1.02F));
                 state.sunriseAndSunsetColor = blend(amount, state.sunriseAndSunsetColor, alpha(185F * rain, COSMIC_GLOW));
             }
@@ -189,57 +282,53 @@ public final class Atmosphere {
                 state.skyColor = blend(amount, state.skyColor, blend(evening, 0xFF69446D, 0xFF322F61));
                 state.sunriseAndSunsetColor = blend(amount, state.sunriseAndSunsetColor,
                         alpha((220F - evening * 36F) * rain, blend(evening, 0xFFFFAA62, 0xFFFA786B)));
-                state.sunAngle = angularLerp(amount, state.sunAngle, 1.42F + evening * .14F);
+                state.sunAngle = angularLerp(weight, state.sunAngle, 1.42F + evening * .14F);
                 state.starBrightness = Mth.lerp(amount, state.starBrightness, evening * .18F * rain);
             }
         }
     }
 
     public static int fogColor(ClientLevel level, int original) {
-        Mode mode = activeMode(level);
-        if (mode == null) return original;
+        if (!affects(level)) return original;
         long now = System.nanoTime();
-        int color = switch (mode) {
-            case LIGHTING -> blend(flash(now) * .72F, STORM_FOG, STORM_FLASH);
-            case COSMIC_SKY -> COSMIC_HORIZON;
-            case SUNSET -> blend(sunsetPhase(now), 0xFFE48B69, 0xFFB66583);
-        };
-        return blend(fade(now) * paletteStrength(mode), original, color);
+        int color = original;
+        for (Mode mode : MODES) {
+            int target = switch (mode) {
+                case LIGHTING -> blend(flash(now) * .72F, STORM_FOG, STORM_FLASH);
+                case COSMIC_SKY -> COSMIC_HORIZON;
+                case SUNSET -> blend(sunsetPhase(now), 0xFFE48B69, 0xFFB66583);
+            };
+            color = blend(modeWeight(mode.ordinal()) * paletteStrength(mode), color, target);
+        }
+        return color;
     }
 
     public static int cloudColor(ClientLevel level, int original) {
-        Mode mode = activeMode(level);
-        if (mode == Mode.LIGHTING) {
-            long now = System.nanoTime();
-            return blend(fade(now) * .88F, original, blend(flash(now) * .90F, 0xFF4C5769, STORM_GLOW));
-        }
-        if (mode == Mode.SUNSET) {
-            long now = System.nanoTime();
-            return blend(fade(now) * intensity(mode), original, blend(sunsetPhase(now), 0xFFFFC995, 0xFFCC8290));
-        }
-        return original;
+        if (!affects(level)) return original;
+        long now = System.nanoTime();
+        int result = blend(modeWeight(0) * .88F, original, blend(flash(now) * .90F, 0xFF4C5769, STORM_GLOW));
+        return blend(modeWeight(2) * intensity(Mode.SUNSET), result,
+                blend(sunsetPhase(now), 0xFFFFC995, 0xFFCC8290));
     }
 
     public static float skyLight(ClientLevel level, float original) {
-        Mode mode = activeMode(level);
-        if (mode == null || mode == Mode.COSMIC_SKY) return original;
+        if (!affects(level)) return original;
         long now = System.nanoTime();
-        if (mode == Mode.LIGHTING) {
-            float dimmed = original * (1F - fade(now) * intensity(mode) * .39F);
-            return Mth.lerp(flash(now) * .78F, dimmed, Math.max(1.1F, original));
-        }
-        return original * (1F - fade(now) * intensity(mode) * (.15F + .22F * sunsetPhase(now)));
+        float result = original * (1F - modeWeight(0) * intensity(Mode.LIGHTING) * .39F);
+        result = Mth.lerp(flash(now) * modeWeight(0) * .78F, result, Math.max(1.1F, original));
+        return result * (1F - modeWeight(2) * intensity(Mode.SUNSET) * (.15F + .22F * sunsetPhase(now)));
     }
 
     public static int skyLightTint(ClientLevel level) {
-        Mode mode = activeMode(level);
-        if (mode == null || mode == Mode.COSMIC_SKY) return 0xFFFFFF;
+        if (!affects(level)) return 0xFFFFFF;
         long now = System.nanoTime();
-        if (mode == Mode.LIGHTING) {
-            return blend(fade(now) * intensity(mode) * .76F, 0xFFFFFFFF,
-                    blend(flash(now) * .62F, 0xFF9DB8DF, 0xFFD0E2FF));
-        }
-        return blend(fade(now) * intensity(mode), 0xFFFFFFFF, blend(sunsetPhase(now), 0xFFFFC982, 0xFFFFA885));
+        int result = blend(modeWeight(0) * intensity(Mode.LIGHTING) * .76F, 0xFFFFFFFF,
+                blend(flash(now) * .62F, 0xFF9DB8DF, 0xFFD0E2FF));
+        return blend(modeWeight(2) * intensity(Mode.SUNSET), result, blend(sunsetPhase(now), 0xFFFFC982, 0xFFFFA885));
+    }
+
+    private static boolean affects(ClientLevel level) {
+        return !SaveMode.isPaused() && level != null && level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD;
     }
 
     static void render(WorldRenderContext context) { AtmosphereEffects.render(context); }

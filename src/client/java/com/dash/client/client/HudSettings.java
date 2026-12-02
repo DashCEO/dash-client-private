@@ -26,6 +26,8 @@ final class HudSettings {
     private static boolean cosmicSky = true;
     private static boolean autoChunkReload = true;
     private static boolean hitFeedback = true;
+    private static boolean watermarkPing = true;
+    private static boolean watermarkFps = true;
     private static Theme theme = Theme.OBSIDIAN;
     private static DashLanguage language = DashLanguage.UKRAINIAN;
     private static boolean dirty;
@@ -46,6 +48,8 @@ final class HudSettings {
             cosmicSky = Boolean.parseBoolean(properties.getProperty("cosmicSky", "true"));
             autoChunkReload = Boolean.parseBoolean(properties.getProperty("autoChunkReload", "true"));
             hitFeedback = Boolean.parseBoolean(properties.getProperty("hitFeedback", "true"));
+            watermarkPing = Boolean.parseBoolean(properties.getProperty("watermarkPing", "true"));
+            watermarkFps = Boolean.parseBoolean(properties.getProperty("watermarkFps", "true"));
             language = DashLanguage.fromCode(properties.getProperty("language"));
             Theme preset = findTheme(properties.getProperty("theme"));
             if (preset != null) theme = preset;
@@ -65,6 +69,8 @@ final class HudSettings {
         properties.setProperty("cosmicSky", Boolean.toString(cosmicSky));
         properties.setProperty("autoChunkReload", Boolean.toString(autoChunkReload));
         properties.setProperty("hitFeedback", Boolean.toString(hitFeedback));
+        properties.setProperty("watermarkPing", Boolean.toString(watermarkPing));
+        properties.setProperty("watermarkFps", Boolean.toString(watermarkFps));
         properties.setProperty("theme", theme.name());
         properties.setProperty("language", language.code());
         Path file = file();
@@ -114,6 +120,18 @@ final class HudSettings {
     static boolean cosmicSky() { return cosmicSky; }
     static boolean autoChunkReload() { return autoChunkReload; }
     static boolean hitFeedback() { return hitFeedback; }
+    static boolean watermarkPing() { return watermarkPing; }
+    static boolean watermarkFps() { return watermarkFps; }
+
+    static void toggleWatermarkPing() {
+        watermarkPing = !watermarkPing;
+        dirty = true;
+    }
+
+    static void toggleWatermarkFps() {
+        watermarkFps = !watermarkFps;
+        dirty = true;
+    }
 
     static void toggleHitFeedback() {
         hitFeedback = !hitFeedback;

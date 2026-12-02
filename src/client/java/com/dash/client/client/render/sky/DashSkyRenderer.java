@@ -2,6 +2,7 @@ package com.dash.client.client.render.sky;
 
 import com.dash.client.DashClient;
 import com.dash.client.client.SaveMode;
+import com.dash.client.client.Atmosphere;
 import com.dash.client.client.render.DashGraphicsSettings;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashGlState;
@@ -40,7 +41,8 @@ public final class DashSkyRenderer {
 
     private static boolean isRequested(ClientLevel level, Values requested) {
         return level != null && level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD
-                && (requested.sky() || requested.clouds()) && !SaveMode.isPaused()
+                && (requested.sky() || requested.clouds() || Atmosphere.forcesCustomSky())
+                && Atmosphere.customSkyOpacity() > .001F && !SaveMode.isPaused()
                 && RenderSystem.isOnRenderThread() && RenderSystem.getDevice() instanceof GlDevice;
     }
 
@@ -84,7 +86,11 @@ public final class DashSkyRenderer {
     }
 
     public static boolean usesCustomSky() {
-        return settings != null && settings.sky();
+        return settings != null && (settings.sky() || Atmosphere.forcesCustomSky());
+    }
+
+    public static boolean requiresVanillaBase() {
+        return !usesCustomSky() || Atmosphere.customSkyOpacity() < .999F;
     }
 
     public static boolean skyRenderedThisFrame() {
@@ -148,7 +154,7 @@ public final class DashSkyRenderer {
             int liveFramebuffer = view.getFbo(device.directStateAccess(), target.getDepthTexture());
             GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, liveFramebuffer);
             GlStateManager._viewport(0, 0, target.width, target.height);
-            if (settings.sky()) {
+            if (usesCustomSky()) {
                 ATMOSPHERE.render(FRAME, settings, cloudsTexture);
                 drawnSky = true;
             } else if (cloudsTexture != 0) {
@@ -210,6 +216,9 @@ public final class DashSkyRenderer {
             set(shader, "uTime", time);
             set(shader, "uCameraHeight", y);
             set(shader, "uRain", rain);
+            GL33C.glUniform3f(shader.uniform("uAtmosphere"), Atmosphere.modeWeight(0),
+                    Atmosphere.modeWeight(1), Atmosphere.modeWeight(2));
+            set(shader, "uLightning", Atmosphere.flash(System.nanoTime()));
         }
     }
 }

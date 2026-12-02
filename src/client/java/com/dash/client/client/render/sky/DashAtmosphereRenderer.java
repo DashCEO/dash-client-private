@@ -1,5 +1,6 @@
 package com.dash.client.client.render.sky;
 
+import com.dash.client.client.Atmosphere;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashShader;
 import com.mojang.blaze3d.opengl.GlStateManager;
@@ -40,6 +41,14 @@ final class DashAtmosphereRenderer implements AutoCloseable {
         });
         set(shader, "uHaze", haze);
         set(shader, "uExposure", 1.0F);
+        float opacity = Atmosphere.customSkyOpacity();
+        set(shader, "uOpacity", opacity);
+        if (opacity < .999F) {
+            GlStateManager._enableBlend();
+            GL33C.glBlendEquation(GL33C.GL_FUNC_ADD);
+            GlStateManager._blendFuncSeparate(GL33C.GL_SRC_ALPHA, GL33C.GL_ONE_MINUS_SRC_ALPHA,
+                    GL33C.GL_ONE, GL33C.GL_ONE_MINUS_SRC_ALPHA);
+        }
         if (cloudTexture != 0) {
             bindCloudTexture(cloudTexture);
         }
@@ -53,6 +62,7 @@ final class DashAtmosphereRenderer implements AutoCloseable {
         }
         cloudComposite.bind();
         set(cloudComposite, "uCloudTexture", 0);
+        set(cloudComposite, "uOpacity", Atmosphere.customSkyOpacity());
         bindCloudTexture(cloudTexture);
         GlStateManager._enableBlend();
         GL33C.glBlendEquation(GL33C.GL_FUNC_ADD);

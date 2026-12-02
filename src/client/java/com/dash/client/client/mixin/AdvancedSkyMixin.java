@@ -43,7 +43,7 @@ abstract class AdvancedSkyMixin {
             return;
         }
         original.call(pass, (Runnable) () -> {
-            if (!DashSkyRenderer.usesCustomSky()) {
+            if (DashSkyRenderer.requiresVanillaBase()) {
                 vanilla.run();
                 DashSkyRenderer.render(levelRenderState.skyRenderState);
             } else {

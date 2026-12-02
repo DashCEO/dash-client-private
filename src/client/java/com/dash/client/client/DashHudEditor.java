@@ -100,8 +100,11 @@ final class DashHudEditor extends Screen {
         DashShape.fill(g, left + 1, top + 1, right - 1, top + 31, 7, 0xFF1B2630);
         DashShape.fill(g, left + 8, top + 8, left + 11, top + 23, 1, accent);
         DashUIRenderer.drawString(g, face, text("Редактор HUD", "Редактор HUD", "HUD Layout"), left + 16, top + 8, WHITE, false);
-        DashUIRenderer.drawString(g, face, DashHud.fit(face, text("Перетягни віджет або його кут", "Перетащи виджет или его угол",
-                "Drag a widget or its corner"), right - left - 81), left + 16, top + 21, MUTED, false);
+        String hint = selected == DashHudLayout.Widget.WATERMARK
+                ? text("По центру зверху · розмір змінюється", "По центру сверху · размер изменяется",
+                        "Centered at the top · resize available")
+                : text("Перетягни віджет або його кут", "Перетащи виджет или его угол", "Drag a widget or its corner");
+        DashUIRenderer.drawString(g, face, DashHud.fit(face, hint, right - left - 81), left + 16, top + 21, MUTED, false);
         button(g, right - 55, top + 7, right - 8, top + 25,
                 text("Готово", "Готово", "Done"), hit(mouseX, mouseY, right - 55, top + 7, right - 8, top + 25), true);
 
