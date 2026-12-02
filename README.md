@@ -48,7 +48,7 @@ Dash обчислює об’ємні хмари тільки в частині 
 
 ## Встановлення JAR у Minecraft Launcher
 
-1. Завантажте `dash-client-1.0.9.jar` зі сторінки [Dash Client v1.0.9](../../releases/tag/v1.0.9).
+1. Завантажте `dash-client-1.0.10.jar` зі сторінки [Dash Client v1.0.10](../../releases/tag/v1.0.10).
 2. Створіть профіль Fabric для Minecraft 1.21.11. Покладіть JAR Dash і JAR Fabric API в папку `mods` ігрового каталогу цього профілю. Залиште лише один JAR Dash у профілі.
 3. Запустіть профіль у Minecraft Launcher. Використовуйте цей спосіб, якщо потрібна авторизація Microsoft.
 
@@ -57,7 +57,7 @@ Dash обчислює об’ємні хмари тільки в частині 
 Якщо у вас уже підготовлена локальна поставка Dash, збережіть її BAT, PowerShell-скрипти та бібліотеки й передайте шлях до нового JAR через змінну `DASH_CLIENT_JAR`. Виконайте в CMD у папці поставки, підставивши свій шлях.
 
 ```bat
-set "DASH_CLIENT_JAR=D:\Downloads\dash-client-1.0.9.jar"
+set "DASH_CLIENT_JAR=D:\Downloads\dash-client-1.0.10.jar"
 DashClient-RTX.bat
 ```
 

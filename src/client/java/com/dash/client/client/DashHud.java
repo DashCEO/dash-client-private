@@ -108,9 +108,10 @@ final class DashHud {
             sampledWatermarkFps = fps;
             watermarkPing = ping < 0 ? "" : ping + " ms";
             watermarkFps = fps < 0 ? "" : fps + " FPS";
-            sampledWatermarkWidth = 49 + DashUIRenderer.width(font, name) + 9;
-            if (ping >= 0) sampledWatermarkWidth += 12 + DashUIRenderer.width(font, watermarkPing);
-            if (fps >= 0) sampledWatermarkWidth += 12 + DashUIRenderer.width(font, watermarkFps);
+            sampledWatermarkWidth = 58 + DashUIRenderer.width(font, name) + 14;
+            if (ping >= 0) sampledWatermarkWidth += 16 + DashUIRenderer.width(font, watermarkPing);
+            if (fps >= 0) sampledWatermarkWidth += 16 + DashUIRenderer.width(font, watermarkFps);
+            sampledWatermarkWidth = Math.max(260, sampledWatermarkWidth);
         }
         DashHudLayout.beginWatermark(graphics, sampledWatermarkWidth, 25, HudSettings.scale());
         try {
@@ -118,26 +119,25 @@ final class DashHud {
             Dash2DRenderer.glow(graphics, 0, 0, sampledWatermarkWidth, 25, 12, 5, watermarkColor(0x326B5DFF));
             DashShape.frame(graphics, 0, 0, sampledWatermarkWidth, 25, 12,
                     watermarkColor(0x526D83CB), watermarkColor(0xD3151728));
-            graphics.blit(RenderPipelines.GUI_TEXTURED, WATERMARK_LOGO, 5, 3, 0, 0, 20, 20,
+            graphics.blit(RenderPipelines.GUI_TEXTURED, WATERMARK_LOGO, 8, 4, 0, 0, 18, 18,
                     1254, 1254, 1254, 1254, watermarkColor(0xFFFFFFFF));
             if (NameProtect.isEnabled()) {
-                DashShape.fill(graphics, 32, 8, 43, 19, 3, watermarkColor(0xFF464B75));
-                DashShape.fill(graphics, 35, 9, 40, 14, 2, watermarkColor(0xFFC7CEEC));
-                DashShape.fill(graphics, 33, 15, 42, 19, 2, watermarkColor(0xFF929DCA));
+                DashShape.fill(graphics, 40, 8, 51, 19, 3, watermarkColor(0xFF464B75));
+                DashShape.fill(graphics, 43, 9, 48, 14, 2, watermarkColor(0xFFC7CEEC));
+                DashShape.fill(graphics, 41, 15, 50, 19, 2, watermarkColor(0xFF929DCA));
             } else {
-                PlayerFaceRenderer.draw(graphics, client.player.getSkin(), 31, 6, 14, watermarkColor(0xFFFFFFFF));
+                PlayerFaceRenderer.draw(graphics, client.player.getSkin(), 39, 6, 14, watermarkColor(0xFFFFFFFF));
             }
-            int x = 49;
-            DashUIRenderer.drawString(graphics, font, watermarkName, x, 9, textColor, false);
-            x += DashUIRenderer.width(font, watermarkName);
-            if (ping >= 0) {
-                x += 12;
-                DashUIRenderer.drawString(graphics, font, watermarkPing, x, 9, textColor, false);
-                x += DashUIRenderer.width(font, watermarkPing);
-            }
+            DashUIRenderer.drawString(graphics, font, watermarkName, 58, 9, textColor, false);
+            int x = sampledWatermarkWidth - 14;
             if (fps >= 0) {
-                x += 12;
+                x -= DashUIRenderer.width(font, watermarkFps);
                 DashUIRenderer.drawString(graphics, font, watermarkFps, x, 9, textColor, false);
+                x -= 16;
+            }
+            if (ping >= 0) {
+                x -= DashUIRenderer.width(font, watermarkPing);
+                DashUIRenderer.drawString(graphics, font, watermarkPing, x, 9, textColor, false);
             }
         } finally {
             DashHudLayout.end(graphics);

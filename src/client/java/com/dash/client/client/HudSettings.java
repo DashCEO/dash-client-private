@@ -48,8 +48,10 @@ final class HudSettings {
             cosmicSky = Boolean.parseBoolean(properties.getProperty("cosmicSky", "true"));
             autoChunkReload = Boolean.parseBoolean(properties.getProperty("autoChunkReload", "true"));
             hitFeedback = Boolean.parseBoolean(properties.getProperty("hitFeedback", "true"));
-            watermarkPing = Boolean.parseBoolean(properties.getProperty("watermarkPing", "true"));
-            watermarkFps = Boolean.parseBoolean(properties.getProperty("watermarkFps", "true"));
+            boolean migrateWatermark = !"2".equals(properties.getProperty("watermarkVersion"));
+            watermarkPing = migrateWatermark || Boolean.parseBoolean(properties.getProperty("watermarkPing", "true"));
+            watermarkFps = migrateWatermark || Boolean.parseBoolean(properties.getProperty("watermarkFps", "true"));
+            if (migrateWatermark) dirty = true;
             language = DashLanguage.fromCode(properties.getProperty("language"));
             Theme preset = findTheme(properties.getProperty("theme"));
             if (preset != null) theme = preset;
@@ -71,6 +73,7 @@ final class HudSettings {
         properties.setProperty("hitFeedback", Boolean.toString(hitFeedback));
         properties.setProperty("watermarkPing", Boolean.toString(watermarkPing));
         properties.setProperty("watermarkFps", Boolean.toString(watermarkFps));
+        properties.setProperty("watermarkVersion", "2");
         properties.setProperty("theme", theme.name());
         properties.setProperty("language", language.code());
         Path file = file();
