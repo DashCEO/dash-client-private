@@ -3,6 +3,8 @@ package com.dash.client.client;
 import static com.dash.client.client.DashLanguage.text;
 
 import com.dash.client.client.DashHudLayout.Widget;
+import com.dash.client.client.core.DashCombat;
+import com.dash.client.client.core.DashRotationController;
 import com.dash.client.client.mixin.MinecraftAttackInvoker;
 import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -407,6 +409,15 @@ public class DashClientClient implements ClientModInitializer {
         ConsumableBind.register();
         AIM_ASSIST.register();
         PauseManager.register();
+        DashCombat.load();
+        DashCombat.setAttackObserver(TargetEsp::recordAttack);
+        // This callback only releases owned rotation state; it never runs attacks while paused.
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            DashCombat.cleanupIfInactive(client, killAuraEnabled && canRunKillAura(client));
+            TriggerBot.cleanupIfInactive(client, !aimOwnsAttacksThisTick);
+        });
+        ClientLifecycleEvents.CLIENT_STOPPING.register(DashCombat::reset);
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> DashCombat.reset(client));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             PauseManager.clearResumeContext();
             dashSprintOwner = null;
@@ -452,7 +463,10 @@ public class DashClientClient implements ClientModInitializer {
             DashAppearance.save();
             DashHudLayout.save();
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TriggerBot.saveSettings());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            TriggerBot.saveSettings();
+            TriggerBot.resetRotations(client);
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashIntroVideo::finish);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             Playlist.shutdown();
@@ -529,11 +543,10 @@ public class DashClientClient implements ClientModInitializer {
             if (autoFarmEnabled && !InventoryBindSupport.busy(client)) {
                 tickAutoFarm(client);
             }
+            boolean canRunAura = canRunKillAura(client);
+            DashCombat.tick(client, killAuraEnabled && canRunAura);
             if (!aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
-                if (killAuraEnabled) {
-                    tickKillAura(client);
-                }
-                if (pvp18Enabled) {
+                if (pvp18Enabled && !(killAuraEnabled && canRunAura && DashCombat.currentTarget() != null)) {
                     tickPvP18(client);
                 }
             }
@@ -544,6 +557,7 @@ public class DashClientClient implements ClientModInitializer {
 
         registerModuleTick(client -> {
             if (!aimOwnsAttacksThisTick) TriggerBot.tick(client);
+            else TriggerBot.resetRotations(client);
         });
         registerModuleTick(AutoSwap::tick);
         registerModuleTick(AutoBuy::tick);
@@ -575,8 +589,8 @@ public class DashClientClient implements ClientModInitializer {
                     }
                     if (client.screen instanceof DashDashboardScreen) return;
                     boolean paused = SaveMode.isPaused();
-                    boolean showPauseStatus = client.screen == null && isMultiplayerWorld(client);
-                    if (showPauseStatus) drawPauseStatus(graphics, client, paused);
+                    boolean showActiveStatus = !paused && client.screen == null && isMultiplayerWorld(client);
+                    if (showActiveStatus) drawActiveStatus(graphics, client);
                     if (paused) return;
 
                     if (targetRenderEnabled) {
@@ -608,7 +622,7 @@ public class DashClientClient implements ClientModInitializer {
                         }
                     }
 
-                    drawHud(graphics, client, showPauseStatus);
+                    drawHud(graphics, client, showActiveStatus);
                 }
         );
     }
@@ -621,8 +635,8 @@ public class DashClientClient implements ClientModInitializer {
         return !listener.getConnection().isMemoryConnection() || (server != null && server.isPublished());
     }
 
-    private static void drawPauseStatus(GuiGraphics graphics, Minecraft client, boolean paused) {
-        String label = paused ? "Dash Client · PAUSED" : "Dash Client · ACTIVE";
+    private static void drawActiveStatus(GuiGraphics graphics, Minecraft client) {
+        String label = "Dash Client · ACTIVE";
         var pose = graphics.pose();
         pose.pushMatrix();
         try {
@@ -785,10 +799,26 @@ public class DashClientClient implements ClientModInitializer {
 
     public static void cancelAimInput() {
         AIM_ASSIST.reset();
+        DashCombat.reset(Minecraft.getInstance());
+        TriggerBot.resetRotations(Minecraft.getInstance());
+    }
+
+    public static boolean applyAuraMouseInput(Minecraft client, double yaw, double pitch) {
+        if (AIM_ASSIST.blocksOtherAttacks(client)) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+            return false;
+        }
+        return DashRotationController.applyMouseInput(yaw, pitch);
     }
 
     public static boolean queueAimAttack(Minecraft client) {
-        return assistedAttackSource == null && AIM_ASSIST.queueSmartAttack(client);
+        boolean queued = assistedAttackSource == null && AIM_ASSIST.queueSmartAttack(client);
+        if (queued) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+        }
+        return queued;
     }
 
     static String manualAttackSource() {
@@ -803,7 +833,20 @@ public class DashClientClient implements ClientModInitializer {
         AimCritTiming.markTick(client.player);
         AIM_ASSIST.tick(client);
         aimOwnsAttacksThisTick = AIM_ASSIST.blocksOtherAttacks(client);
+        if (aimOwnsAttacksThisTick) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+        }
         if (aimOwnsAttacksThisTick) AIM_ASSIST.attackWhenReady(client, () -> invokeAimAttack(client));
+    }
+
+    private static boolean canRunKillAura(Minecraft client) {
+        return !SaveMode.isPaused() && client.player != null && client.level != null && client.gameMode != null
+                && client.player.isAlive() && !client.player.isSpectator() && !client.player.isSleeping()
+                && client.getCameraEntity() == client.player && client.screen == null && client.getOverlay() == null
+                && !client.isPaused() && client.isWindowActive() && client.mouseHandler.isMouseGrabbed()
+                && !client.gameMode.isDestroying() && !aimOwnsAttacksThisTick && !TriggerBot.isEnabled()
+                && !ConsumableBind.busy(client) && !InventoryBindSupport.busy(client) && !Freelook.isActive(client);
     }
 
     private static boolean invokeAimAttack(Minecraft client) {
@@ -1099,24 +1142,6 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     // ==================== KILL AURA ====================
-
-    private static void tickKillAura(Minecraft client) {
-        Player player = client.player;
-
-        if (player == null) return;
-
-        LivingEntity target = getAimedTarget(client);
-
-        if (target == null || Friends.isFriendPlayer(target)) return;
-        if (player.distanceTo(target) > 3.0F) return;
-        if (!canCrit(client, target)) return;
-        if (player.getAttackStrengthScale(0.5F) < 0.9F) return;
-
-        if (client.gameMode != null) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-        }
-    }
 
     private static void tickPvP18(Minecraft client) {
         Player player = client.player;
@@ -1438,7 +1463,7 @@ public class DashClientClient implements ClientModInitializer {
         private static final int WIDE_ROW_STEP = 35;
         private static final int WIDE_ROW_HEIGHT = 31;
         private static final String TRIGGER_BOT_LABEL = "Trigger Bot";
-        private static final int TRIGGER_OPTIONS_HEIGHT = 52;
+        private static final int TRIGGER_OPTIONS_HEIGHT = 72;
         private static final int TRIGGER_TRACK_LEFT = CONTENT_LEFT + 9;
         private static final TriggerBot.TargetType[] TRIGGER_TARGET_TYPES = TriggerBot.TargetType.values();
         private static final int SLIDER_TOP = 264;
@@ -1859,6 +1884,10 @@ public class DashClientClient implements ClientModInitializer {
                 DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, chipWidth - 19),
                         x + 14, y + 2, selected ? WHITE : MUTED, false);
             }
+            DashShape.fill(graphics, TRIGGER_TRACK_LEFT, top + 52, right, top + 68, 4, HudSettings.shade(.25F));
+            DashUIRenderer.drawString(graphics, uiFont,
+                    text("Ротації, цілі та удар…", "Ротации, цели и удар…", "Rotations, targets and attack…"),
+                    TRIGGER_TRACK_LEFT + 4, top + 56, WHITE, false);
         }
 
         private int triggerTargetX(int index) {
@@ -1871,6 +1900,10 @@ public class DashClientClient implements ClientModInitializer {
 
         private boolean clickTriggerOptions(int top, double x, double y) {
             if (!inside(x, y, CONTENT_LEFT, top, contentRight(), top + TRIGGER_OPTIONS_HEIGHT)) return false;
+            if (inside(x, y, TRIGGER_TRACK_LEFT, top + 52, triggerTrackRight(), top + 68)) {
+                minecraft.setScreen(new TriggerBotScreen(this));
+                return true;
+            }
             if (inside(x, y, TRIGGER_TRACK_LEFT - 3, top + 12, triggerTrackRight() + 4, top + 23)) {
                 draggingTriggerRange = true;
                 updateTriggerRange(x);
@@ -1970,7 +2003,7 @@ public class DashClientClient implements ClientModInitializer {
                     for (int i = 0; i < modules.length; i++) {
                         if (!overModule(i, expandedTrigger, x, y)) continue;
                         if (isTriggerBot(modules[i])) {
-                            toggleTriggerOptions();
+                            minecraft.setScreen(new TriggerBotScreen(this));
                             return true;
                         }
                         if (modules[i].configure() != null) {
@@ -2205,11 +2238,20 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AutoSwapScreen(client.screen));
                     }),
-                    new Module(TRIGGER_BOT_LABEL, "Тригер-бот", "Триггер-бот", TriggerBot::isEnabled, TriggerBot::toggle),
+                    new Module(TRIGGER_BOT_LABEL, "Тригер-бот", "Триггер-бот", TriggerBot::isEnabled, TriggerBot::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new TriggerBotScreen(client.screen));
+                    }),
                     new Module("Critical Assist", "Допомога з критами", "Помощь с критами",
                             () -> criticalAssistEnabled, () -> criticalAssistEnabled = !criticalAssistEnabled),
                     new Module("KillAura (Crits)", "KillAura (крити)", "KillAura (криты)",
-                            () -> killAuraEnabled, () -> killAuraEnabled = !killAuraEnabled),
+                            () -> killAuraEnabled, () -> {
+                        killAuraEnabled = !killAuraEnabled;
+                        if (!killAuraEnabled) DashCombat.reset(Minecraft.getInstance());
+                    }, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new KillAuraScreen(client.screen));
+                    }),
                     new Module("PvP 1.8", "PvP 1.8", "PvP 1.8", () -> pvp18Enabled, () -> pvp18Enabled = !pvp18Enabled),
                     new Module("Aim Assist", "Доводка прицілу", "Доводка прицела",
                             AIM_ASSIST::isEnabled, AIM_ASSIST::toggle, () -> {

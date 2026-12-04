@@ -32,6 +32,7 @@ abstract class FreelookMouseMixin {
             DashClientClient.cancelAimInput();
             return;
         }
+        if (DashClientClient.applyAuraMouseInput(client, yaw, pitch)) return;
         boolean physicalMovement = accumulatedDX != 0.0 || accumulatedDY != 0.0;
         AimAssist.Input corrected = DashClientClient.correctAimInput(client, player, yaw, pitch, physicalMovement);
         if (corrected != null) {

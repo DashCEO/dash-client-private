@@ -1,5 +1,9 @@
 package com.dash.client.client;
 
+import com.dash.client.client.core.DashCombat;
+import com.dash.client.client.core.DashRotationController;
+import com.dash.client.client.core.DashRotationController.Owner;
+import com.dash.client.client.core.DashRotationController.RotationStyle;
 import com.dash.client.client.mixin.LocalPlayerSprintAccessor;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
@@ -8,222 +12,315 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.EnumSet;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 final class TriggerBot {
     static final double MIN_RANGE = 2.0;
     static final double MAX_RANGE = 5.0;
-    private static final double DEFAULT_RANGE = 3.0;
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final EnumSet<TargetType> targetTypes = EnumSet.of(TargetType.PLAYERS);
-    private static double range = DEFAULT_RANGE;
+    private static final Settings DEFAULTS = new Settings(false, RotationStyle.SPOOKY_TIME, true,
+            DashCombat.SortMode.NEAREST, 3.0, 180.0, true, false, false, false, true, false, true, false);
+    private static Settings config = DEFAULTS;
     private static boolean settingsDirty;
     private static KeyMapping toggleKey;
     private static boolean enabled;
+    private static LivingEntity rotationTarget;
+    private static int dispatchedAttacks;
 
     private TriggerBot() {}
+
+    record Settings(boolean rotationEnabled, RotationStyle rotationStyle, boolean silentRotation,
+                    DashCombat.SortMode priority, double range, double fov, boolean players,
+                    boolean hostile, boolean neutral, boolean passive, boolean ignoreFriends,
+                    boolean onlyCrits, boolean sprintReset, boolean shieldBreaker) {
+        Settings withRange(double value) {
+            return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, value, fov,
+                    players, hostile, neutral, passive, ignoreFriends, onlyCrits, sprintReset, shieldBreaker);
+        }
+        Settings withTarget(TargetType type) {
+            return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, range, fov,
+                    type == TargetType.PLAYERS ? !players : players,
+                    type == TargetType.HOSTILE ? !hostile : hostile,
+                    type == TargetType.NEUTRAL ? !neutral : neutral,
+                    type == TargetType.PASSIVE ? !passive : passive,
+                    ignoreFriends, onlyCrits, sprintReset, shieldBreaker);
+        }
+    }
 
     static void register() {
         loadSettings();
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.dash-client.trigger_bot",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R, KeyMapping.Category.MISC));
     }
-
-    static boolean isEnabled() {
-        return enabled;
-    }
-
+    static boolean isEnabled() { return enabled; }
     static void toggle() {
-        enabled = !enabled;
+        if (enabled) disable();
+        else if (!SaveMode.isPaused()) enabled = true;
     }
-
     static void disable() {
         enabled = false;
+        resetRotations(Minecraft.getInstance());
     }
-
-    static double range() {
-        return range;
-    }
-
+    static Settings settings() { return config; }
+    static double range() { return config.range(); }
     static void setRange(double value) {
         double selected = normalizeRange(value);
-        if (selected != range) {
-            range = selected;
+        if (selected != config.range()) {
+            config = config.withRange(selected);
             settingsDirty = true;
         }
     }
-
     static boolean targets(TargetType type) {
-        return targetTypes.contains(type);
+        return type != null && switch (type) {
+            case PLAYERS -> config.players();
+            case HOSTILE -> config.hostile();
+            case NEUTRAL -> config.neutral();
+            case PASSIVE -> config.passive();
+        };
     }
-
     static void toggleTarget(TargetType type) {
-        if (!targetTypes.remove(type)) {
-            targetTypes.add(type);
-        }
+        config = config.withTarget(type);
         settingsDirty = true;
     }
-
+    static boolean update(Settings next) {
+        if (next == null || next.rotationStyle() == null || next.priority() == null
+                || !Double.isFinite(next.range()) || next.range() < MIN_RANGE || next.range() > MAX_RANGE
+                || !Double.isFinite(next.fov()) || next.fov() < 1 || next.fov() > 360) return false;
+        Settings previous = config;
+        boolean wasDirty = settingsDirty;
+        config = next.withRange(normalizeRange(next.range()));
+        settingsDirty = true;
+        if (!writeSettings()) {
+            config = previous;
+            settingsDirty = wasDirty;
+            return false;
+        }
+        resetRotations(Minecraft.getInstance());
+        return true;
+    }
     private static double normalizeRange(double value) {
-        if (!Double.isFinite(value)) return DEFAULT_RANGE;
+        if (!Double.isFinite(value)) return DEFAULTS.range();
         return Math.round(Mth.clamp(value, MIN_RANGE, MAX_RANGE) * 10.0) / 10.0;
     }
 
     static void loadSettings() {
-        range = DEFAULT_RANGE;
-        targetTypes.clear();
-        targetTypes.add(TargetType.PLAYERS);
+        config = DEFAULTS;
         settingsDirty = false;
         Path path = settingsFile();
         if (!Files.isRegularFile(path)) return;
-
-        Properties settings = new Properties();
+        Properties values = new Properties();
         try (var input = Files.newBufferedReader(path)) {
-            settings.load(input);
+            values.load(input);
+            config = new Settings(bool(values, "rotationEnabled", DEFAULTS.rotationEnabled()),
+                    enumValue(values, "rotationStyle", RotationStyle.class, DEFAULTS.rotationStyle()),
+                    bool(values, "silentRotation", DEFAULTS.silentRotation()),
+                    enumValue(values, "priority", DashCombat.SortMode.class, DEFAULTS.priority()),
+                    normalizeRange(number(values, "range", DEFAULTS.range())),
+                    Math.clamp(number(values, "fov", DEFAULTS.fov()), 1, 360),
+                    bool(values, "players", DEFAULTS.players()), bool(values, "hostile", DEFAULTS.hostile()),
+                    bool(values, "neutral", DEFAULTS.neutral()), bool(values, "passive", DEFAULTS.passive()),
+                    bool(values, "ignoreFriends", DEFAULTS.ignoreFriends()),
+                    bool(values, "onlyCrits", DEFAULTS.onlyCrits()), bool(values, "sprintReset", DEFAULTS.sprintReset()),
+                    bool(values, "shieldBreaker", DEFAULTS.shieldBreaker()));
         } catch (IOException | IllegalArgumentException exception) {
             LOGGER.warn("Could not read Trigger Bot settings", exception);
-            return;
-        }
-        try {
-            range = normalizeRange(Double.parseDouble(settings.getProperty("range", "3.0")));
-        } catch (NumberFormatException ignored) {
-            range = DEFAULT_RANGE;
-        }
-        for (TargetType type : TargetType.values()) {
-            String selected = settings.getProperty(type.key);
-            if ("true".equalsIgnoreCase(selected)) {
-                targetTypes.add(type);
-            } else if ("false".equalsIgnoreCase(selected)) {
-                targetTypes.remove(type);
-            }
         }
     }
-
-    static void saveSettings() {
-        if (!settingsDirty) return;
-        Properties settings = new Properties();
-        settings.setProperty("range", Double.toString(range));
-        for (TargetType type : TargetType.values()) {
-            settings.setProperty(type.key, Boolean.toString(targets(type)));
-        }
+    private static boolean bool(Properties values, String name, boolean fallback) {
+        String value = values.getProperty(name);
+        return "true".equalsIgnoreCase(value) ? true : "false".equalsIgnoreCase(value) ? false : fallback;
+    }
+    private static double number(Properties values, String name, double fallback) {
+        try {
+            double value = Double.parseDouble(values.getProperty(name, Double.toString(fallback)));
+            return Double.isFinite(value) ? value : fallback;
+        } catch (NumberFormatException ignored) { return fallback; }
+    }
+    private static <E extends Enum<E>> E enumValue(Properties values, String name, Class<E> type, E fallback) {
+        try { return Enum.valueOf(type, values.getProperty(name, fallback.name())); }
+        catch (IllegalArgumentException ignored) { return fallback; }
+    }
+    static void saveSettings() { writeSettings(); }
+    private static boolean writeSettings() {
+        if (!settingsDirty) return true;
+        Properties values = new Properties();
+        values.setProperty("range", Double.toString(config.range()));
+        for (TargetType type : TargetType.values()) values.setProperty(type.key, Boolean.toString(targets(type)));
+        values.setProperty("rotationEnabled", Boolean.toString(config.rotationEnabled()));
+        values.setProperty("rotationStyle", config.rotationStyle().name());
+        values.setProperty("silentRotation", Boolean.toString(config.silentRotation()));
+        values.setProperty("priority", config.priority().name());
+        values.setProperty("fov", Double.toString(config.fov()));
+        values.setProperty("ignoreFriends", Boolean.toString(config.ignoreFriends()));
+        values.setProperty("onlyCrits", Boolean.toString(config.onlyCrits()));
+        values.setProperty("sprintReset", Boolean.toString(config.sprintReset()));
+        values.setProperty("shieldBreaker", Boolean.toString(config.shieldBreaker()));
         Path path = settingsFile();
         Path temporary = null;
         try {
             Files.createDirectories(path.getParent());
             temporary = Files.createTempFile(path.getParent(), "dash-trigger-bot-", ".tmp");
-            try (var output = Files.newBufferedWriter(temporary)) {
-                settings.store(output, "Dash Client Trigger Bot");
-            }
-            try {
-                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
-            }
+            try (var output = Files.newBufferedWriter(temporary)) { values.store(output, "Dash Client Trigger Bot"); }
+            try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException exception) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
             settingsDirty = false;
+            return true;
         } catch (IOException exception) {
             LOGGER.warn("Could not save Trigger Bot settings", exception);
+            return false;
         } finally {
             if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException exception) {
-                    LOGGER.debug("Could not remove temporary Trigger Bot settings", exception);
-                }
+                try { Files.deleteIfExists(temporary); }
+                catch (IOException exception) { LOGGER.debug("Could not remove temporary Trigger Bot settings", exception); }
             }
         }
     }
-
     private static Path settingsFile() {
         return FabricLoader.getInstance().getConfigDir().resolve("dash-trigger-bot.properties");
     }
-
     static void handleInput(Minecraft client) {
-        while (toggleKey.consumeClick()) {
-            if (canInteract(client)) {
-                toggle();
-            }
-        }
+        while (toggleKey.consumeClick()) if (canInteract(client)) toggle();
+    }
+    static void resetRotations(Minecraft client) {
+        DashRotationController.reset(client, Owner.TRIGGER_BOT);
+        rotationTarget = null;
+        dispatchedAttacks = 0;
+    }
+    static void cleanupIfInactive(Minecraft client, boolean allowed) {
+        if (!allowed || !enabled || !readyContext(client)) resetRotations(client);
     }
 
     static void tick(Minecraft client) {
-        if (!enabled || !canInteract(client) || ConsumableBind.busy(client) || client.getCameraEntity() != client.player
-                || !client.mouseHandler.isMouseGrabbed() || Freelook.isActive(client)) {
+        if (!enabled || !readyContext(client)) {
+            resetRotations(client);
             return;
         }
-
-        var player = client.player;
-        if (!player.isAlive() || player.isSpectator() || player.isUsingItem() || client.gameMode.isDestroying()
-                || player.getAttackStrengthScale(.5F) < 1.0F) {
-            return;
+        LocalPlayer player = client.player;
+        boolean ready = readyToStrike(player);
+        LivingEntity selected = null;
+        if (config.rotationEnabled()) {
+            selected = selectTarget(client, player);
+            if (selected == null) {
+                resetRotations(client);
+                return;
+            }
+            rotationTarget = selected;
+            DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, config.rotationStyle(),
+                    config.silentRotation(), ready, (float) config.range(), dispatchedAttacks);
+            DashRotationController.tick(client, Owner.TRIGGER_BOT);
+            client.gameRenderer.pick(1.0F);
+        } else {
+            resetRotations(client);
         }
+        if (!ready) return;
         if (!(player.raycastHitResult(1.0F, player) instanceof EntityHitResult hit)
-                || !(hit.getEntity() instanceof LivingEntity target) || target == player
-                || target.level() != client.level || !target.isAlive() || target.isSpectator()
-                || Friends.isFriendPlayer(target) || !targets(targetType(target)) || !target.isAttackable()) {
-            return;
-        }
-        // The chosen distance can shorten the normal raycast and melee range.
-        if (player.getEyePosition(1.0F).distanceToSqr(hit.getLocation()) > range * range
-                || !player.isWithinAttackRange(target.getBoundingBox(), 0.0)) {
-            return;
-        }
+                || !(hit.getEntity() instanceof LivingEntity target) || !eligible(player, target)
+                || selected != null && selected != target) return;
+        if (player.getEyePosition(1.0F).distanceToSqr(hit.getLocation()) > config.range() * config.range()
+                || !player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return;
 
+        int oldSlot = player.getInventory().getSelectedSlot();
+        boolean changedSlot = false;
+        try {
+            if (config.shieldBreaker() && target instanceof Player targetPlayer && targetPlayer.isBlocking()) {
+                for (int slot = 0; slot < 9; slot++) {
+                    if (player.getInventory().getItem(slot).is(ItemTags.AXES)) {
+                        if (slot != oldSlot) { player.getInventory().setSelectedSlot(slot); changedSlot = true; }
+                        break;
+                    }
+                }
+            }
+            if (!player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return;
+            if (config.sprintReset() && player.isSprinting()) {
+                player.setSprinting(false);
+                ((LocalPlayerSprintAccessor) player).dash$syncSprinting();
+            }
+            ManualHitFeedback.recordTriggerBot(client, hit);
+            client.gameMode.attack(player, target);
+            player.swing(InteractionHand.MAIN_HAND);
+            dispatchedAttacks++;
+        } finally {
+            if (changedSlot) player.getInventory().setSelectedSlot(oldSlot);
+        }
+    }
+    private static boolean readyToStrike(LocalPlayer player) {
+        if (player.getAttackStrengthScale(.5F) < 1.0F || player.cannotAttackWithItem(player.getMainHandItem(), 0)) return false;
         boolean jumping = !player.onGround() && !player.isInWater() && !player.isInLava()
                 && !player.onClimbable() && !player.isPassenger() && !player.getAbilities().flying
                 && !player.isFallFlying() && !player.isMobilityRestricted();
-        if (jumping) {
-            if (player.getDeltaMovement().y >= 0 || player.fallDistance <= 0) {
-                return;
-            }
-            player.setSprinting(false);
-            ((LocalPlayerSprintAccessor) player).dash$syncSprinting();
-        }
-
-        ManualHitFeedback.recordTriggerBot(client, hit);
-        client.gameMode.attack(player, target);
-        player.swing(InteractionHand.MAIN_HAND);
+        if (jumping && (player.getDeltaMovement().y >= 0 || player.fallDistance <= 0)) return false;
+        return !config.onlyCrits() || jumping && (!player.isSprinting() || config.sprintReset());
     }
-
+    private static LivingEntity selectTarget(Minecraft client, LocalPlayer player) {
+        LivingEntity best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        Vec3 eye = player.getEyePosition(1.0F);
+        double reach = Math.min(config.range(), player.entityInteractionRange());
+        for (Entity entity : client.level.entitiesForRendering()) {
+            if (!(entity instanceof LivingEntity living) || !eligible(player, living)) continue;
+            double distance = distanceToBox(eye, living.getBoundingBox());
+            if (distance > reach * reach || !player.hasLineOfSight(living)) continue;
+            double angle = DashRotationController.fovTo(player, living);
+            if (angle > config.fov() * .5) continue;
+            double score = switch (config.priority()) {
+                case NEAREST -> distance;
+                case HEALTH -> living.getHealth() + living.getAbsorptionAmount();
+                case FOV -> angle;
+            };
+            if (score < bestScore) { bestScore = score; best = living; }
+        }
+        return best;
+    }
+    private static double distanceToBox(Vec3 eye, AABB box) {
+        return eye.distanceToSqr(new Vec3(Mth.clamp(eye.x, box.minX, box.maxX),
+                Mth.clamp(eye.y, box.minY, box.maxY), Mth.clamp(eye.z, box.minZ, box.maxZ)));
+    }
+    private static boolean eligible(LocalPlayer player, LivingEntity target) {
+        return target != player && target.level() == player.level() && target.isAlive() && !target.isRemoved()
+                && !target.isSpectator() && target.isAttackable() && targets(targetType(target))
+                && (!config.ignoreFriends() || !Friends.isFriendPlayer(target));
+    }
+    private static boolean readyContext(Minecraft client) {
+        return canInteract(client) && client.player.isAlive() && !client.player.isSpectator()
+                && !client.player.isUsingItem() && !client.player.isHandsBusy()
+                && !InventoryBindSupport.busy(client) && client.getCameraEntity() == client.player
+                && client.mouseHandler.isMouseGrabbed() && !client.gameMode.isDestroying() && !Freelook.isActive(client);
+    }
     private static boolean canInteract(Minecraft client) {
         return client.player != null && client.level != null && client.gameMode != null
                 && client.screen == null && client.getOverlay() == null && !client.isPaused()
                 && client.isWindowActive() && !SaveMode.isPaused();
     }
-
     private static TargetType targetType(LivingEntity target) {
         if (target instanceof Player) return TargetType.PLAYERS;
         if (!(target instanceof Mob)) return null;
         if (target instanceof NeutralMob) return TargetType.NEUTRAL;
         return target instanceof Enemy ? TargetType.HOSTILE : TargetType.PASSIVE;
     }
-
     enum TargetType {
-        PLAYERS("players", "Гравці"),
-        HOSTILE("hostile", "Ворожі"),
-        NEUTRAL("neutral", "Нейтральні"),
-        PASSIVE("passive", "Мирні");
-
+        PLAYERS("players", "Гравці"), HOSTILE("hostile", "Ворожі"),
+        NEUTRAL("neutral", "Нейтральні"), PASSIVE("passive", "Мирні");
         final String key;
         final String label;
-
-        TargetType(String key, String label) {
-            this.key = key;
-            this.label = label;
-        }
+        TargetType(String key, String label) { this.key = key; this.label = label; }
     }
 }

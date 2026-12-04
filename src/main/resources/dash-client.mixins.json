@@ -29,6 +29,7 @@
     "AutoBuyInventoryClickMixin",
     "LocalPlayerSprintAccessor",
     "GameRendererMixin",
+    "StableCameraMixin",
     "FontProviderAccessor",
     "DashFontTextureMixin",
     "TrueTypeGlyphProviderMixin",

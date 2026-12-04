@@ -1,6 +1,7 @@
 package com.dash.client.client.mixin;
 
 import com.dash.client.client.Freelook;
+import com.dash.client.client.core.DashRotationController;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Camera;
@@ -23,6 +24,8 @@ abstract class FreelookCameraMixin {
         Minecraft client = Minecraft.getInstance();
         if (entity == client.player && level == client.level && Freelook.isActive(client)) {
             original.call(camera, Freelook.yaw(), Freelook.pitch());
+        } else if (entity == client.player && level == client.level && DashRotationController.isActive()) {
+            original.call(camera, DashRotationController.cameraYaw(), DashRotationController.cameraPitch());
         } else {
             original.call(camera, yaw, pitch);
         }

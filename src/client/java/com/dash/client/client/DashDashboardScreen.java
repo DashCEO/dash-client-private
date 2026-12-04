@@ -353,7 +353,7 @@ public final class DashDashboardScreen extends Screen {
 
     private int inspectorHeight(DashClientClient.DashboardModule module) {
         int height = switch (module.id()) {
-            case "Trigger Bot" -> 79;
+            case "Trigger Bot" -> 104;
             case "Velocity" -> 66;
             default -> module.configure() == null ? 48 : 62;
         };
@@ -389,6 +389,9 @@ public final class DashDashboardScreen extends Screen {
                         on ? DashAppearance.MENU_ICE : MUTED, half - 6);
                 hit(Action.TRIGGER_TARGET, i, left, top, left + half, top + 14);
             }
+            button(graphics, x + 6, y + 80, right - 6, y + 98,
+                    text("Ротації, цілі та удар", "Ротации, цели и удар", "Rotations, targets and attack"),
+                    Icon.SLIDERS, Action.CONFIGURE, 0);
         } else if (module.id().equals("Velocity")) {
             slider(graphics, x + 6, y + 28, right - 6, Velocity.force(), percentage(Velocity.force()),
                     text("Відкидання", "Отбрасывание", "Knockback"), Action.VELOCITY);
