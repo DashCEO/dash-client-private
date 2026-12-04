@@ -37,7 +37,7 @@ final class TriggerBot {
     static final double MIN_RANGE = 2.0;
     static final double MAX_RANGE = 5.0;
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final Settings DEFAULTS = new Settings(false, RotationStyle.SPOOKY_TIME, true,
+    private static final Settings DEFAULTS = new Settings(true, RotationStyle.SPOOKY_TIME, true,
             DashCombat.SortMode.NEAREST, 3.0, 180.0, true, false, false, false, true, false, true, false);
     private static Settings config = DEFAULTS;
     private static boolean settingsDirty;
