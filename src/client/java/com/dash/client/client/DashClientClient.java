@@ -207,6 +207,7 @@ public class DashClientClient implements ClientModInitializer {
         packetFlyEnabled = false;
         autoFarmCooldown = boneMealAppliedCount = packetFlyCounter = dashTickCounter = 0;
         PauseManager.step("Trigger Bot", TriggerBot::disable);
+        PauseManager.step("Warden", () -> WardenModule.stop(client));
         PauseManager.step("Freelook", Freelook::reset);
         PauseManager.step("Zoom", Zoom::reset);
         PauseManager.step("Target HUD", TargetActivity::reset);
@@ -372,7 +373,7 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean isProfileModule(String label) {
         return switch (label) {
             // Auction sessions use dedicated controls. HUD settings have their own profile data.
-            case "AutoBuy", "AutoSell", "Playlist", "Dance", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
+            case "AutoBuy", "AutoSell", "Auto Warden", "Playlist", "Dance", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
             default -> true;
         };
     }
@@ -407,6 +408,7 @@ public class DashClientClient implements ClientModInitializer {
         TriggerBot.register();
         SwapBind.register();
         ConsumableBind.register();
+        WardenModule.register();
         AIM_ASSIST.register();
         PauseManager.register();
         DashCombat.load();
@@ -534,7 +536,7 @@ public class DashClientClient implements ClientModInitializer {
             dashTickCounter++;
             tickNightVision(client);
 
-            if (sprintEnabled) {
+            if (sprintEnabled && !WardenModule.isRunning()) {
                 tickSprint(client);
             }
             if (autoTotemEnabled) {
@@ -545,12 +547,12 @@ public class DashClientClient implements ClientModInitializer {
             }
             boolean canRunAura = canRunKillAura(client);
             DashCombat.tick(client, killAuraEnabled && canRunAura);
-            if (!aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
+            if (!WardenModule.isRunning() && !aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
                 if (pvp18Enabled && !(killAuraEnabled && canRunAura && DashCombat.currentTarget() != null)) {
                     tickPvP18(client);
                 }
             }
-            if (packetFlyEnabled) {
+            if (packetFlyEnabled && !WardenModule.isRunning()) {
                 tickPacketFly(client);
             }
         });
@@ -794,6 +796,7 @@ public class DashClientClient implements ClientModInitializer {
 
     public static AimAssist.Input correctAimInput(Minecraft client, LocalPlayer player, double yaw, double pitch,
                                                   boolean physicalMovement) {
+        if (WardenModule.isRunning()) return null;
         return AIM_ASSIST.correct(client, player, yaw, pitch, physicalMovement);
     }
 
@@ -813,6 +816,7 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     public static boolean queueAimAttack(Minecraft client) {
+        if (WardenModule.isRunning()) return false;
         boolean queued = assistedAttackSource == null && AIM_ASSIST.queueSmartAttack(client);
         if (queued) {
             DashCombat.reset(client);
@@ -830,6 +834,11 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void tickAim(Minecraft client) {
+        if (WardenModule.isRunning()) {
+            AIM_ASSIST.reset();
+            aimOwnsAttacksThisTick = false;
+            return;
+        }
         AimCritTiming.markTick(client.player);
         AIM_ASSIST.tick(client);
         aimOwnsAttacksThisTick = AIM_ASSIST.blocksOtherAttacks(client);
@@ -2306,6 +2315,11 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
+                    new Module("Auto Warden", "Auto Warden", "Auto Warden", WardenModule::isRunning,
+                            WardenModule::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new WardenScreen(client.screen));
+                    }),
                     new Module("Playlist", "Плейлист", "Плейлист", Playlist::isPlaying, Tab::openPlaylist, Tab::openPlaylist),
                     new Module("Dance", "Танці", "Танцы", Dance::isEnabled, Dance::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();

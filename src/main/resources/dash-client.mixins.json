@@ -19,6 +19,7 @@
     "AtmosphereLightmapMixin",
     "GothSkinMixin",
     "ClientPacketListenerMixin",
+    "WardenSyncMixin",
     "MinecraftAttackInvoker",
     "MinecraftManualAttackMixin",
     "DashBindKeyboardMixin",
