@@ -1,22 +1,19 @@
 package com.dash.client.client;
 
 import com.mojang.logging.LogUtils;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import java.util.ArrayList;
-import java.util.BitSet;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.HashedStack;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
-import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
@@ -32,14 +29,15 @@ import org.slf4j.Logger;
 
 /**
  * One-at-a-time chest operations. All methods and packet notifications run on Minecraft's thread.
- * No inventory prediction is used: each quick move is accepted only after authoritative slot updates.
+ * Uses Minecraft's ordinary click prediction and packets. Predicted moves remain tentative until
+ * a fresh server container snapshot confirms the complete batch; missing per-click echoes are normal.
  */
 public final class WardenContainerOps {
     public enum Kind { CHEST }
     public enum Direction { TAKE }
     public enum Result { IDLE, WAITING, OPENED, TRANSFERRED, EMPTY, FULL, ERROR }
 
-    private enum Operation { NONE, OPEN, TRANSFER }
+    private enum Operation { NONE, OPEN, TRANSFER, VERIFY_OPEN }
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final long TIMEOUT_NANOS = 5_000_000_000L;
@@ -59,12 +57,14 @@ public final class WardenContainerOps {
     private boolean draining;
     private boolean clickPending;
     private int sourceIndex = -1;
-    private int initialRevision;
-    private boolean revisionAdvanced;
-    private final BitSet acknowledgedSlots = new BitSet();
     private List<ItemStack> before = List.of();
+    private List<ItemStack> tentative = List.of();
     private ItemStack movingStack = ItemStack.EMPTY;
     private int inventoryCountBefore;
+    private int tentativeMoves;
+    private int serverUpdates;
+    private Result terminalResult;
+    private String verificationFailure;
 
     public boolean beginOpen(Minecraft client, BlockPos pos, Kind kind) {
         if (!onClientThread(client)) return false;
@@ -83,20 +83,6 @@ public final class WardenContainerOps {
                 || AutoBuy.isEnabled() || AutoSell.isEnabled()) {
             return fail("Close other inventory screens, release sneak and finish the current item operation");
         }
-        if (!client.level.hasChunkAt(pos)
-                || !(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)
-                || ChestBlock.isChestBlockedAt(client.level, pos)) {
-            return fail("The chest is unavailable or blocked");
-        }
-        Vec3 eye = client.player.getEyePosition();
-        BlockHitResult hit = client.level.clip(new ClipContext(eye, Vec3.atCenterOf(pos),
-                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
-        double range = client.player.blockInteractionRange();
-        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)
-                || eye.distanceToSqr(hit.getLocation()) > range * range) {
-            return fail("The chest is out of reach or obstructed");
-        }
-
         owner = client.player;
         level = client.level;
         position = pos.immutable();
@@ -108,13 +94,7 @@ public final class WardenContainerOps {
         deadline = System.nanoTime() + TIMEOUT_NANOS;
         observer = this;
         reserve(client);
-        try {
-            client.gameMode.useItemOn(owner, InteractionHand.MAIN_HAND, hit);
-            return true;
-        } catch (RuntimeException exception) {
-            LOGGER.warn("Warden could not open chest {}", pos, exception);
-            return fail("Chest interaction failed: " + exception.getClass().getSimpleName());
-        }
+        return interactChest(client);
     }
 
     /** Starts draining the currently owned chest, never issuing more than one outstanding click. */
@@ -137,10 +117,26 @@ public final class WardenContainerOps {
             return result;
         }
         reserve(client);
-        if (operation == Operation.OPEN) {
+        if (operation == Operation.OPEN || operation == Operation.VERIFY_OPEN) {
             if (contentsReceived && menu != null && validMenu(client)) {
                 operation = Operation.NONE;
-                result = Result.OPENED;
+                if (terminalResult != null || verificationFailure != null) {
+                    if (verificationFailure != null) {
+                        fail(verificationFailure + "; server inventory synchronized");
+                    } else if (!matchesMenu(tentative)) {
+                        fail("The server did not accept the expected chest moves; inventory synchronized without retry");
+                    } else {
+                        LOGGER.info("Warden verified {} native quick moves at {} from a fresh server snapshot ({} updates)",
+                                tentativeMoves, position, serverUpdates);
+                        result = terminalResult;
+                        terminalResult = null;
+                        draining = false;
+                        tentative = List.of();
+                        tentativeMoves = 0;
+                    }
+                } else {
+                    result = Result.OPENED;
+                }
             } else if (owner.containerMenu != owner.inventoryMenu
                     && (!(owner.containerMenu instanceof ChestMenu)
                     || openContainerId >= 0 && owner.containerMenu.containerId != openContainerId)) {
@@ -159,16 +155,14 @@ public final class WardenContainerOps {
             sendNext(client);
             return result;
         }
-        if (transferConfirmed()) {
+        if (!matchesMenu(tentative)) {
+            beginVerification(client, null, "The server corrected a tentative chest move");
+        } else {
             clickPending = false;
             operation = Operation.NONE;
             before = List.of();
             movingStack = ItemStack.EMPTY;
             result = Result.TRANSFERRED;
-        } else if (System.nanoTime() >= deadline) {
-            fail("The server did not confirm the item transfer; no retry was sent");
-        } else {
-            result = Result.WAITING;
         }
         return result;
     }
@@ -179,6 +173,9 @@ public final class WardenContainerOps {
         }
         if (ConsumableBind.busy(client) || SwapBind.serializing(client)) {
             return fail("Another item operation took control of the inventory");
+        }
+        if (!tentative.isEmpty() && !matchesMenu(tentative)) {
+            return beginVerification(client, null, "The server corrected a tentative chest move");
         }
         boolean nonempty = false;
         int eligible = -1;
@@ -192,9 +189,11 @@ public final class WardenContainerOps {
             }
         }
         if (eligible < 0) {
+            Result terminal = nonempty ? Result.FULL : Result.EMPTY;
+            if (tentativeMoves > 0) return beginVerification(client, terminal, null);
             operation = Operation.NONE;
             draining = false;
-            result = nonempty ? Result.FULL : Result.EMPTY;
+            result = terminal;
             return true;
         }
 
@@ -202,20 +201,20 @@ public final class WardenContainerOps {
         before = snapshot(menu);
         movingStack = before.get(sourceIndex).copy();
         inventoryCountBefore = countPlayer(menu, owner, movingStack);
-        initialRevision = menu.getStateId();
-        revisionAdvanced = false;
-        acknowledgedSlots.clear();
         clickPending = true;
         operation = Operation.TRANSFER;
         result = Result.WAITING;
         deadline = System.nanoTime() + TIMEOUT_NANOS;
         try {
-            // The empty prediction map truthfully reports that no local slots were mutated. Unlike
-            // handleInventoryMouseClick, this lets vanilla return its authoritative slot changes.
-            // The real container/revision is retained; no forced resync or optimistic write occurs.
-            client.getConnection().send(new ServerboundContainerClickPacket(menu.containerId,
-                    initialRevision, (short) sourceIndex, (byte) 0, ClickType.QUICK_MOVE,
-                    Int2ObjectMaps.emptyMap(), HashedStack.EMPTY));
+            // Preserve vanilla's prediction hashes, cursor hash, container id and current revision.
+            // Protocol translators need the actual predicted changed slots; an empty custom map
+            // can translate into an invalid legacy click even though modern vanilla accepts it.
+            client.gameMode.handleInventoryMouseClick(menu.containerId, sourceIndex, 0, ClickType.QUICK_MOVE, owner);
+            tentative = snapshot(menu);
+            if (!predictedTransferConservesItems()) {
+                return beginVerification(client, null, "Minecraft did not predict a valid chest transfer");
+            }
+            tentativeMoves++;
             return true;
         } catch (RuntimeException exception) {
             LOGGER.warn("Warden could not transfer slot {} in chest {}", sourceIndex, position, exception);
@@ -223,9 +222,8 @@ public final class WardenContainerOps {
         }
     }
 
-    private boolean transferConfirmed() {
-        if (!revisionAdvanced || !acknowledgedSlots.get(sourceIndex)
-                || menu.slots.size() != before.size()) return false;
+    private boolean predictedTransferConservesItems() {
+        if (menu.slots.size() != before.size()) return false;
         ItemStack source = menu.slots.get(sourceIndex).getItem();
         if (!source.isEmpty() && !ItemStack.isSameItemSameComponents(source, movingStack)) return false;
         int removed = movingStack.getCount() - source.getCount();
@@ -236,7 +234,6 @@ public final class WardenContainerOps {
             ItemStack prior = before.get(i);
             ItemStack current = menu.slots.get(i).getItem();
             if (ItemStack.matches(prior, current)) continue;
-            if (!acknowledgedSlots.get(i)) return false;
             if (isPlayerSlot(menu.slots.get(i), owner)) {
                 if (!current.isEmpty() && !ItemStack.isSameItemSameComponents(current, movingStack)) return false;
                 if (!prior.isEmpty() && !ItemStack.isSameItemSameComponents(prior, movingStack)) return false;
@@ -247,6 +244,54 @@ public final class WardenContainerOps {
             }
         }
         return destinationConfirmed;
+    }
+
+    private boolean matchesMenu(List<ItemStack> expected) {
+        if (menu == null || expected.size() != menu.slots.size() || !menu.getCarried().isEmpty()) return false;
+        for (int i = 0; i < expected.size(); i++) {
+            if (!ItemStack.matches(expected.get(i), menu.slots.get(i).getItem())) return false;
+        }
+        return true;
+    }
+
+    /** A normal close/reopen is a protocol-independent read barrier, not an extra transfer. */
+    private boolean beginVerification(Minecraft client, Result terminal, String failure) {
+        if (!validMenu(client)) return fail("The chest closed before server verification");
+        terminalResult = terminal;
+        verificationFailure = failure;
+        operation = Operation.VERIFY_OPEN;
+        result = Result.WAITING;
+        clickPending = false;
+        contentsReceived = false;
+        openContainerId = -1;
+        owner.closeContainer();
+        menu = null;
+        deadline = System.nanoTime() + TIMEOUT_NANOS;
+        return interactChest(client);
+    }
+
+    private boolean interactChest(Minecraft client) {
+        if (!ready(client) || owner != client.player || position == null || !client.level.hasChunkAt(position)
+                || !(client.level.getBlockState(position).getBlock() instanceof ChestBlock)
+                || ChestBlock.isChestBlockedAt(client.level, position)) return fail("The chest is unavailable or blocked");
+        Vec3 eye = owner.getEyePosition();
+        BlockHitResult hit = client.level.clip(new ClipContext(eye, Vec3.atCenterOf(position),
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, owner));
+        double reach = owner.blockInteractionRange();
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(position)
+                || eye.distanceToSqr(hit.getLocation()) > reach * reach) return fail("The chest is out of reach or obstructed");
+        try {
+            InteractionResult interaction = client.gameMode.useItemOn(owner, InteractionHand.MAIN_HAND, hit);
+            if (interaction instanceof InteractionResult.Success success
+                    && success.swingSource() == InteractionResult.SwingSource.CLIENT) {
+                owner.swing(InteractionHand.MAIN_HAND);
+            }
+            if (interaction == InteractionResult.FAIL) return fail("Minecraft rejected the chest interaction");
+            return true;
+        } catch (RuntimeException exception) {
+            LOGGER.warn("Warden could not interact with chest {}", position, exception);
+            return fail("Chest interaction failed: " + exception.getClass().getSimpleName());
+        }
     }
 
     private boolean hasSpaceInMenu(ItemStack stack) {
@@ -319,7 +364,10 @@ public final class WardenContainerOps {
         position = null;
         before = List.of();
         movingStack = ItemStack.EMPTY;
-        acknowledgedSlots.clear();
+        tentative = List.of();
+        tentativeMoves = serverUpdates = 0;
+        terminalResult = null;
+        verificationFailure = null;
         operation = Operation.NONE;
         result = Result.IDLE;
         draining = false;
@@ -388,7 +436,8 @@ public final class WardenContainerOps {
 
     public static void onOpenScreen(Minecraft client, ClientboundOpenScreenPacket packet) {
         WardenContainerOps current = observer;
-        if (!observing(client, current) || current.operation != Operation.OPEN) return;
+        if (!observing(client, current)
+                || current.operation != Operation.OPEN && current.operation != Operation.VERIFY_OPEN) return;
         if (client.player.containerMenu instanceof ChestMenu chest && chest.containerId == packet.getContainerId()
                 && (chest.getRowCount() == 3 || chest.getRowCount() == 6)) {
             current.menu = chest;
@@ -402,11 +451,9 @@ public final class WardenContainerOps {
         WardenContainerOps current = observer;
         if (!observing(client, current) || packet.containerId() != current.openContainerId
                 || current.menu == null || packet.items().size() != current.menu.slots.size()) return;
-        if (current.operation == Operation.OPEN) {
+        current.serverUpdates++;
+        if (current.operation == Operation.OPEN || current.operation == Operation.VERIFY_OPEN) {
             current.contentsReceived = packet.carriedItem().isEmpty();
-        } else if (current.clickPending) {
-            current.acknowledgedSlots.set(0, current.menu.slots.size());
-            current.observeRevision(packet.stateId());
         }
     }
 
@@ -415,24 +462,13 @@ public final class WardenContainerOps {
         if (!observing(client, current) || !current.clickPending
                 || packet.getContainerId() != current.openContainerId || current.menu == null
                 || packet.getSlot() < 0 || packet.getSlot() >= current.menu.slots.size()) return;
-        current.acknowledgedSlots.set(packet.getSlot());
-        current.observeRevision(packet.getStateId());
+        current.serverUpdates++;
     }
 
     public static void onPlayerInventory(Minecraft client, ClientboundSetPlayerInventoryPacket packet) {
         WardenContainerOps current = observer;
         if (!observing(client, current) || !current.clickPending || current.menu == null) return;
-        for (int i = 0; i < current.menu.slots.size(); i++) {
-            Slot slot = current.menu.slots.get(i);
-            if (isPlayerSlot(slot, current.owner) && slot.getContainerSlot() == packet.slot()) {
-                current.acknowledgedSlots.set(i);
-            }
-        }
-    }
-
-    private void observeRevision(int revision) {
-        int delta = (revision - initialRevision) & 32767;
-        if (delta > 0 && delta < 16384) revisionAdvanced = true;
+        current.serverUpdates++;
     }
 
     private static boolean observing(Minecraft client, WardenContainerOps current) {

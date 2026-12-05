@@ -13,9 +13,9 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 
 1. Search actual chest block states in loaded chunks within a 128-block sphere around the starting position. Block-entity tags are not required. If a pass is empty, retry for up to eight seconds while chunk updates arrive.
 2. Try the nearest chest and a visible, walkable approach. Double chests are processed once.
-3. Follow a background-computed walking route. No teleporting, breaking or placing blocks.
-4. Open the chest and transfer one stack at a time with vanilla QUICK_MOVE semantics.
-5. Wait for authoritative server slot updates and verify source/destination quantities before the next transfer.
+3. Follow a background-computed walking route, stop within a conservative interaction distance, and visibly face the chest before opening. No teleporting, breaking or placing blocks.
+4. Open the chest and transfer one stack at a time with Minecraft's native QUICK_MOVE method and its normal prediction hashes.
+5. Treat local moves as tentative. After the batch, close/reopen the same chest once and verify its full server-provided chest and inventory snapshot before completing it. Server corrections stop further transfers instead of triggering blind retries.
 6. Continue until no further accessible chests remain, or the inventory cannot accept more loot.
 7. When full, close the chest, send `/spawn` once, wait 7.5 seconds and stop until the next manual start.
 

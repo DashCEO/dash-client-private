@@ -20,6 +20,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
@@ -37,6 +38,8 @@ public final class WardenModule {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final long SEARCH_GRACE_NANOS = 8_000_000_000L;
     private static final long RESCAN_INTERVAL_NANOS = 500_000_000L;
+    private static final long OPEN_ALIGNMENT_TIMEOUT_NANOS = 5_000_000_000L;
+    private static final double SAFE_CHEST_REACH = 3.5;
     private static volatile State state = State.Idle;
     private static volatile String detail = "Ready for a manual start";
     private static boolean registered;
@@ -61,6 +64,9 @@ public final class WardenModule {
     private static int looted;
     private static BlockPos target;
     private static boolean opening;
+    private static boolean preparingOpen;
+    private static long openAlignmentDeadline;
+    private static int alignedTicks;
     private static boolean transferring;
     private static long returnStarted;
     private static Vec3 returnOrigin;
@@ -134,7 +140,7 @@ public final class WardenModule {
         containers = new WardenContainerOps();
         scanner = new WardenChestScanner();
         target = null;
-        opening = transferring = false;
+        preparingOpen = opening = transferring = false;
         returnStarted = 0;
         DashClientClient.cancelAimInput();
         beginSearch(client);
@@ -238,6 +244,7 @@ public final class WardenModule {
             if (!(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)
                     || processed.contains(chestKey(client, pos))) continue;
             target = pos;
+            approaches.clear();
             if (canOpenFrom(client, client.player.getEyePosition(), target)) {
                 beginLoot(client);
                 return;
@@ -285,7 +292,7 @@ public final class WardenModule {
     }
 
     private static boolean canOpenFrom(Minecraft client, Vec3 eye, BlockPos chest) {
-        double reach = client.player.blockInteractionRange();
+        double reach = Math.min(SAFE_CHEST_REACH, client.player.blockInteractionRange());
         if (eye.distanceToSqr(Vec3.atCenterOf(chest)) > reach * reach) return false;
         var hit = client.level.clip(new ClipContext(eye, Vec3.atCenterOf(chest), ClipContext.Block.OUTLINE,
                 ClipContext.Fluid.NONE, client.player));
@@ -313,8 +320,47 @@ public final class WardenModule {
 
     private static void beginLoot(Minecraft client) {
         navigator.stop(client);
-        opening = true;
+        preparingOpen = true;
+        opening = false;
         transferring = false;
+        alignedTicks = 0;
+        openAlignmentDeadline = System.nanoTime() + OPEN_ALIGNMENT_TIMEOUT_NANOS;
+        transition(State.Looting, "Stopping and facing chest " + coordinates(target));
+    }
+
+    private static void prepareOpen(Minecraft client) {
+        if (client.screen != null) { stop(client); return; }
+        if (System.nanoTime() >= openAlignmentDeadline) {
+            skip(client, "Could not stop and face the chest before opening");
+            chooseNext(client);
+            return;
+        }
+        if (!canOpenFrom(client, client.player.getEyePosition(), target)) {
+            preparingOpen = false;
+            if (approaches.isEmpty()) findApproaches(client, target);
+            if (!tryNextApproach(client)) {
+                skip(client, "No safe opening position within 3.5 blocks");
+                chooseNext(client);
+            }
+            return;
+        }
+        Vec3 direction = Vec3.atCenterOf(target).subtract(client.player.getEyePosition());
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
+        float desiredPitch = (float) -Math.toDegrees(Math.atan2(direction.y,
+                Math.sqrt(direction.x * direction.x + direction.z * direction.z)));
+        float yaw = client.player.getYRot() + Mth.clamp(Mth.wrapDegrees(desiredYaw - client.player.getYRot()), -30, 30);
+        float pitch = client.player.getXRot() + Mth.clamp(desiredPitch - client.player.getXRot(), -25, 25);
+        client.player.setYRot(yaw);
+        client.player.setXRot(pitch);
+        client.player.yHeadRot = yaw;
+        boolean aligned = Math.abs(Mth.wrapDegrees(desiredYaw - yaw)) < .2
+                && Math.abs(desiredPitch - pitch) < .2;
+        boolean settled = client.player.onGround() && client.player.getDeltaMovement().horizontalDistanceSqr() < .0004;
+        alignedTicks = aligned && settled ? alignedTicks + 1 : 0;
+        // END_CLIENT_TICK changes the visible rotation; the next ordinary player tick sends it.
+        if (alignedTicks < 2) return;
+        preparingOpen = false;
+        opening = true;
         if (!containers.beginOpen(client, target, WardenContainerOps.Kind.CHEST)) {
             skip(client, containers.error());
             chooseNext(client);
@@ -324,6 +370,7 @@ public final class WardenModule {
     }
 
     private static void tickLooting(Minecraft client) {
+        if (preparingOpen) { prepareOpen(client); return; }
         var result = containers.tick(client);
         if (result == WardenContainerOps.Result.ERROR) {
             skip(client, containers.error());
@@ -349,7 +396,7 @@ public final class WardenModule {
     private static void skip(Minecraft client, String reason) {
         if (target != null) processed.add(chestKey(client, target));
         skipped++;
-        opening = transferring = false;
+        preparingOpen = opening = transferring = false;
         if (navigator != null) navigator.stop(client);
         if (containers != null) containers.reset(client);
         LOGGER.warn("Warden skipped chest {}: {}", target, reason);
@@ -433,6 +480,7 @@ public final class WardenModule {
         runLevel = null;
         returnLevel = null;
         target = null;
+        preparingOpen = opening = transferring = false;
         approaches.clear();
     }
 
