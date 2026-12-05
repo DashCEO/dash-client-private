@@ -451,6 +451,7 @@ public class DashClientClient implements ClientModInitializer {
         AutoSwap.load();
         DashWaypoints.register();
         Marks.register();
+        DashModuleBindings.register();
         if (Boolean.getBoolean("dash.rtxBorderless")) {
             ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
                 if (!client.getWindow().isFullscreen()) {

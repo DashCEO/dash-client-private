@@ -23,13 +23,14 @@ import org.slf4j.Logger;
 
 /** Local preferences for the Dash surfaces. The game renderer and resource-pack settings have their own options. */
 final class DashAppearance {
+    static final int MENU_ACCENT = 0xFF3358D4;
     static final int MENU_PINK = 0xFFF48BC4;
     static final int MENU_ICE = 0xFF8DDCF5;
     static final int MENU_VIOLET = 0xFFB39AF7;
-    static final int MENU_SURFACE = 0xFF15141C;
-    static final int MENU_CONTROL = 0xFF1E1C28;
-    static final int MENU_BORDER = 0xFF383344;
-    private static final int MENU_BASE = 0xFF0D0C12;
+    static final int MENU_SURFACE = 0xFF101113;
+    static final int MENU_CONTROL = 0xFF191A1D;
+    static final int MENU_BORDER = 0xFF2A2C30;
+    private static final int MENU_BASE = 0xFF090A0C;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Pattern THEME_NAME = Pattern.compile("[\\p{L}\\p{M}\\p{N} _-]{1,32}");
@@ -48,6 +49,47 @@ final class DashAppearance {
     private static int fromAccent;
     private static int toAccent;
     private static long accentChangedAt;
+    private static int fromMenuAccent;
+    private static int toMenuAccent;
+    private static long menuAccentChangedAt;
+    private static int gradientSecond = 0xFF7855D9;
+    private static int fromGradientSecond, toGradientSecond;
+    private static long gradientSecondChangedAt;
+    private static ColorPreset selectedColorPreset = ColorPreset.BLUE;
+    private static GradientDirection gradientDirection = GradientDirection.HORIZONTAL;
+    private static boolean gradientEnabled;
+    private static float themeIntensity = .18F;
+    private static float gradientIntensity = 1F;
+    private static float fromGradientMix, toGradientMix;
+    private static long gradientMixChangedAt;
+    private static GradientDirection previousDirection = GradientDirection.HORIZONTAL;
+    private static long directionChangedAt;
+    private static boolean styleInitialized;
+
+    enum GradientDirection {
+        HORIZONTAL("Horizontal"), VERTICAL("Vertical"), DIAGONAL("Diagonal"), RADIAL("Radial");
+        final String label;
+        GradientDirection(String label) { this.label = label; }
+    }
+    enum ColorPreset {
+        BLUE("Blue", 0xFF3358D4), PURPLE("Purple", 0xFF7855D9), RED("Red", 0xFFD84B54),
+        GREEN("Green", 0xFF38A66E), CYAN("Cyan", 0xFF48BED8), PINK("Pink", 0xFFE06C9C),
+        ORANGE("Orange", 0xFFEC913D), YELLOW("Yellow", 0xFFE8C442), WHITE("White", 0xFFF2F2F2),
+        CUSTOM("Custom", 0);
+        final String label; final int color;
+        ColorPreset(String label, int color) { this.label = label; this.color = color; }
+    }
+    enum GradientPreset {
+        BLUE_PURPLE("Blue → Purple", ColorPreset.BLUE.color, ColorPreset.PURPLE.color),
+        CYAN_BLUE("Cyan → Blue", ColorPreset.CYAN.color, ColorPreset.BLUE.color),
+        PINK_PURPLE("Pink → Purple", ColorPreset.PINK.color, ColorPreset.PURPLE.color),
+        RED_ORANGE("Red → Orange", ColorPreset.RED.color, ColorPreset.ORANGE.color),
+        GREEN_CYAN("Green → Cyan", ColorPreset.GREEN.color, ColorPreset.CYAN.color),
+        ORANGE_YELLOW("Orange → Yellow", ColorPreset.ORANGE.color, ColorPreset.YELLOW.color),
+        PURPLE_BLUE("Purple → Blue", ColorPreset.PURPLE.color, ColorPreset.BLUE.color);
+        final String label; final int first, second;
+        GradientPreset(String label, int first, int second) { this.label = label; this.first = first; this.second = second; }
+    }
 
     private DashAppearance() {}
 
@@ -102,10 +144,21 @@ final class DashAppearance {
     static int background() { return backgroundOverride == 0 ? HudSettings.presetBackground() : backgroundOverride; }
     static String menuThemeName() { return HudSettings.isObsidian() ? "Eclipse" : HudSettings.themeName(); }
     static int menuAccentTarget() {
-        return !hasCustomAccent() && HudSettings.isObsidian() ? MENU_PINK : accentTarget();
+        return !hasCustomAccent() && HudSettings.isObsidian() ? MENU_ACCENT : accentTarget();
     }
     static int menuAccent() {
-        return !hasCustomAccent() && HudSettings.isObsidian() ? MENU_PINK : accent();
+        int requested = menuAccentTarget();
+        if (toMenuAccent == 0) fromMenuAccent = toMenuAccent = requested;
+        long now = System.nanoTime();
+        float progress = Mth.clamp((now - menuAccentChangedAt) * animationScale() / 200_000_000F, 0.0F, 1.0F);
+        int blended = progress >= 1.0F ? toMenuAccent
+                : ARGB.srgbLerp(progress * (2.0F - progress), fromMenuAccent, toMenuAccent);
+        if (requested != toMenuAccent) {
+            fromMenuAccent = blended;
+            toMenuAccent = requested;
+            menuAccentChangedAt = now;
+        }
+        return blended;
     }
     static int menuBackground() {
         if (backgroundOverride != 0) return backgroundOverride;
@@ -119,6 +172,99 @@ final class DashAppearance {
     static int hudSpacing() { return Math.round(Metric.SPACING.value()); }
     static boolean blur() { return HudSettings.blur(); }
     static boolean glass() { return glass; }
+
+    static int colorFirst() { return menuAccentTarget(); }
+    static int colorSecond() { return gradientSecond; }
+    static ColorPreset colorPreset() { return selectedColorPreset; }
+    static GradientDirection direction() { return gradientDirection; }
+    static boolean gradientEnabled() { return gradientEnabled; }
+    static float themeIntensity() { return themeIntensity; }
+    static float gradientIntensity() { return gradientIntensity; }
+
+    static void setColorFirst(int value) {
+        setAccent(value);
+        selectedColorPreset = ColorPreset.CUSTOM;
+    }
+    static void setColorSecond(int value) {
+        gradientSecond = value | 0xFF000000;
+        dirty = true;
+    }
+    static void selectColorPreset(ColorPreset preset) {
+        if (preset == null) return;
+        if (preset != ColorPreset.CUSTOM) setAccent(preset.color);
+        selectedColorPreset = preset;
+        setGradientEnabled(false);
+        dirty = true;
+    }
+    static void selectGradientPreset(GradientPreset preset) {
+        if (preset == null) return;
+        setAccent(preset.first);
+        gradientSecond = preset.second;
+        selectedColorPreset = ColorPreset.CUSTOM;
+        setGradientEnabled(true);
+        dirty = true;
+    }
+    static void setDirection(GradientDirection value) {
+        if (value != null && value != gradientDirection) {
+            previousDirection = gradientDirection; gradientDirection = value;
+            directionChangedAt = System.nanoTime(); styleInitialized = true; dirty = true;
+        }
+    }
+    static void setGradientEnabled(boolean value) {
+        if (gradientEnabled != value) {
+            long now = System.nanoTime();
+            fromGradientMix = currentGradientMix(now); toGradientMix = value ? 1F : 0F;
+            gradientMixChangedAt = now; gradientEnabled = value; styleInitialized = true; dirty = true;
+        }
+    }
+    static void setThemeIntensity(float value) {
+        if (Float.isFinite(value)) { themeIntensity = Mth.clamp(value, 0F, .30F); dirty = true; }
+    }
+    static void setGradientIntensity(float value) {
+        if (Float.isFinite(value)) { gradientIntensity = Mth.clamp(value, 0F, 1F); dirty = true; }
+    }
+    static void swapGradient() {
+        int first = colorFirst();
+        setColorFirst(gradientSecond);
+        setColorSecond(first);
+    }
+    static float themeAmountAt(float x, float y) { return themeIntensity; }
+    static int tintAt(float x, float y) {
+        styleInitialized = true;
+        int first = menuAccent();
+        int second = smoothGradientSecond();
+        x = Mth.clamp(x, 0F, 1F); y = Mth.clamp(y, 0F, 1F);
+        long now = System.nanoTime();
+        float phase = easing(now, directionChangedAt);
+        float position = Mth.lerp(phase, gradientPosition(previousDirection, x, y), gradientPosition(gradientDirection, x, y));
+        return ARGB.srgbLerp(position * gradientIntensity * currentGradientMix(now), first, second);
+    }
+    private static float gradientPosition(GradientDirection direction, float x, float y) {
+        return switch (direction) {
+            case HORIZONTAL -> x;
+            case VERTICAL -> y;
+            case DIAGONAL -> (x + y) * .5F;
+            case RADIAL -> Math.min(1F, (float) Math.hypot(x - .5F, y - .5F) * 1.41421356F);
+        };
+    }
+    private static float currentGradientMix(long now) {
+        return Mth.lerp(easing(now, gradientMixChangedAt), fromGradientMix, toGradientMix);
+    }
+    private static float easing(long now, long start) {
+        float t = Mth.clamp((now - start) * animationScale() / 200_000_000F, 0F, 1F);
+        return t * (2F - t);
+    }
+    private static int smoothGradientSecond() {
+        int requested = gradientSecond;
+        if (toGradientSecond == 0) fromGradientSecond = toGradientSecond = requested;
+        long now = System.nanoTime();
+        float progress = Mth.clamp((now - gradientSecondChangedAt) * animationScale() / 200_000_000F, 0F, 1F);
+        int blended = progress >= 1F ? toGradientSecond : ARGB.srgbLerp(progress * (2F - progress), fromGradientSecond, toGradientSecond);
+        if (requested != toGradientSecond) {
+            fromGradientSecond = blended; toGradientSecond = requested; gradientSecondChangedAt = now;
+        }
+        return blended;
+    }
 
     static int accent() {
         int requested = accentTarget();
@@ -160,6 +306,7 @@ final class DashAppearance {
 
     static void setAccent(int argb) {
         accentOverride = argb | 0xFF000000;
+        selectedColorPreset = presetForColor(accentOverride);
         dirty = true;
     }
 
@@ -177,9 +324,20 @@ final class DashAppearance {
         accentOverride = 0;
         backgroundOverride = 0;
         HudSettings.cycleTheme(1);
+        selectedColorPreset = presetForColor(menuAccentTarget());
         HudSettings.save();
         dirty = true;
         save();
+    }
+
+    static boolean selectPreset(String preset) {
+        accentOverride = 0;
+        backgroundOverride = 0;
+        HudSettings.applyAppearance(preset.toUpperCase(Locale.ROOT), HudSettings.blur());
+        selectedColorPreset = presetForColor(menuAccentTarget());
+        HudSettings.save();
+        dirty = true;
+        return save();
     }
 
     static void reset() {
@@ -187,6 +345,14 @@ final class DashAppearance {
         accentOverride = 0;
         backgroundOverride = 0;
         glass = true;
+        gradientSecond = 0xFF7855D9;
+        selectedColorPreset = ColorPreset.BLUE;
+        gradientDirection = GradientDirection.HORIZONTAL;
+        gradientEnabled = false;
+        fromGradientMix = toGradientMix = 0F;
+        previousDirection = gradientDirection;
+        themeIntensity = .18F;
+        gradientIntensity = 1F;
         HudSettings.applyAppearance(HudSettings.themeId(), false);
         HudSettings.save();
         dirty = true;
@@ -324,10 +490,14 @@ final class DashAppearance {
     }
 
     private static Theme snapshot() {
-        return new Theme(HudSettings.themeId(), blur(), glass, accentOverride, backgroundOverride, metrics.clone());
+        return new Theme(HudSettings.themeId(), blur(), glass, accentOverride, backgroundOverride, metrics.clone(),
+                new ThemeStyle(gradientSecond, selectedColorPreset, gradientDirection, gradientEnabled, themeIntensity, gradientIntensity));
     }
 
     private static void apply(Theme theme, boolean updateLegacy) {
+        long transitionTime = System.nanoTime();
+        float priorGradientMix = currentGradientMix(transitionTime);
+        GradientDirection priorDirection = gradientDirection;
         for (Metric metric : METRICS) {
             int index = metric.ordinal();
             float[] stored = theme.metrics();
@@ -337,13 +507,50 @@ final class DashAppearance {
         accentOverride = theme.accent() == 0 ? 0 : theme.accent() | 0xFF000000;
         backgroundOverride = theme.background() == 0 ? 0 : theme.background() | 0xFF000000;
         glass = theme.glass();
+        ThemeStyle style = theme.style();
+        if (style == null) {
+            gradientSecond = 0xFF7855D9;
+            selectedColorPreset = accentOverride == 0 ? ColorPreset.BLUE : presetForColor(accentOverride);
+            gradientDirection = GradientDirection.HORIZONTAL;
+            gradientEnabled = false;
+            themeIntensity = .18F;
+            gradientIntensity = 1F;
+        } else {
+            gradientSecond = style.second() == 0 ? 0xFF7855D9 : style.second() | 0xFF000000;
+            selectedColorPreset = style.colorPreset() == null ? presetForColor(colorFirst()) : style.colorPreset();
+            gradientDirection = style.direction() == null ? GradientDirection.HORIZONTAL : style.direction();
+            gradientEnabled = style.gradientEnabled();
+            themeIntensity = bounded(style.themeIntensity(), .18F, .30F);
+            gradientIntensity = bounded(style.gradientIntensity(), 1F, 1F);
+        }
         if (updateLegacy) {
             HudSettings.applyAppearance(theme.preset(), theme.blur());
             HudSettings.save();
         }
+        if (style == null) selectedColorPreset = presetForColor(menuAccentTarget());
+        if (styleInitialized) {
+            fromGradientMix = priorGradientMix;
+            toGradientMix = gradientEnabled ? 1F : 0F;
+            gradientMixChangedAt = transitionTime;
+            previousDirection = priorDirection;
+            directionChangedAt = transitionTime;
+        } else {
+            fromGradientMix = toGradientMix = gradientEnabled ? 1F : 0F;
+            previousDirection = gradientDirection;
+            styleInitialized = true;
+        }
         dirty = true;
     }
 
-    private record Theme(String preset, boolean blur, boolean glass, int accent, int background, float[] metrics) {}
+    private static ColorPreset presetForColor(int color) {
+        for (ColorPreset preset : ColorPreset.values()) if (preset != ColorPreset.CUSTOM && preset.color == color) return preset;
+        return ColorPreset.CUSTOM;
+    }
+    private static float bounded(Float value, float fallback, float maximum) {
+        return value == null || !Float.isFinite(value) ? fallback : Mth.clamp(value, 0F, maximum);
+    }
+    private record ThemeStyle(int second, ColorPreset colorPreset, GradientDirection direction,
+                              boolean gradientEnabled, Float themeIntensity, Float gradientIntensity) {}
+    private record Theme(String preset, boolean blur, boolean glass, int accent, int background, float[] metrics, ThemeStyle style) {}
     private record Store(Theme current, Map<String, Theme> themes, Set<String> favorites) {}
 }

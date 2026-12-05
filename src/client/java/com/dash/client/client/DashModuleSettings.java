@@ -1,0 +1,320 @@
+package com.dash.client.client;
+
+import static com.dash.client.client.DashLanguage.text;
+
+import com.dash.client.client.core.DashCombat;
+import com.dash.client.client.core.DashCombatSettings;
+import com.dash.client.client.core.DashRotationController.RotationStyle;
+import com.mojang.logging.LogUtils;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+
+/** UI-only adapters. Every control reads live module state and commits through its existing API. */
+final class DashModuleSettings {
+    enum Kind { TOGGLE, SLIDER, CHOICE, MULTISELECT, TEXT, COLOR }
+
+    /** CHOICE is an index; MULTISELECT a bitmask; COLOR is an opaque ARGB integer. */
+    record Control(String id, Kind kind, String label, String description, Supplier<Object> value,
+                   Function<Object, Boolean> apply, List<String> options, double min, double max, double step) {
+        Control { options = List.copyOf(options); }
+        boolean bool() { return Boolean.TRUE.equals(value.get()); }
+        double number() { return value.get() instanceof Number number ? number.doubleValue() : 0; }
+        int index() { return (int) number(); }
+        int selectionMask() { return (int) number(); }
+        String textValue() { return String.valueOf(value.get()); }
+        String text() { return textValue(); }
+        int color() { return ((Number) value.get()).intValue(); }
+
+        boolean setValue(Object requested) {
+            if (SaveMode.isPaused()) return false;
+            try {
+                Object checked = requested;
+                switch (kind) {
+                    case TOGGLE -> { if (!(requested instanceof Boolean)) return false; }
+                    case SLIDER -> {
+                        if (!(requested instanceof Number number) || !Double.isFinite(number.doubleValue())) return false;
+                        double v = Math.clamp(number.doubleValue(), min, max);
+                        if (step > 0) v = min + Math.round((v - min) / step) * step;
+                        checked = Math.clamp(v, min, max);
+                    }
+                    case CHOICE -> {
+                        if (!(requested instanceof Number number)) return false;
+                        int selected = number.intValue();
+                        if (selected < 0 || selected >= options.size()) return false;
+                        checked = selected;
+                    }
+                    case MULTISELECT -> {
+                        if (!(requested instanceof Number number)) return false;
+                        int selected = number.intValue();
+                        if (selected < 0 || options.size() >= 31 || (selected >>> options.size()) != 0) return false;
+                        checked = selected;
+                    }
+                    case COLOR -> {
+                        if (!(requested instanceof Number number)) return false;
+                        checked = number.intValue() | 0xFF000000;
+                    }
+                    case TEXT -> {
+                        if (!(requested instanceof String input) || input.length() > 96
+                                || input.codePoints().anyMatch(Character::isISOControl)) return false;
+                        checked = input.strip();
+                    }
+                }
+                return Boolean.TRUE.equals(apply.apply(checked));
+            } catch (RuntimeException exception) {
+                LogUtils.getLogger().warn("Could not update Dash GUI setting {}", id, exception);
+                return false;
+            }
+        }
+    }
+
+    private DashModuleSettings() {}
+
+    static List<Control> controls(DashClientClient.DashboardModule module) {
+        ArrayList<Control> result = new ArrayList<>();
+        switch (module.id()) {
+            case "Trigger Bot" -> trigger(result);
+            case "Aim Assist" -> aim(result);
+            case "KillAura (Crits)" -> combat(result);
+            case "Velocity" -> result.add(slider("velocity.force", text("Сила відкидання", "Сила отбрасывания", "Knockback strength"),
+                    text("Частка отриманого відкидання", "Доля полученного отбрасывания", "Fraction of received knockback"),
+                    () -> Velocity.force(), v -> { Velocity.setForce(v.floatValue()); return true; }, 0, 1, .01));
+            case "Atmosphere" -> atmosphere(result);
+            case "Target ESP" -> {
+                result.add(choice("target.style", text("Стиль", "Стиль", "Style"), "",
+                        () -> TargetEsp.style().ordinal(), v -> {
+                            TargetEsp.configure(TargetEsp.Style.values()[v], TargetEsp.size(), TargetEsp.opacity());
+                            TargetEsp.save(); return true;
+                        }, List.of("Crystal", "Cube", "Circle")));
+                result.add(slider("target.size", text("Розмір", "Размер", "Size"), "",
+                        TargetEsp::size, v -> { TargetEsp.configure(TargetEsp.style(), v.intValue(), TargetEsp.opacity()); TargetEsp.save(); return true; }, 70, 145, 1));
+                result.add(slider("target.opacity", text("Прозорість", "Прозрачность", "Opacity"), "",
+                        TargetEsp::opacity, v -> { TargetEsp.configure(TargetEsp.style(), TargetEsp.size(), v.intValue()); TargetEsp.save(); return true; }, 20, 100, 1));
+            }
+            case "Marks" -> {
+                result.add(new Control("marks.color", Kind.COLOR, text("Колір", "Цвет", "Color"), "",
+                        () -> Marks.color() | 0xFF000000,
+                        v -> Marks.applyStyle(((Number) v).intValue(), Marks.size(), Marks.opacity()), List.of(), 0, 0, 0));
+                result.add(slider("marks.size", text("Розмір", "Размер", "Size"), "",
+                        Marks::size, v -> Marks.applyStyle(Marks.color(), v.intValue(), Marks.opacity()), Marks.MIN_SIZE, Marks.MAX_SIZE, 1));
+                result.add(slider("marks.opacity", text("Прозорість", "Прозрачность", "Opacity"), "",
+                        Marks::opacity, v -> Marks.applyStyle(Marks.color(), Marks.size(), v.intValue()), Marks.MIN_OPACITY, Marks.MAX_OPACITY, 1));
+            }
+            case "Dance" -> result.add(choice("dance.style", text("Танець", "Танец", "Dance style"), "",
+                    () -> Dance.style().ordinal(), v -> { Dance.setStyle(Dance.Style.values()[v]); return true; },
+                    Arrays.stream(Dance.Style.values()).map(Dance.Style::label).toList()));
+            case "AutoSwap" -> autoSwap(result);
+            default -> { }
+        }
+        return List.copyOf(result);
+    }
+
+    static String description(DashClientClient.DashboardModule module) {
+        return switch (module.id()) {
+            case "Trigger Bot" -> text("Удар по цілі та керована доводка", "Удар по цели и управляемая доводка", "Target timing and configurable aim correction");
+            case "Aim Assist" -> text("Плавна допомога прицілюванню", "Плавная помощь прицеливанию", "Smooth, configurable aim assistance");
+            case "KillAura (Crits)" -> text("Вибір цілі, ротації та час удару", "Выбор цели, ротации и время удара", "Target selection, rotations and attack timing");
+            case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
+            case "Atmosphere" -> text("Гроза, космос та захід сонця", "Гроза, космос и закат", "Storm, cosmic sky and sunset moods");
+            case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
+            case "Marks" -> text("Мітки світу з відстанню до них", "Метки мира с расстоянием до них", "World markers and distance indicators");
+            case "AutoSwap" -> text("Вибір аксесуарів для лівої руки", "Выбор аксессуаров для левой руки", "Choose defensive and offensive offhand accessories");
+            case "Swap Bind" -> text("Пари предметів і клавіші заміни", "Пары предметов и клавиши замены", "Item pairs and dedicated swap bindings");
+            case "Consumable Bind" -> text("Використання витратників за клавішею", "Использование расходников по клавише", "Use configured consumables with a hotkey");
+            case "Auto Warden" -> text("Пошук скринь та збирання речей", "Поиск сундуков и сбор предметов", "Find loaded chests and collect their contents");
+            case "AutoBuy" -> text("Правила купівлі аукціонних лотів", "Правила покупки аукционных лотов", "Auction item rules and price limits");
+            case "AutoSell" -> text("Налаштування продажу на аукціоні", "Настройка продажи на аукционе", "Configure auction selling");
+            case "Playlist" -> text("Локальна музика та плейлисти", "Локальная музыка и плейлисты", "Local music playback and playlists");
+            case "Wings" -> text("Анімовані косметичні крила", "Анимированные косметические крылья", "Animated cosmetic wings");
+            case "Goth Skin" -> text("Локальний косметичний образ", "Локальный косметический образ", "Local cosmetic appearance");
+            case "China Hat" -> text("Косметичний конусний капелюх", "Косметическая коническая шляпа", "Cosmetic conical hat");
+            case "Watermark" -> text("Ім'я, аватар та статистика гри", "Имя, аватар и статистика игры", "Player identity and live game statistics");
+            case "Freelook" -> text("Вільний огляд навколо персонажа", "Свободный обзор вокруг персонажа", "Look freely around your character");
+            case "Zoom" -> text("Наближення з керуванням колесом", "Приближение с управлением колесом", "Zoom with mouse-wheel adjustment");
+            case "Name Protect" -> text("Приховування свого ніку в інтерфейсі", "Скрытие своего ника в интерфейсе", "Mask your name in interface text");
+            case "Base Finder" -> text("Позначки видимих сховищ у чанках", "Метки видимых хранилищ в чанках", "Mark storage containers in loaded chunks");
+            default -> text("Налаштування модуля · ", "Настройки модуля · ", "Module settings · ") + module.category();
+        };
+    }
+
+    private static void trigger(List<Control> out) {
+        out.add(toggle("trigger.rotation", text("Доводка до цілі", "Доводка до цели", "Target rotation"), "",
+                () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
+        out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
+                () -> TriggerBot.settings().rotationStyle().ordinal(), v -> updateTrigger("style", v), rotationNames()));
+        out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
+                () -> TriggerBot.settings().silentRotation(), v -> updateTrigger("silent", v)));
+        out.add(choice("trigger.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
+                () -> TriggerBot.settings().priority().ordinal(), v -> updateTrigger("priority", v), priorityNames()));
+        out.add(slider("trigger.range", text("Дальність", "Дальность", "Range"), "",
+                () -> TriggerBot.settings().range(), v -> updateTrigger("range", v), TriggerBot.MIN_RANGE, TriggerBot.MAX_RANGE, .1));
+        out.add(slider("trigger.fov", "FOV", text("Кут вибору цілі", "Угол выбора цели", "Target selection angle"),
+                () -> TriggerBot.settings().fov(), v -> updateTrigger("fov", v), 1, 360, 1));
+        out.add(new Control("trigger.targets", Kind.MULTISELECT, text("Типи цілей", "Типы целей", "Target types"), "",
+                () -> triggerMask(TriggerBot.settings()), v -> updateTrigger("targets", v),
+                List.of(text("Гравці", "Игроки", "Players"), text("Ворожі", "Враждебные", "Hostile"),
+                        text("Нейтральні", "Нейтральные", "Neutral"), text("Мирні", "Мирные", "Passive")), 0, 0, 0));
+        out.add(toggle("trigger.friends", text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"), "",
+                () -> TriggerBot.settings().ignoreFriends(), v -> updateTrigger("friends", v)));
+        out.add(toggle("trigger.crits", text("Тільки крити", "Только криты", "Only criticals"), "",
+                () -> TriggerBot.settings().onlyCrits(), v -> updateTrigger("crits", v)));
+        out.add(toggle("trigger.sprint", text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"), "",
+                () -> TriggerBot.settings().sprintReset(), v -> updateTrigger("sprint", v)));
+        out.add(toggle("trigger.shield", text("Ламати щит", "Ломать щит", "Shield breaker"), "",
+                () -> TriggerBot.settings().shieldBreaker(), v -> updateTrigger("shield", v)));
+    }
+
+    private static int triggerMask(TriggerBot.Settings s) {
+        return (s.players() ? 1 : 0) | (s.hostile() ? 2 : 0) | (s.neutral() ? 4 : 0) | (s.passive() ? 8 : 0);
+    }
+
+    private static boolean updateTrigger(String field, Object value) {
+        var s = TriggerBot.settings();
+        int mask = field.equals("targets") ? ((Number) value).intValue() : triggerMask(s);
+        return TriggerBot.update(new TriggerBot.Settings(
+                field.equals("rotation") ? (Boolean) value : s.rotationEnabled(),
+                field.equals("style") ? RotationStyle.values()[((Number) value).intValue()] : s.rotationStyle(),
+                field.equals("silent") ? (Boolean) value : s.silentRotation(),
+                field.equals("priority") ? DashCombat.SortMode.values()[((Number) value).intValue()] : s.priority(),
+                field.equals("range") ? ((Number) value).doubleValue() : s.range(),
+                field.equals("fov") ? ((Number) value).doubleValue() : s.fov(),
+                (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0,
+                field.equals("friends") ? (Boolean) value : s.ignoreFriends(),
+                field.equals("crits") ? (Boolean) value : s.onlyCrits(),
+                field.equals("sprint") ? (Boolean) value : s.sprintReset(),
+                field.equals("shield") ? (Boolean) value : s.shieldBreaker()));
+    }
+
+    private static void aim(List<Control> out) {
+        out.add(choice("aim.mode", text("Режим", "Режим", "Mode"), "", () -> DashClientClient.profileAimSettings().mode().ordinal(),
+                v -> updateAim("mode", v), List.of("Smart", "Aura")));
+        out.add(slider("aim.strength", text("Сила доводки", "Сила доводки", "Strength"), "",
+                () -> DashClientClient.profileAimSettings().strength(), v -> updateAim("strength", v), 0, 1, .01));
+        out.add(slider("aim.smooth", text("Плавність", "Плавность", "Smoothness"), "",
+                () -> DashClientClient.profileAimSettings().smoothness(), v -> updateAim("smooth", v), 0, 1, .01));
+        out.add(slider("aim.range", text("Дальність", "Дальность", "Range"), "",
+                () -> DashClientClient.profileAimSettings().radius(), v -> updateAim("radius", v), AimAssist.MIN_RADIUS, AimAssist.MAX_RADIUS, .1));
+        out.add(slider("aim.duration", text("Час доводки, мс", "Время доводки, мс", "Correction time, ms"), "",
+                () -> DashClientClient.profileAimSettings().durationMs(), v -> updateAim("duration", v), AimAssist.MIN_DURATION_MS, AimAssist.MAX_DURATION_MS, 1));
+        out.add(slider("aim.speed", text("Швидкість Aura", "Скорость Aura", "Aura turn speed"), "",
+                () -> DashClientClient.profileAimSettings().auraTurnSpeed(), v -> updateAim("speed", v), AimAssist.MIN_AURA_TURN_SPEED, AimAssist.MAX_AURA_TURN_SPEED, 1));
+        out.add(choice("aim.priority", text("Пріоритет Aura", "Приоритет Aura", "Aura priority"), "",
+                () -> DashClientClient.profileAimSettings().auraPriority().ordinal(), v -> updateAim("priority", v),
+                List.of(text("Найближча", "Ближайшая", "Nearest"), text("Біля прицілу", "У прицела", "Crosshair"), text("Найменше HP", "Меньше всего HP", "Lowest HP"))));
+        out.add(toggle("aim.crits", text("Час критичного удару", "Время критического удара", "Critical timing"), "",
+                () -> DashClientClient.profileAimSettings().auraCritTiming(), v -> updateAim("crits", v)));
+    }
+
+    private static boolean updateAim(String field, Object value) {
+        var s = DashClientClient.profileAimSettings();
+        DashClientClient.applyProfileAim(new AimAssist.Settings(
+                field.equals("strength") ? ((Number) value).floatValue() : s.strength(),
+                field.equals("smooth") ? ((Number) value).floatValue() : s.smoothness(),
+                field.equals("radius") ? ((Number) value).floatValue() : s.radius(),
+                field.equals("duration") ? ((Number) value).intValue() : s.durationMs(),
+                field.equals("mode") ? AimAssist.Mode.values()[((Number) value).intValue()] : s.mode(),
+                field.equals("speed") ? ((Number) value).intValue() : s.auraTurnSpeed(),
+                field.equals("priority") ? AimAssist.Priority.values()[((Number) value).intValue()] : s.auraPriority(),
+                field.equals("crits") ? (Boolean) value : s.auraCritTiming()));
+        return true;
+    }
+
+    private static void combat(List<Control> out) {
+        out.add(choice("combat.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
+                () -> DashCombat.rotationStyle.ordinal(), v -> combatChange(() -> DashCombat.rotationStyle = RotationStyle.values()[v]), rotationNames()));
+        out.add(choice("combat.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
+                () -> DashCombat.sortMode.ordinal(), v -> combatChange(() -> DashCombat.sortMode = DashCombat.SortMode.values()[v]), priorityNames()));
+        out.add(slider("combat.range", text("Дальність", "Дальность", "Range"), "",
+                () -> DashCombat.auraRange, v -> combatChange(() -> DashCombat.auraRange = v.doubleValue()), DashCombatSettings.MIN_RANGE, DashCombatSettings.MAX_RANGE, .1));
+        out.add(slider("combat.fov", "FOV", "", () -> DashCombat.auraFov,
+                v -> combatChange(() -> DashCombat.auraFov = v.doubleValue()), 1, 360, 1));
+        out.add(toggle("combat.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
+                () -> DashCombat.silentRotation, v -> combatChange(() -> DashCombat.silentRotation = v)));
+        out.add(new Control("combat.targets", Kind.MULTISELECT, text("Типи цілей", "Типы целей", "Target types"), "",
+                () -> (DashCombat.auraPlayers ? 1 : 0) | (DashCombat.auraMobs ? 2 : 0), v -> combatChange(() -> {
+                    int mask = ((Number) v).intValue(); DashCombat.auraPlayers = (mask & 1) != 0; DashCombat.auraMobs = (mask & 2) != 0;
+                }), List.of(text("Гравці", "Игроки", "Players"), text("Моби", "Мобы", "Mobs")), 0, 0, 0));
+        out.add(toggle("combat.friends", text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"), "",
+                () -> DashCombat.auraIgnoreFriends, v -> combatChange(() -> DashCombat.auraIgnoreFriends = v)));
+        out.add(toggle("combat.crits", text("Тільки крити", "Только криты", "Only criticals"), "",
+                () -> DashCombat.auraOnlyCrits, v -> combatChange(() -> DashCombat.auraOnlyCrits = v)));
+        out.add(toggle("combat.sprint", text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"), "",
+                () -> DashCombat.auraSprintReset, v -> combatChange(() -> DashCombat.auraSprintReset = v)));
+        out.add(toggle("combat.shield", text("Ламати щит", "Ломать щит", "Shield breaker"), "",
+                () -> DashCombat.auraShieldBreaker, v -> combatChange(() -> DashCombat.auraShieldBreaker = v)));
+    }
+
+    private static boolean combatChange(Runnable change) {
+        var rotation = DashCombat.rotationStyle;
+        var priority = DashCombat.sortMode;
+        double range = DashCombat.auraRange, fov = DashCombat.auraFov;
+        boolean silent = DashCombat.silentRotation, players = DashCombat.auraPlayers, mobs = DashCombat.auraMobs,
+                friends = DashCombat.auraIgnoreFriends, crits = DashCombat.auraOnlyCrits,
+                sprint = DashCombat.auraSprintReset, shield = DashCombat.auraShieldBreaker;
+        change.run();
+        if (DashCombat.save()) return true;
+        DashCombat.rotationStyle = rotation; DashCombat.sortMode = priority;
+        DashCombat.auraRange = range; DashCombat.auraFov = fov; DashCombat.silentRotation = silent;
+        DashCombat.auraPlayers = players; DashCombat.auraMobs = mobs; DashCombat.auraIgnoreFriends = friends;
+        DashCombat.auraOnlyCrits = crits; DashCombat.auraSprintReset = sprint; DashCombat.auraShieldBreaker = shield;
+        return false;
+    }
+
+    private static void atmosphere(List<Control> out) {
+        out.add(choice("atmosphere.mode", text("Атмосфера", "Атмосфера", "Atmosphere mode"), "",
+                () -> Atmosphere.isEnabled() ? Atmosphere.selected().ordinal() + 1 : 0, v -> {
+                    Atmosphere.setCommandMode(v);
+                    Atmosphere.save(); return true;
+                }, List.of(text("Вимкнено", "Выключено", "Off"), "Lighting", "Cosmic Sky", "Sunset")));
+        out.add(slider("atmosphere.intensity", text("Інтенсивність", "Интенсивность", "Intensity"), "",
+                () -> Atmosphere.intensity(Atmosphere.selected()), v -> { Atmosphere.setIntensity(Atmosphere.selected(), v.floatValue()); Atmosphere.save(); return true; }, 0, 1, .01));
+        out.add(slider("atmosphere.detail", text("Деталізація", "Детализация", "Detail"), "",
+                () -> Atmosphere.detail(Atmosphere.selected()), v -> { Atmosphere.setDetail(Atmosphere.selected(), v.floatValue()); Atmosphere.save(); return true; }, 0, 1, .01));
+    }
+
+    private static void autoSwap(List<Control> out) {
+        for (boolean defense : new boolean[] {false, true}) {
+            String id = defense ? "autoswap.defense" : "autoswap.attack";
+            String label = defense ? text("Захисний аксесуар", "Защитный аксессуар", "Defensive accessory")
+                    : text("Атакувальний аксесуар", "Атакующий аксессуар", "Offensive accessory");
+            out.add(new Control(id, Kind.TEXT, label,
+                    text("Точна назва з інвентарю; порожньо — автоматично", "Точное имя из инвентаря; пусто — автоматически", "Exact inventory name; blank selects automatically"),
+                    () -> accessoryLabel(defense), value -> selectAccessory(defense, (String) value), List.of(), 0, 0, 0));
+        }
+    }
+
+    private static String accessoryLabel(boolean defense) {
+        String key = AutoSwap.preference(defense);
+        return key.isEmpty() ? "" : key.substring(key.indexOf('|') + 1);
+    }
+
+    private static boolean selectAccessory(boolean defense, String value) {
+        if (value.isBlank()) { AutoSwap.select(defense, ""); return AutoSwap.preference(defense).isEmpty(); }
+        var matches = AutoSwap.choices(Minecraft.getInstance()).stream()
+                .filter(choice -> !choice.key().isEmpty() && choice.label().equalsIgnoreCase(value)).toList();
+        if (matches.size() != 1) return false;
+        AutoSwap.select(defense, matches.getFirst().key());
+        return AutoSwap.preference(defense).equals(matches.getFirst().key());
+    }
+
+    private static Control toggle(String id, String label, String description, BooleanSupplier read, Function<Boolean, Boolean> write) {
+        return new Control(id, Kind.TOGGLE, label, description, () -> read.getAsBoolean(), v -> write.apply((Boolean) v), List.of(), 0, 0, 0);
+    }
+    private static Control slider(String id, String label, String description, Supplier<Number> read,
+                                  Function<Number, Boolean> write, double min, double max, double step) {
+        return new Control(id, Kind.SLIDER, label, description, () -> read.get(), v -> write.apply((Number) v), List.of(), min, max, step);
+    }
+    private static Control choice(String id, String label, String description, Supplier<Integer> read,
+                                  Function<Integer, Boolean> write, List<String> options) {
+        return new Control(id, Kind.CHOICE, label, description, () -> read.get(), v -> write.apply(((Number) v).intValue()), options, 0, options.size() - 1, 1);
+    }
+    private static List<String> rotationNames() { return Arrays.stream(RotationStyle.values()).map(value -> value.display).toList(); }
+    private static List<String> priorityNames() {
+        return List.of(text("Найближча", "Ближайшая", "Nearest"), text("Найменше HP", "Меньше всего HP", "Lowest HP"),
+                text("Біля прицілу", "У прицела", "Crosshair"));
+    }
+}
