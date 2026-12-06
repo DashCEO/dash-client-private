@@ -234,14 +234,17 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("intro playback", () -> DashIntroVideo.finish(client));
     }
 
-    private static void tickSprint(Minecraft client) {
-        LocalPlayer player = client.player;
-        if (client.options.keySprint.isDown()) {
+    /** Called only from the vanilla sprint-start branch after its eligibility checks. */
+    public static boolean requestAutoSprint(LocalPlayer player, boolean manualSprint) {
+        if (manualSprint) {
             dashSprintOwner = null;
-        } else if (!player.isSprinting()) {
-            player.setSprinting(true);
-            dashSprintOwner = player;
+            return true;
         }
+        Minecraft client = Minecraft.getInstance();
+        if (!sprintEnabled || SaveMode.isPaused() || client.player != player || client.screen != null
+                || client.getOverlay() != null || WardenModule.isRunning()) return false;
+        if (!player.isSprinting()) dashSprintOwner = player;
+        return true;
     }
 
     private static void releaseDashSprint(Minecraft client) {
@@ -542,9 +545,6 @@ public class DashClientClient implements ClientModInitializer {
             dashTickCounter++;
             tickNightVision(client);
 
-            if (sprintEnabled && !WardenModule.isRunning()) {
-                tickSprint(client);
-            }
             if (autoTotemEnabled) {
                 tickAutoTotem(client);
             }

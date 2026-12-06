@@ -119,6 +119,16 @@ public final class DashRotationController {
         return cameraPitch;
     }
 
+    /** Vanilla movement uses the visible heading while combat holds a separate player yaw. */
+    public static float movementYaw(Entity entity, float vanillaYaw) {
+        if (!(entity instanceof LocalPlayer player) || !active || !silentMode
+                || controlledPlayer != player || SaveMode.isPaused()) {
+            return vanillaYaw;
+        }
+        Minecraft client = Minecraft.getInstance();
+        return player == client.player && player.level() == client.level ? cameraYaw : vanillaYaw;
+    }
+
     public static void reset() {
         reset(Minecraft.getInstance());
     }
@@ -517,12 +527,14 @@ public final class DashRotationController {
         if (owner == null || activeOwner != owner || SaveMode.isPaused() || player == null || client.level == null) {
             return;
         }
+        boolean appliedRequest = lastRequestTick == tickCounter;
         tickCounter++;
         if (!active) return;
 
         boolean holding = (tickCounter - lastRequestTick <= 1L) || System.currentTimeMillis() < holdUntilMs;
         if (holding) {
-            applyStep(client, player, targetYaw, targetPitch, maxYawStep, maxPitchStep);
+            // request() advances immediately so this tick's attack can use the result.
+            if (!appliedRequest) applyStep(client, player, targetYaw, targetPitch, maxYawStep, maxPitchStep);
             if (!silentMode) {
                 cameraYaw = player.getYRot();
                 cameraPitch = player.getXRot();
