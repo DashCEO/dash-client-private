@@ -130,7 +130,7 @@ final class FTSettings {
         return switch (feature) {
             case ITEM_RECOGNITION -> text("Назва, Lore, компоненти та докази розпізнавання обох рук", "Название, Lore, компоненты и доказательства распознавания обеих рук", "Both hands: names, lore, components and recognition evidence");
             case SPECIAL_ITEMS -> text("Інформація про PvP-предмети; без автоматичного використання", "Информация о PvP-предметах; без автоматического использования", "PvP item information; never uses items automatically");
-            case TRAPS -> text("Різновиди, скіни та відомі параметри пасток і пластів", "Разновидности, скины и известные параметры трапок и пластов", "Trap and slab variants, skins and supplied dimensions");
+            case TRAPS -> text("Трапки в руках: контур блока та прев’ю відомої області", "Трапки в руках: контур блока и предпросмотр известной области", "Held traps and slabs: block outline and preview of the known area");
             case TALISMANS -> text("Реальні атрибути та опис бонусів/штрафів предмета", "Реальные атрибуты и описание бонусов/штрафов предмета", "Actual item attributes and supplied bonuses or penalties");
             case ENCHANTMENTS -> text("Зачарування з компонентів та серверного Lore", "Зачарования из компонентов и серверного Lore", "Enchantments from components and server-supplied lore");
             case EFFECTS -> text("Рівень і тривалість активних ефектів; невідоме джерело позначено Unknown", "Уровень и длительность активных эффектов; неизвестный источник обозначен Unknown", "Active effect levels and duration; unavailable sources remain Unknown");

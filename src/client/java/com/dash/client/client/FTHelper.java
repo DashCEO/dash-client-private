@@ -175,7 +175,7 @@ final class FTHelper {
         }
         if (FTSettings.enabled(FTSettings.Feature.EVENTS)) groups.add(FTMechanics.lines(FTSettings.Feature.EVENTS));
         if (FTSettings.enabled(FTSettings.Feature.MINES_DUNGEONS)) groups.add(FTMechanics.lines(FTSettings.Feature.MINES_DUNGEONS));
-        if (FTSettings.enabled(FTSettings.Feature.WORLD_VISUALS) && FTWorldVisuals.hasGeometry()) {
+        if (FTWorldVisuals.hasGeometry()) {
             groups.add(List.of(text("Геометрія: попередній перегляд", "Геометрия: предпросмотр", "Geometry: preview")));
         }
         int total = lines.size() + groups.stream().mapToInt(List::size).sum();
@@ -202,12 +202,12 @@ final class FTHelper {
         String availability = item.availability().startsWith("Disabled")
                 ? text("Вимкнено на режимі", "Отключено на режиме", "Disabled in mode") : item.availability();
         lines.add(shortConfidence(item.confidence()) + " · " + text("доступність", "доступность", "availability") + ": " + availability);
+        if (Double.isFinite(item.radius())) lines.add(text("Радіус", "Радиус", "Radius") + ": " + number(item.radius()) + text(" бл.", " бл.", " blocks"));
         List<FTItemInfo.Property> properties = item.properties().stream()
                 .filter(FTHelper::showPropertyInHud).sorted(Comparator.comparingInt(FTHelper::hudPropertyPriority)).toList();
         for (var property : properties) {
             lines.add(property.label() + ": " + property.value());
         }
-        if (Double.isFinite(item.radius())) lines.add(text("Радіус", "Радиус", "Radius") + ": " + number(item.radius()) + text(" бл.", " бл.", " blocks"));
         if (Double.isFinite(item.duration())) lines.add(text("Тривалість", "Длительность", "Duration") + ": " + number(item.duration()) + " s");
         return lines;
     }

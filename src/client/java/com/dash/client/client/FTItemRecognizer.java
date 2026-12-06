@@ -1,8 +1,10 @@
 package com.dash.client.client;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -17,17 +19,49 @@ import net.minecraft.world.item.enchantment.ItemEnchantments;
 public final class FTItemRecognizer {
     private static final int MAX_LORE_LINES = 48;
     private static final int MAX_PROPERTIES = 96;
+    static final String AXES_SOURCE = "Lore (explicit W×H×D axes)";
+    static final String FOOTPRINT_SOURCE = "Lore (explicit horizontal footprint)";
+    private static final String DELIMITER = "\\s*(?:[:=—–-]\\s*|\\s+)";
+    private static final String CROSS = "\\s*[xх×]\\s*";
+    private static final String BLOCK_UNIT = "(?:блок(?:а|ов|ів|и)?|blocks?)";
+    private static final String OPTIONAL_BLOCK_UNIT = "(?:\\s*" + BLOCK_UNIT + ")?\\s*[.!]?$";
     private static final Pattern RADIUS = Pattern.compile(
-            "^(?:радиус(?: действия)?|радіус(?: дії)?|(?:effect )?radius)\\s*[:=]\\s*([0-9]+(?:[.,][0-9]+)?)\\s*(?:блок(?:а|ов|ів|и)?|blocks?|м|m)\\s*[.!]?$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+            "^(?:радиус(?: (?:действия|эффекта|ловушки|трапки))?|радіус(?: (?:дії|ефекту|пастки|трапки))?|(?:effect |trap )?radius)"
+                    + DELIMITER + "([0-9]+(?:[.,][0-9]+)?)\\s*(?:" + BLOCK_UNIT + "|м|m)\\s*[.!]?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern DURATION = Pattern.compile(
             "^(?:длительность(?: действия)?|продолжительность|тривалість(?: дії)?|duration)\\s*[:=]\\s*([0-9]+(?:[.,][0-9]+)?)\\s*(сек(?:унд[аы]?)?\\.?|с|s|seconds?|хв(?:илин[аи]?)?\\.?|мин(?:ут[аы]?)?\\.?|m|minutes?)\\s*[.!]?$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern DIMENSIONS = Pattern.compile(
-            "^(?:размер\\s*\\(ш[xх×]в[xх×]г\\)|розмір\\s*\\(ш[xх×]в[xх×]г\\)|(?:dimensions|size)\\s*\\(w[xх×]h[xх×]d\\))\\s*[:=]\\s*([0-9]+)\\s*[xх×]\\s*([0-9]+)\\s*[xх×]\\s*([0-9]+)\\s*(?:блок(?:а|ов|ів|и)?|blocks?)?\\s*[.!]?$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+            "^(?:(?:размер|розмір)(?: (?:ловушки|трапки|пастки))?\\s*\\(\\s*ш" + CROSS + "в" + CROSS + "г"
+                    + "|(?:dimensions|size)\\s*\\(\\s*w" + CROSS + "h" + CROSS + "d)\\s*\\)"
+                    + DELIMITER + "([0-9]+)" + CROSS + "([0-9]+)" + CROSS + "([0-9]+)" + OPTIONAL_BLOCK_UNIT,
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern FOOTPRINT = Pattern.compile(
+            "^(?:(?:размер|розмір)\\s*\\(\\s*ш" + CROSS + "г\\s*\\)|(?:dimensions|size)\\s*\\(\\s*w"
+                    + CROSS + "d\\s*\\)|(?:площадь|размер) (?:по земле|по горизонтали)|(?:площа|розмір) (?:по землі|по горизонталі)|(?:ground )?footprint)"
+                    + DELIMITER + "([0-9]+)" + CROSS + "([0-9]+)" + OPTIONAL_BLOCK_UNIT,
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern UNORDERED_SIZE = Pattern.compile(
+            "^(?:(?:размер|розмір)(?: (?:ловушки|трапки|пастки))?|dimensions|size)"
+                    + DELIMITER + "([0-9]+)" + CROSS + "([0-9]+)" + CROSS + "([0-9]+)" + OPTIONAL_BLOCK_UNIT,
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern TRAP_CAGE_FOOTPRINT = Pattern.compile(
+            "^(?:(?:при (?:клике|нажатии) пкм|після натискання пкм)\\s+)?"
+                    + "(?:(?:созда[её]т|устанавливает) клетку вокруг|(?:створює|встановлює) клітку навколо)"
+                    + "\\s+(?:(?:игрока|гравця)\\s+)?(?:(?:размером|розміром)\\s+)?"
+                    + "([0-9]+)" + CROSS + "([0-9]+)" + OPTIONAL_BLOCK_UNIT,
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern ENCHANTMENT_LINE = Pattern.compile(
             "^([\\p{L}][\\p{L} '\\-’]{2,64})\\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|[1-9][0-9]?)(?:\\s*[:—–-]\\s*(.{1,160}))?$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    private static final Pattern PREFIX = Pattern.compile("^[•◆◇★☆»›|\\s]+|[•◆◇|\\s]+$");
+    private static final Pattern PREFIX = Pattern.compile("^[^\\p{L}\\p{N}]+|[•◆◇★☆»›|\\s]+$");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern TRAP_IN_LORE = Pattern.compile(
+            "^(?:(?:тип(?: предмета)?|вид предмета|предмет|item type|type)\\s*[:=—–-]\\s*(?:трапка|пастка|ловушка|trap)(?:[.!]|$)"
+                    + "|(?:созда[её]т|устанавливает|будує|створює|встановлює)\\s+(?:вокруг (?:игрока|вас)\\s+|навколо (?:гравця|вас)\\s+)?"
+                    + "(?:трапку|ловушку|пастку|(?:временную|тимчасову) (?:клетку|клітку))(?=$|[^\\p{L}]))",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final List<Hint> HINTS = List.of(
-            hint(FTItemRegistry.Kind.TRAP, "трапка|трапки|ловушка|пастка|trap"),
+            hint(FTItemRegistry.Kind.TRAP, "трапк[аиуіе]|ловушк[аиуе]|пастк[аиуіе]|trap"),
             hint(FTItemRegistry.Kind.SLAB, "пласт|slab"),
             hint(FTItemRegistry.Kind.REVEALING_DUST, "явная пыль|явна пиль|revealing dust"),
             hint(FTItemRegistry.Kind.DISORIENTATION, "дезориентация|дизориентация|дезорієнтація|disorientation"),
@@ -97,6 +131,7 @@ public final class FTItemRecognizer {
         }
         var model = stack.get(DataComponents.ITEM_MODEL);
         var customModel = stack.get(DataComponents.CUSTOM_MODEL_DATA);
+        boolean replacedModel = model != null && !Objects.equals(model, stack.getPrototype().get(DataComponents.ITEM_MODEL));
         if (model != null) add(properties, "Item model", model.toString(), "Component");
         if (customModel != null) {
             add(properties, "Custom model", "floats=" + limited(customModel.floats()) + "; strings="
@@ -108,10 +143,14 @@ public final class FTItemRecognizer {
         double duration = Double.NaN;
         boolean radiusConflict = false;
         boolean durationConflict = false;
-        String[] dimensionsValue = null;
+        int[] dimensionsValue = null;
+        int[] footprintValue = null;
         boolean dimensionsConflict = false;
+        boolean footprintConflict = false;
+        boolean trapLore = false;
         for (String line : lore) {
-            String plain = PREFIX.matcher(line).replaceAll("");
+            String plain = WHITESPACE.matcher(PREFIX.matcher(line).replaceAll("")).replaceAll(" ");
+            trapLore |= TRAP_IN_LORE.matcher(plain).find();
             var r = RADIUS.matcher(plain);
             if (r.matches()) {
                 double number = positive(r.group(1), 512);
@@ -127,15 +166,20 @@ public final class FTItemRecognizer {
                 if (Double.isFinite(duration) && duration != number) durationConflict = true;
                 if (Double.isFinite(number)) duration = number;
             }
-            var dimensions = DIMENSIONS.matcher(plain);
-            if (dimensions.matches()) {
-                boolean valid = true;
-                for (int i = 1; i <= 3; i++) valid &= Double.isFinite(positive(dimensions.group(i), 128));
-                if (valid) {
-                    String[] next = {dimensions.group(1), dimensions.group(2), dimensions.group(3)};
-                    if (dimensionsValue != null && !java.util.Arrays.equals(dimensionsValue, next)) dimensionsConflict = true;
-                    dimensionsValue = next;
-                }
+            int[] axes = measuredAxes(DIMENSIONS, plain, 3);
+            if (axes == null) {
+                // Equal sides give the same bounds for every possible order of the three axes.
+                int[] cube = measuredAxes(UNORDERED_SIZE, plain, 3);
+                if (cube != null && cube[0] == cube[1] && cube[1] == cube[2]) axes = cube;
+            }
+            if (axes != null) {
+                if (dimensionsValue != null && !Arrays.equals(dimensionsValue, axes)) dimensionsConflict = true;
+                dimensionsValue = axes;
+            }
+            int[] footprint = measuredAxes(FOOTPRINT, plain, 2);
+            if (footprint != null) {
+                if (footprintValue != null && !Arrays.equals(footprintValue, footprint)) footprintConflict = true;
+                footprintValue = footprint;
             }
             var enchant = ENCHANTMENT_LINE.matcher(plain);
             if (enchant.matches()) {
@@ -150,15 +194,11 @@ public final class FTItemRecognizer {
         }
         if (radiusConflict) radius = Double.NaN;
         if (durationConflict) duration = Double.NaN;
-        if (dimensionsValue != null && !dimensionsConflict) {
-            String[] axes = {"width", "height", "depth"};
-            for (int i = 0; i < 3; i++) add(properties, axes[i], dimensionsValue[i], "Lore (explicit W×H×D axes)");
-        }
         var rule = FTItemRegistry.match(itemId, name, lore, data);
         FTItemRegistry.Kind kind = FTItemRegistry.Kind.UNKNOWN;
         String confidence = "Unknown";
         String availability = "Unknown";
-        boolean hasAdditionalEvidence = !lore.isEmpty() || data != null || customModel != null
+        boolean hasAdditionalEvidence = !lore.isEmpty() || data != null || customModel != null || replacedModel
                 || !modifiers.equals(stack.getPrototype().get(DataComponents.ATTRIBUTE_MODIFIERS))
                     && !modifiers.modifiers().isEmpty()
                 || !enchantments.isEmpty() || !storedEnchantments.isEmpty();
@@ -176,17 +216,54 @@ public final class FTItemRecognizer {
                 availability = "Disabled in mode " + FTItemRegistry.bounded(mode, 64) + " (local registry)";
             }
         } else if (hasAdditionalEvidence) {
+            String normalizedName = FTItemRegistry.normalize(name);
+            String foldedName = FunTimeAuction.label(name);
+            var serverName = stack.get(DataComponents.ITEM_NAME);
+            String originalName = serverName != null && !Objects.equals(serverName, stack.getPrototype().get(DataComponents.ITEM_NAME))
+                    ? FTItemRegistry.normalize(clean(serverName.getString())) : "";
             for (var hint : HINTS) {
-                if (hint.name().matcher(FTItemRegistry.normalize(name)).find()) {
+                if (hint.name().matcher(normalizedName).find() || hint.name().matcher(foldedName).find()
+                        || hint.name().matcher(originalName).find()) {
                     kind = hint.kind();
                     confidence = "Candidate: name + item metadata";
                     break;
                 }
             }
+            if (kind == FTItemRegistry.Kind.UNKNOWN && trapLore
+                    && (data != null || customModel != null || replacedModel || !originalName.isBlank())) {
+                kind = FTItemRegistry.Kind.TRAP;
+                confidence = "Candidate: trap lore + item components";
+            }
             if (kind == FTItemRegistry.Kind.UNKNOWN && (customEnchant || enchantmentLore)) {
                 kind = FTItemRegistry.Kind.ENCHANTMENT;
                 confidence = customEnchant ? "Custom enchantment component" : "Candidate: enchantment lore";
             }
+        }
+        if (kind == FTItemRegistry.Kind.TRAP) {
+            String previousLine = "";
+            for (String line : lore) {
+                String plain = WHITESPACE.matcher(PREFIX.matcher(line).replaceAll("")).replaceAll(" ");
+                int[] cage = measuredAxes(TRAP_CAGE_FOOTPRINT, plain, 2);
+                if (cage == null && !previousLine.isEmpty()) {
+                    cage = measuredAxes(TRAP_CAGE_FOOTPRINT, previousLine + " " + plain, 2);
+                }
+                if (cage != null) {
+                    if (footprintValue != null && !Arrays.equals(footprintValue, cage)) footprintConflict = true;
+                    footprintValue = cage;
+                }
+                previousLine = plain;
+            }
+        }
+        if (dimensionsValue != null && footprintValue != null
+                && (dimensionsValue[0] != footprintValue[0] || dimensionsValue[2] != footprintValue[1])) {
+            dimensionsConflict = footprintConflict = true;
+        }
+        if (dimensionsValue != null && !dimensionsConflict && !footprintConflict) {
+            String[] axes = {"width", "height", "depth"};
+            for (int i = 0; i < 3; i++) add(properties, axes[i], Integer.toString(dimensionsValue[i]), AXES_SOURCE);
+        } else if (footprintValue != null && !dimensionsConflict && !footprintConflict) {
+            add(properties, "width", Integer.toString(footprintValue[0]), FOOTPRINT_SOURCE);
+            add(properties, "depth", Integer.toString(footprintValue[1]), FOOTPRINT_SOURCE);
         }
         for (String line : lore) {
             String normalized = FTItemRegistry.normalize(line);
@@ -236,6 +313,18 @@ public final class FTItemRecognizer {
         } catch (NumberFormatException exception) {
             return Double.NaN;
         }
+    }
+
+    private static int[] measuredAxes(Pattern pattern, String line, int count) {
+        var match = pattern.matcher(line);
+        if (!match.matches()) return null;
+        int[] axes = new int[count];
+        for (int i = 0; i < count; i++) {
+            double value = positive(match.group(i + 1), 128);
+            if (!Double.isFinite(value)) return null;
+            axes[i] = (int) value;
+        }
+        return axes;
     }
 
     private static Hint hint(FTItemRegistry.Kind kind, String words) {
