@@ -187,6 +187,8 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     static void onPause(Minecraft client) {
+        PauseManager.step("FT Helper", FTHelper::clear);
+        if (client.screen instanceof FTHelperScreen) client.setScreen(null);
         PauseManager.step("AutoBuy", AutoBuy::pause);
         PauseManager.step("AutoSell", () -> AutoSell.stop(text("Зупинено", "Остановлено", "Stopped")));
         PauseManager.step("AutoSwap", AutoSwap::disable);
@@ -294,6 +296,7 @@ public class DashClientClient implements ClientModInitializer {
                             default -> "Player";
                         };
                         case COSMETICS -> "Cosmetics";
+                        case FT_HELPER -> "FT Helper";
                         default -> "Client";
                     };
                     choices.add(new DashboardModule(id, category, module::displayName, module.enabledState(),
@@ -371,6 +374,7 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static boolean isProfileModule(String label) {
+        if (FTGui.featureFor(label) != null) return false; // FTSettings owns its profile data.
         return switch (label) {
             // Auction sessions use dedicated controls. HUD settings have their own profile data.
             case "AutoBuy", "AutoSell", "Auto Warden", "Playlist", "Dance", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
@@ -411,6 +415,7 @@ public class DashClientClient implements ClientModInitializer {
         WardenModule.register();
         AIM_ASSIST.register();
         PauseManager.register();
+        FTHelper.register();
         DashCombat.load();
         DashCombat.setAttackObserver(TargetEsp::recordAttack);
         // This callback only releases owned rotation state; it never runs attacks while paused.
@@ -2227,6 +2232,8 @@ public class DashClientClient implements ClientModInitializer {
             }
 
             String displayName() {
+                var feature = FTGui.featureFor(label);
+                if (feature != null) return FTSettings.label(feature);
                 return text(ukrainian, russian, label);
             }
 
@@ -2359,6 +2366,13 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new MarksScreen(client.screen));
                     })),
+            FT_HELPER("FT Helper", "FT Helper", "FT Helper",
+                    "Предмети, ефекти й механіки FunTime", "Предметы, эффекты и механики FunTime", "FunTime items, effects and mechanics",
+                    ft(FTSettings.Feature.ITEM_RECOGNITION), ft(FTSettings.Feature.SPECIAL_ITEMS),
+                    ft(FTSettings.Feature.TRAPS), ft(FTSettings.Feature.TALISMANS),
+                    ft(FTSettings.Feature.ENCHANTMENTS), ft(FTSettings.Feature.EFFECTS),
+                    ft(FTSettings.Feature.WORLD_VISUALS), ft(FTSettings.Feature.EVENTS),
+                    ft(FTSettings.Feature.MINES_DUNGEONS), ft(FTSettings.Feature.HUD)),
             INFO("Інфо", "Инфо", "Info", "Віджети мережі й світу", "Виджеты сети и мира", "Network and world widgets",
                     new Module("Ping", "Пінг", "Пинг", () -> pingHudEnabled, () -> pingHudEnabled = !pingHudEnabled),
                     new Module("Server TPS", "TPS сервера", "TPS сервера", () -> tpsHudEnabled, () -> tpsHudEnabled = !tpsHudEnabled),
@@ -2379,6 +2393,15 @@ public class DashClientClient implements ClientModInitializer {
             private final String russianSummary;
             private final String englishSummary;
             private final Module[] modules;
+
+            private static Module ft(FTSettings.Feature feature) {
+                String id = FTGui.moduleId(feature);
+                return new Module(id, id, id, () -> FTSettings.enabled(feature),
+                        () -> FTSettings.setEnabled(feature, !FTSettings.enabled(feature)), () -> {
+                    Minecraft client = Minecraft.getInstance();
+                    client.setScreen(new FTHelperScreen(client.screen, feature));
+                });
+            }
 
             Tab(String ukrainian, String russian, String english,
                 String ukrainianSummary, String russianSummary, String englishSummary, Module... modules) {

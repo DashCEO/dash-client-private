@@ -26,6 +26,8 @@ final class PauseManager {
     // These settings are explicitly disabled in onPause. Other module settings stay in place.
     private static final Set<String> DISABLED_BY_PAUSE = Set.of("AutoSwap", "Trigger Bot", "KillAura (Crits)",
             "PvP 1.8", "Auto Totem", "Auto Farm", "Packet Fly", "Velocity", "Sprint");
+    // Their toggle starts a new operation or opens a screen, rather than resuming the stopped work.
+    private static final Set<String> RESTART_MANUALLY = Set.of("AutoBuy", "AutoSell", "Auto Warden", "Playlist", "Dance");
     private static KeyMapping[] dashBindings = {};
     private static Connection resumeConnection;
     private static List<DashClientClient.DashboardModule> resumeModules = List.of();
@@ -53,16 +55,20 @@ final class PauseManager {
                     "Пауза Dash доступна после входа в мир.", "Enter a world to pause Dash."));
             return;
         }
-        if (isPrivateWorld(client, listener)) {
-            step("capture module states", () -> {
-                resumeModules = DashClientClient.dashboardModules().stream()
-                        .filter(module -> module.enabled().getAsBoolean()).toList();
-                resumeConnection = listener.getConnection();
-            });
+        // Some enabled suppliers include the Pause guard. Read them while ACTIVE on the client thread.
+        List<DashClientClient.DashboardModule> enabled = new ArrayList<>();
+        for (var module : DashClientClient.dashboardModules()) {
+            try {
+                if (module.enabled().getAsBoolean()) enabled.add(module);
+            } catch (RuntimeException exception) {
+                LOGGER.error("Could not capture Dash module {} before Pause", module.id(), exception);
+            }
         }
         if (!STATE.compareAndSet(State.ACTIVE, State.PAUSING)) return;
 
         try {
+            resumeModules = List.copyOf(enabled);
+            resumeConnection = listener.getConnection();
             step("input", () -> {
                 dashBindings = Arrays.stream(client.options.keyMappings)
                         .filter(SaveMode::isManagedBinding).toArray(KeyMapping[]::new);
@@ -125,11 +131,11 @@ final class PauseManager {
             return;
         }
         var listener = client.getConnection();
-        if (state() != State.PAUSED || !isPrivateWorld(client, listener)
-                || listener.getConnection() != resumeConnection) {
-            message(client, text("Dash залишається PAUSED. Відновлення доступне лише в тому самому закритому одиночному світі.",
-                    "Dash остаётся PAUSED. Восстановление доступно только в том же закрытом одиночном мире.",
-                    "Dash stays PAUSED. Restore is available only in the same private singleplayer world."));
+        if (state() != State.PAUSED || listener == null || client.level == null || client.player == null
+                || !listener.getConnection().isConnected() || listener.getConnection() != resumeConnection) {
+            message(client, text("Dash залишається PAUSED. Відновлення доступне лише в тій самій підключеній ігровій сесії.",
+                    "Dash остаётся PAUSED. Восстановление доступно только в той же подключённой игровой сессии.",
+                    "Dash stays PAUSED. Restore is available only in the same connected game session."));
             return;
         }
         if (ConsumableBind.hasPendingPauseCleanup()) {
@@ -153,6 +159,9 @@ final class PauseManager {
                 }
                 if (module.enabled().getAsBoolean()) {
                     restored.add(module.label().get());
+                } else if (RESTART_MANUALLY.contains(module.id())) {
+                    errors.add(module.label().get() + text(" (запустіть операцію вручну)",
+                            " (запустите операцию вручную)", " (restart the operation manually)"));
                 } else {
                     errors.add(module.label().get() + text(" (недоступний)", " (недоступен)", " (unavailable)"));
                 }
@@ -169,7 +178,8 @@ final class PauseManager {
         if (!errors.isEmpty()) {
             message(client, text("Не відновлено ", "Не восстановлены ", "Could not restore ") + String.join(", ", errors));
         }
-        LOGGER.info("Dash Resume restored {} module(s) in singleplayer with {} unavailable", restored.size(), errors.size());
+        LOGGER.info("Dash Resume restored {} module(s) in the current {} session with {} unavailable",
+                restored.size(), listener.getConnection().isMemoryConnection() ? "local" : "multiplayer", errors.size());
     }
 
     static void clearResumeContext() {

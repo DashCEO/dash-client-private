@@ -215,6 +215,7 @@ final class DashProfiles {
         profile.setProperty("hud.theme", hud.theme());
         DashAppearance.writeProfile(profile);
         DashHudLayout.capture(profile);
+        FTSettings.capture(profile);
         DashClientClient.profileModules().forEach((label, enabled) ->
                 profile.setProperty("module." + label, Boolean.toString(enabled)));
         for (KeyMapping mapping : client.options.keyMappings) {
@@ -283,6 +284,7 @@ final class DashProfiles {
         DashClientClient.applyProfileModules(modules);
         DashAppearance.applyProfile(profile);
         DashHudLayout.apply(profile);
+        FTSettings.apply(profile);
         if (!bindings.isEmpty()) {
             bindings.forEach((mapping, key) -> {
                 mapping.setDown(false);

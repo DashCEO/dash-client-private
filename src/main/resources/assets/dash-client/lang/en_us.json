@@ -19,5 +19,15 @@
   "key.dash-client.consumable-bind.7": "Consumable Bind 7",
   "key.dash-client.consumable-bind.8": "Consumable Bind 8",
   "key.dash-client.marks": "Place Ice Mark",
-  "key.dash-client.aim-assist": "Toggle Aim Assist"
+  "key.dash-client.aim-assist": "Toggle Aim Assist",
+  "key.dash-client.module.ft_item_recognition": "FT Helper: Item Recognition",
+  "key.dash-client.module.ft_special_items": "FT Helper: Special Items",
+  "key.dash-client.module.ft_traps": "FT Helper: Traps",
+  "key.dash-client.module.ft_talismans": "FT Helper: Talismans & Spheres",
+  "key.dash-client.module.ft_enchantments": "FT Helper: Enchantments",
+  "key.dash-client.module.ft_effects": "FT Helper: Effects",
+  "key.dash-client.module.ft_world_visuals": "FT Helper: World Visuals",
+  "key.dash-client.module.ft_events": "FT Helper: Events",
+  "key.dash-client.module.ft_mines_dungeons": "FT Helper: Mines & Dungeons",
+  "key.dash-client.module.ft_hud": "FT Helper: HUD"
 }

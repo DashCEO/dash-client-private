@@ -19,5 +19,15 @@
   "key.dash-client.consumable-bind.7": "Расходники по клавише 7",
   "key.dash-client.consumable-bind.8": "Расходники по клавише 8",
   "key.dash-client.marks": "Поставить ледяную метку",
-  "key.dash-client.aim-assist": "Переключить помощь с прицелом"
+  "key.dash-client.aim-assist": "Переключить помощь с прицелом",
+  "key.dash-client.module.ft_item_recognition": "FT Helper: распознавание предметов",
+  "key.dash-client.module.ft_special_items": "FT Helper: специальные предметы",
+  "key.dash-client.module.ft_traps": "FT Helper: ловушки",
+  "key.dash-client.module.ft_talismans": "FT Helper: талисманы и сферы",
+  "key.dash-client.module.ft_enchantments": "FT Helper: зачарования",
+  "key.dash-client.module.ft_effects": "FT Helper: эффекты",
+  "key.dash-client.module.ft_world_visuals": "FT Helper: визуализация мира",
+  "key.dash-client.module.ft_events": "FT Helper: события",
+  "key.dash-client.module.ft_mines_dungeons": "FT Helper: шахты и данжи",
+  "key.dash-client.module.ft_hud": "FT Helper: HUD"
 }

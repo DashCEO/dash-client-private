@@ -228,9 +228,9 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         int visible = Math.max(1, available / step);
         navOffset = wide ? 0 : Mth.clamp(navOffset, 0, Math.max(0, NAV.length - visible));
         for (int i = navOffset; i < Math.min(NAV.length, navOffset + visible); i++) {
-            int y = wide && i >= 7 ? (i < 10 ? 384 + (i - 7) * 32 : 548 + (i - 10) * 32)
+            int y = wide && i >= 8 ? (i < 11 ? 384 + (i - 8) * 32 : 548 + (i - 11) * 32)
                     : top + (i - navOffset) * step;
-            if (wide && i == 7) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
+            if (wide && i == 8) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
             Nav nav = NAV[i];
             boolean selectedNav = nav == category;
             int rowHeight = wide ? 27 : 25;
@@ -241,7 +241,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             icon(g, nav.icon, r.x + 15, y + 8, 13, wide || selectedNav ? TEXT : MUTED);
             if (wide) {
                 heading(g, nav.label(), r.x + 40, y + 9, TEXT, railWidth - 60);
-                if (i < 7 && selectedNav) pill(g, Integer.toString(results.size()), r.right() - 27, y + 7);
+                if (i < 8 && selectedNav) pill(g, Integer.toString(results.size()), r.right() - 27, y + 7);
             } else if (hover) tooltip = nav.label();
             hit(Action.NAVIGATE, i, r.x + 7, y, r.right() - 7, y + rowHeight);
         }
@@ -1073,7 +1073,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         ALL("All", "Усе", "Все", Icon.GRID), COMBAT("Combat", "Бій", "Бой", Icon.COMBAT),
         MOVEMENT("Movement", "Рух", "Движение", Icon.MOVE), PLAYER("Player", "Гравець", "Игрок", Icon.PLAYER),
         RENDER("Render", "Рендер", "Рендер", Icon.RENDER), VISUAL("Visual", "Візуал", "Визуал", Icon.VISUAL),
-        CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT), CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
+        CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT), FT_HELPER("FT Helper", "FT Helper", "FT Helper", Icon.SLIDERS),
+        CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
         FRIENDS("Friends", "Друзі", "Друзья", Icon.FRIEND), WAYPOINTS("Waypoints", "Мітки", "Метки", Icon.PIN),
         SETTINGS("Settings", "Налаштування", "Настройки", Icon.SLIDERS), SEARCH("Search", "Пошук", "Поиск", Icon.SEARCH);
         final String key, uk, ru; final Icon icon;

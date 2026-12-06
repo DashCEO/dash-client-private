@@ -75,6 +75,8 @@ final class DashModuleSettings {
     private DashModuleSettings() {}
 
     static List<Control> controls(DashClientClient.DashboardModule module) {
+        var feature = FTGui.featureFor(module.id());
+        if (feature != null) return FTGui.controls(feature);
         ArrayList<Control> result = new ArrayList<>();
         switch (module.id()) {
             case "Trigger Bot" -> trigger(result);
@@ -114,6 +116,8 @@ final class DashModuleSettings {
     }
 
     static String description(DashClientClient.DashboardModule module) {
+        var feature = FTGui.featureFor(module.id());
+        if (feature != null) return FTSettings.description(feature);
         return switch (module.id()) {
             case "Trigger Bot" -> text("Удар по цілі та керована доводка", "Удар по цели и управляемая доводка", "Target timing and configurable aim correction");
             case "Aim Assist" -> text("Плавна допомога прицілюванню", "Плавная помощь прицеливанию", "Smooth, configurable aim assistance");
