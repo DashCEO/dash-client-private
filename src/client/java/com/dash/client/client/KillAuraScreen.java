@@ -2,7 +2,9 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
+import com.dash.client.client.core.DashCombatSettings;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
 import java.util.Locale;
 import java.util.function.BooleanSupplier;
@@ -26,6 +28,12 @@ final class KillAuraScreen extends Screen {
     private boolean onlyCrits;
     private boolean sprintReset;
     private boolean shieldBreaker;
+    private boolean passiveMobs;
+    private boolean smartCriticals;
+    private boolean lockTarget;
+    private boolean requireAim;
+    private double trackingExtra;
+    private CombatAttackFilters attackFilters;
     private Page page = Page.ROTATIONS;
     private String status = "";
     private int left;
@@ -49,6 +57,12 @@ final class KillAuraScreen extends Screen {
         onlyCrits = DashCombat.auraOnlyCrits;
         sprintReset = DashCombat.auraSprintReset;
         shieldBreaker = DashCombat.auraShieldBreaker;
+        passiveMobs = DashCombat.auraPassiveMobs;
+        smartCriticals = DashCombat.auraSmartCriticals;
+        lockTarget = DashCombat.auraLockTarget;
+        requireAim = DashCombat.auraRequireAim;
+        trackingExtra = DashCombat.auraTrackingExtra;
+        attackFilters = DashCombat.attackFilters;
     }
 
     @Override
@@ -60,15 +74,17 @@ final class KillAuraScreen extends Screen {
         rowStep = Math.min(23, Math.max(14, (panelHeight - 96) / 5));
         controlHeight = rowStep - 3;
         int innerWidth = panelWidth - 24;
-        int third = (innerWidth - 8) / 3;
-        for (Page candidate : Page.values()) {
-            int x = left + 12 + candidate.ordinal() * (third + 4);
+        Page[] pages = Page.values();
+        int tabWidth = (innerWidth - 4 * (pages.length - 1)) / pages.length;
+        for (Page candidate : pages) {
+            int x = left + 12 + candidate.ordinal() * (tabWidth + 4);
+            int buttonWidth = candidate == Page.FILTERS ? left + panelWidth - 12 - x : tabWidth;
             addRenderableWidget(DashButton.create(Component.literal(
                     (candidate == page ? "› " : "") + candidate.label()), button -> {
                 page = candidate;
                 clearWidgets();
                 init();
-            }).bounds(x, top + 29, candidate == Page.ATTACK ? innerWidth - 2 * (third + 4) : third, 18).build());
+            }).bounds(x, top + 29, buttonWidth, 18).build());
         }
         switch (page) {
             case ROTATIONS -> {
@@ -91,7 +107,8 @@ final class KillAuraScreen extends Screen {
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);
                 toggle(1, text("Ворожі моби", "Враждебные мобы", "Hostile mobs"), () -> mobs, () -> mobs = !mobs);
-                toggle(2, text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"),
+                toggle(2, DashModuleSettings.passiveMobsLabel(), () -> passiveMobs, () -> passiveMobs = !passiveMobs);
+                toggle(3, text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"),
                         () -> ignoreFriends, () -> ignoreFriends = !ignoreFriends);
             }
             case ATTACK -> {
@@ -101,7 +118,19 @@ final class KillAuraScreen extends Screen {
                         () -> sprintReset, () -> sprintReset = !sprintReset);
                 toggle(2, text("Ламати щит сокирою", "Ломать щит топором", "Break shield with axe"),
                         () -> shieldBreaker, () -> shieldBreaker = !shieldBreaker);
+                toggle(3, DashModuleSettings.smartCriticalsLabel(),
+                        () -> smartCriticals, () -> smartCriticals = !smartCriticals);
+                toggle(4, DashModuleSettings.requireAimLabel(), () -> requireAim, () -> requireAim = !requireAim);
             }
+            case TRACKING -> {
+                toggle(0, DashModuleSettings.lockTargetLabel(), () -> lockTarget, () -> lockTarget = !lockTarget);
+                addRenderableWidget(new AuraSlider(1, DashModuleSettings.trackingExtraLabel(),
+                        trackingExtra, 0.0, DashCombatSettings.MAX_TRACKING_EXTRA, 0.1, false,
+                        value -> trackingExtra = value));
+            }
+            case FILTERS -> DashModuleSettings.addAttackFilterButtons(this::addRenderableWidget,
+                    left + 12, rowY(1), innerWidth, controlHeight, rowStep,
+                    () -> attackFilters, filters -> attackFilters = filters);
         }
         int half = (innerWidth - 6) / 2;
         addRenderableWidget(DashButton.create(Component.literal(text("Скасувати", "Отмена", "Cancel")),
@@ -142,7 +171,8 @@ final class KillAuraScreen extends Screen {
     private void save() {
         Values previous = Values.capture();
         new Values(rotationStyle, sortMode, silentRotation, range, fov, players, mobs, ignoreFriends,
-                onlyCrits, sprintReset, shieldBreaker).apply();
+                onlyCrits, sprintReset, shieldBreaker, attackFilters,
+                passiveMobs, smartCriticals, lockTarget, requireAim, trackingExtra).apply();
         if (DashCombat.save()) {
             onClose();
         } else {
@@ -163,6 +193,13 @@ final class KillAuraScreen extends Screen {
         DashShape.frame(graphics, left, top, left + panelWidth, top + panelHeight, 8,
                 HudSettings.shade(.20F), HudSettings.shade(.04F));
         DashUIRenderer.drawString(graphics, font, title, left + 12, top + 11, 0xFFF2EEFF, false);
+        if (page == Page.FILTERS) {
+            int columnWidth = (panelWidth - 30) / 2;
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, DashModuleSettings.skipAttackLabel(), columnWidth),
+                    left + 12, rowY(0) + 2, 0xFFF2EEFF, false);
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, DashModuleSettings.attackTargetsLabel(), columnWidth),
+                    left + 18 + columnWidth, rowY(0) + 2, 0xFFF2EEFF, false);
+        }
         DashUIRenderer.drawString(graphics, font, DashHud.fit(font, status, panelWidth - 24),
                 left + 12, top + panelHeight - 44, 0xFFFFD3A5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -172,25 +209,30 @@ final class KillAuraScreen extends Screen {
     @Override public void onClose() { minecraft.setScreen(parent); }
 
     private enum Page {
-        ROTATIONS, TARGETS, ATTACK;
+        ROTATIONS, TARGETS, ATTACK, TRACKING, FILTERS;
 
         String label() {
             return switch (this) {
                 case ROTATIONS -> text("Обертання", "Вращение", "Rotations");
                 case TARGETS -> text("Цілі", "Цели", "Targets");
                 case ATTACK -> text("Удар", "Удар", "Attack");
+                case TRACKING -> text("Стеження", "Слежение", "Tracking");
+                case FILTERS -> text("Фільтри", "Фильтры", "Filters");
             };
         }
     }
 
     private record Values(RotationStyle rotation, DashCombat.SortMode sort, boolean silent, double range,
                           double fov, boolean players, boolean mobs, boolean friends, boolean crits,
-                          boolean sprint, boolean shield) {
+                          boolean sprint, boolean shield, CombatAttackFilters attackFilters, boolean passiveMobs,
+                          boolean smartCriticals, boolean lockTarget, boolean requireAim, double trackingExtra) {
         static Values capture() {
             return new Values(DashCombat.rotationStyle, DashCombat.sortMode, DashCombat.silentRotation,
                     DashCombat.auraRange, DashCombat.auraFov, DashCombat.auraPlayers, DashCombat.auraMobs,
                     DashCombat.auraIgnoreFriends, DashCombat.auraOnlyCrits, DashCombat.auraSprintReset,
-                    DashCombat.auraShieldBreaker);
+                    DashCombat.auraShieldBreaker, DashCombat.attackFilters, DashCombat.auraPassiveMobs,
+                    DashCombat.auraSmartCriticals, DashCombat.auraLockTarget, DashCombat.auraRequireAim,
+                    DashCombat.auraTrackingExtra);
         }
 
         void apply() {
@@ -205,6 +247,12 @@ final class KillAuraScreen extends Screen {
             DashCombat.auraOnlyCrits = crits;
             DashCombat.auraSprintReset = sprint;
             DashCombat.auraShieldBreaker = shield;
+            DashCombat.auraPassiveMobs = passiveMobs;
+            DashCombat.auraSmartCriticals = smartCriticals;
+            DashCombat.auraLockTarget = lockTarget;
+            DashCombat.auraRequireAim = requireAim;
+            DashCombat.auraTrackingExtra = trackingExtra;
+            DashCombat.attackFilters = attackFilters;
         }
     }
 

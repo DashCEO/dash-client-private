@@ -21,11 +21,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.EntityHitResult;
 import org.slf4j.Logger;
 
 /** The AttackAura portion of the supplied combat suite, isolated from its other modules. */
@@ -51,6 +54,12 @@ public final class DashCombat {
     public static boolean auraOnlyCrits = true;
     public static boolean auraSprintReset = true;
     public static boolean auraShieldBreaker = true;
+    public static boolean auraSmartCriticals;
+    public static boolean auraLockTarget;
+    public static boolean auraPassiveMobs;
+    public static boolean auraRequireAim;
+    public static double auraTrackingExtra;
+    public static CombatAttackFilters attackFilters = CombatAttackFilters.DEFAULTS;
 
     private static LocalPlayer owner;
     private static LivingEntity currentTarget;
@@ -73,6 +82,7 @@ public final class DashCombat {
     public static void validateSettings() {
         auraRange = DashCombatSettings.range(auraRange);
         auraFov = DashCombatSettings.fov(auraFov);
+        auraTrackingExtra = DashCombatSettings.trackingExtra(auraTrackingExtra);
         if (rotationStyle == null) rotationStyle = DashRotationController.RotationStyle.SPOOKY_TIME;
         if (sortMode == null) sortMode = SortMode.NEAREST;
     }
@@ -101,6 +111,12 @@ public final class DashCombat {
             auraOnlyCrits = d.auraOnlyCrits;
             auraSprintReset = d.auraSprintReset;
             auraShieldBreaker = d.auraShieldBreaker;
+            auraSmartCriticals = d.auraSmartCriticals;
+            auraLockTarget = d.auraLockTarget;
+            auraPassiveMobs = d.auraPassiveMobs;
+            auraRequireAim = d.auraRequireAim;
+            auraTrackingExtra = d.auraTrackingExtra;
+            attackFilters = new CombatAttackFilters(d.attackSkipMask, d.attackTargetMask);
             validateSettings();
         } catch (IOException | JsonParseException | IllegalStateException e) {
             LOGGER.error("[Dash Combat] Could not load aura settings from {}", CONFIG_PATH, e);
@@ -124,6 +140,13 @@ public final class DashCombat {
             json.addProperty("auraOnlyCrits", auraOnlyCrits);
             json.addProperty("auraSprintReset", auraSprintReset);
             json.addProperty("auraShieldBreaker", auraShieldBreaker);
+            json.addProperty("auraSmartCriticals", auraSmartCriticals);
+            json.addProperty("auraLockTarget", auraLockTarget);
+            json.addProperty("auraPassiveMobs", auraPassiveMobs);
+            json.addProperty("auraRequireAim", auraRequireAim);
+            json.addProperty("auraTrackingExtra", auraTrackingExtra);
+            json.addProperty("attackSkipMask", attackFilters.skipMask());
+            json.addProperty("attackTargetMask", attackFilters.targetMask());
             Files.createDirectories(CONFIG_PATH.getParent());
             try (Writer writer = Files.newBufferedWriter(tmp)) { GSON.toJson(json, writer); }
             try {
@@ -176,16 +199,23 @@ public final class DashCombat {
         currentTarget = best;
         if (best == null) return;
         boolean inFluid = player.isInWater() || player.isInLava() || player.onClimbable() || player.isFallFlying();
-        boolean critOk = !auraOnlyCrits || inFluid || (player.fallDistance > 0.05F && !player.onGround());
-        boolean attackReady = !player.isUsingItem() && auraCooldownTicks == 0
-                && player.getAttackStrengthScale(0.5F) >= 0.92F && critOk;
+        boolean critOk = !auraOnlyCrits || (auraSmartCriticals
+                ? smartCriticalReady(player, auraSprintReset)
+                : inFluid || player.fallDistance > 0.05F && !player.onGround());
+        boolean attackReady = !attackFilters.blocksAttack(player) && auraCooldownTicks == 0
+                && player.getAttackStrengthScale(0.5F) >= 0.92F && critOk
+                && player.distanceToSqr(best) <= auraRange * auraRange
+                && player.isWithinAttackRange(best.getBoundingBox(), 0.0);
         DashRotationController.updateTarget(client, DashRotationController.Owner.KILL_AURA, best, rotationStyle, silentRotation, attackReady,
                 (float) auraRange, successfulAttacks);
         if (!attackReady) return;
+        if (auraRequireAim && (!(attackFilters.pick(player, auraRange) instanceof EntityHitResult hit)
+                || hit.getEntity() != best
+                || player.getEyePosition(1.0F).distanceToSqr(hit.getLocation()) > auraRange * auraRange)) return;
 
         int prevSlot = -1;
         Inventory inv = player.getInventory();
-        if (auraShieldBreaker && best instanceof Player targetPlayer && targetPlayer.isBlocking()) {
+        if (auraShieldBreaker && !attackFilters.requiresSword() && best instanceof Player targetPlayer && targetPlayer.isBlocking()) {
             int axeSlot = findHotbarAxe(inv);
             if (axeSlot != -1 && axeSlot != inv.getSelectedSlot()) {
                 prevSlot = inv.getSelectedSlot();
@@ -193,6 +223,7 @@ public final class DashCombat {
             }
         }
         try {
+            if (!player.isWithinAttackRange(best.getBoundingBox(), 0.0)) return;
             if (auraSprintReset && player.isSprinting()) player.setSprinting(false);
             client.gameMode.attack(player, best);
             player.swing(InteractionHand.MAIN_HAND);
@@ -207,21 +238,31 @@ public final class DashCombat {
         }
     }
 
+    public static boolean smartCriticalReady(LocalPlayer player, boolean sprintReset) {
+        if (player.isInWater() || player.isInLava() || player.onClimbable() || player.isPassenger()
+                || player.isFallFlying() || player.getAbilities().flying || player.isMobilityRestricted()
+                || player.hasEffect(MobEffects.LEVITATION)) return true;
+
+        if (player.onGround()) return !player.input.keyPresses.jump();
+        return player.fallDistance > 0.0 && player.getDeltaMovement().y < 0.0
+                && (!player.isSprinting() || sprintReset);
+    }
+
     private static LivingEntity findTarget(Minecraft client, LocalPlayer player) {
         LivingEntity best = null;
         double bestScore = Double.MAX_VALUE;
-        double rangeSq = auraRange * auraRange;
+        double bestDistance = Double.MAX_VALUE;
+        double trackingRange = auraRange + auraTrackingExtra;
+        double rangeSq = trackingRange * trackingRange;
+        var eye = player.getEyePosition(1.0F);
+        if (auraLockTarget && currentTarget != null && eligible(player, currentTarget, rangeSq)
+                && DashRotationController.fovTo(player, currentTarget) <= auraFov * 0.5
+                && attackFilters.hasClearPath(player, eye, currentTarget.getBoundingBox().getCenter())) {
+            return currentTarget;
+        }
         for (Entity e : client.level.entitiesForRendering()) {
-            if (!(e instanceof LivingEntity living)) continue;
-            if (living == player || !living.isAlive() || living.isRemoved()) continue;
-            if (living instanceof Player p) {
-                if (!auraPlayers || p.isSpectator() || p.isCreative()) continue;
-                if (auraIgnoreFriends && Friends.isFriend(p.getGameProfile().name())) continue;
-            } else if (living instanceof Enemy) {
-                if (!auraMobs) continue;
-            } else continue;
+            if (!(e instanceof LivingEntity living) || !eligible(player, living, rangeSq)) continue;
             double distSq = player.distanceToSqr(living);
-            if (distSq > rangeSq) continue;
             double fov = DashRotationController.fovTo(player, living);
             if (fov > auraFov * 0.5) continue;
             double score = switch (sortMode) {
@@ -229,9 +270,26 @@ public final class DashCombat {
                 case HEALTH -> living.getHealth() + living.getAbsorptionAmount();
                 case FOV -> fov;
             };
-            if (score < bestScore) { bestScore = score; best = living; }
+            boolean better = score < bestScore || sortMode == SortMode.FOV && score == bestScore && distSq < bestDistance;
+            if (better && attackFilters.hasClearPath(player, eye, living.getBoundingBox().getCenter())) {
+                bestScore = score;
+                bestDistance = distSq;
+                best = living;
+            }
         }
         return best;
+    }
+
+    private static boolean eligible(LocalPlayer player, LivingEntity target, double rangeSq) {
+        if (target == player || target.level() != player.level() || !target.isAlive() || target.isRemoved()
+                || !target.isAttackable() || player.distanceToSqr(target) > rangeSq
+                || !attackFilters.allowsTarget(target)) return false;
+        if (auraTrackingExtra == 0.0 && !player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return false;
+        if (target instanceof Player other) {
+            return auraPlayers && !other.isSpectator() && !other.isCreative()
+                    && (!auraIgnoreFriends || !Friends.isFriend(other.getGameProfile().name()));
+        }
+        return target instanceof Enemy ? auraMobs : auraPassiveMobs && target instanceof Animal;
     }
 
     private static int findHotbarAxe(Inventory inv) {
@@ -251,5 +309,12 @@ public final class DashCombat {
         boolean auraOnlyCrits = true;
         boolean auraSprintReset = true;
         boolean auraShieldBreaker = true;
+        boolean auraSmartCriticals;
+        boolean auraLockTarget;
+        boolean auraPassiveMobs;
+        boolean auraRequireAim;
+        double auraTrackingExtra;
+        int attackSkipMask = CombatAttackFilters.DEFAULTS.skipMask();
+        int attackTargetMask = CombatAttackFilters.DEFAULTS.targetMask();
     }
 }

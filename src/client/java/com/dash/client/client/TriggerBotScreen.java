@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
 import java.util.Locale;
@@ -29,6 +30,9 @@ final class TriggerBotScreen extends Screen {
     private boolean onlyCrits;
     private boolean sprintReset;
     private boolean shieldBreaker;
+    private boolean smartCriticals;
+    private int minAttackIntervalMs;
+    private CombatAttackFilters attackFilters;
     private Page page = Page.ROTATIONS;
     private String status = "";
     private int left;
@@ -56,6 +60,9 @@ final class TriggerBotScreen extends Screen {
         onlyCrits = settings.onlyCrits();
         sprintReset = settings.sprintReset();
         shieldBreaker = settings.shieldBreaker();
+        smartCriticals = settings.smartCriticals();
+        minAttackIntervalMs = settings.minAttackIntervalMs();
+        attackFilters = settings.attackFilters();
     }
 
     @Override
@@ -67,10 +74,11 @@ final class TriggerBotScreen extends Screen {
         rowStep = Math.min(23, Math.max(14, (panelHeight - 96) / 5));
         controlHeight = rowStep - 3;
         int innerWidth = panelWidth - 24;
-        int tabWidth = (innerWidth - 12) / Page.values().length;
-        for (Page candidate : Page.values()) {
+        Page[] pages = Page.values();
+        int tabWidth = (innerWidth - 4 * (pages.length - 1)) / pages.length;
+        for (Page candidate : pages) {
             int x = left + 12 + candidate.ordinal() * (tabWidth + 4);
-            int buttonWidth = candidate == Page.ATTACK ? left + panelWidth - 12 - x : tabWidth;
+            int buttonWidth = candidate == Page.FILTERS ? left + panelWidth - 12 - x : tabWidth;
             addRenderableWidget(DashButton.create(Component.literal(
                     (candidate == page ? "› " : "") + candidate.label()), button -> {
                 page = candidate;
@@ -118,7 +126,15 @@ final class TriggerBotScreen extends Screen {
                         () -> sprintReset, () -> sprintReset = !sprintReset);
                 toggle(2, text("Ламати щит сокирою", "Ломать щит топором", "Break shield with axe"),
                         () -> shieldBreaker, () -> shieldBreaker = !shieldBreaker);
+                toggle(3, DashModuleSettings.smartCriticalsLabel(),
+                        () -> smartCriticals, () -> smartCriticals = !smartCriticals);
+                addRenderableWidget(new TriggerSlider(4, DashModuleSettings.attackIntervalLabel(),
+                        minAttackIntervalMs, 0, TriggerBot.MAX_ATTACK_INTERVAL_MS,
+                        TriggerBot.ATTACK_INTERVAL_STEP_MS, false, value -> minAttackIntervalMs = (int) value));
             }
+            case FILTERS -> DashModuleSettings.addAttackFilterButtons(this::addRenderableWidget,
+                    left + 12, rowY(1), innerWidth, controlHeight, rowStep,
+                    () -> attackFilters, filters -> attackFilters = filters);
         }
         int half = (innerWidth - 6) / 2;
         addRenderableWidget(DashButton.create(Component.literal(text("Скасувати", "Отмена", "Cancel")),
@@ -159,7 +175,7 @@ final class TriggerBotScreen extends Screen {
     private void save() {
         TriggerBot.Settings settings = new TriggerBot.Settings(rotationEnabled, rotationStyle, silentRotation,
                 priority, range, fov, players, hostile, neutral, passive, ignoreFriends, onlyCrits,
-                sprintReset, shieldBreaker);
+                sprintReset, shieldBreaker, attackFilters, smartCriticals, minAttackIntervalMs);
         if (TriggerBot.update(settings)) {
             onClose();
         } else {
@@ -179,6 +195,13 @@ final class TriggerBotScreen extends Screen {
         DashShape.frame(graphics, left, top, left + panelWidth, top + panelHeight, 8,
                 HudSettings.shade(.20F), HudSettings.shade(.04F));
         DashUIRenderer.drawString(graphics, font, title, left + 12, top + 11, 0xFFF2EEFF, false);
+        if (page == Page.FILTERS) {
+            int columnWidth = (panelWidth - 30) / 2;
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, DashModuleSettings.skipAttackLabel(), columnWidth),
+                    left + 12, rowY(0) + 2, 0xFFF2EEFF, false);
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, DashModuleSettings.attackTargetsLabel(), columnWidth),
+                    left + 18 + columnWidth, rowY(0) + 2, 0xFFF2EEFF, false);
+        }
         DashUIRenderer.drawString(graphics, font, DashHud.fit(font, status, panelWidth - 24),
                 left + 12, top + panelHeight - 44, 0xFFFFD3A5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -188,7 +211,7 @@ final class TriggerBotScreen extends Screen {
     @Override public void onClose() { minecraft.setScreen(parent); }
 
     private enum Page {
-        ROTATIONS, TARGETS, RANGE, ATTACK;
+        ROTATIONS, TARGETS, RANGE, ATTACK, FILTERS;
 
         String label() {
             return switch (this) {
@@ -196,6 +219,7 @@ final class TriggerBotScreen extends Screen {
                 case TARGETS -> text("Цілі", "Цели", "Targets");
                 case RANGE -> text("Дальність", "Дальность", "Range");
                 case ATTACK -> text("Удар", "Удар", "Attack");
+                case FILTERS -> text("Фільтри", "Фильтры", "Filters");
             };
         }
     }
@@ -226,7 +250,9 @@ final class TriggerBotScreen extends Screen {
         }
 
         @Override protected void updateMessage() {
-            String number = degrees ? (int) amount() + "°" : String.format(Locale.ROOT, "%.1f", amount());
+            double amount = amount();
+            String number = degrees ? (int) amount + "°" : step >= 1.0
+                    ? Integer.toString((int) amount) : String.format(Locale.ROOT, "%.1f", amount);
             setMessage(Component.literal(label + " · " + number));
         }
 

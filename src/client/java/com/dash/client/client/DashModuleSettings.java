@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashCombatSettings;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
@@ -10,9 +11,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 
 /** UI-only adapters. Every control reads live module state and commits through its existing API. */
 final class DashModuleSettings {
@@ -162,10 +165,18 @@ final class DashModuleSettings {
                 () -> TriggerBot.settings().ignoreFriends(), v -> updateTrigger("friends", v)));
         out.add(toggle("trigger.crits", text("Тільки крити", "Только криты", "Only criticals"), "",
                 () -> TriggerBot.settings().onlyCrits(), v -> updateTrigger("crits", v)));
+        out.add(toggle("trigger.smartCriticals", smartCriticalsLabel(), smartCriticalsDescription(),
+                () -> TriggerBot.settings().smartCriticals(), v -> updateTrigger("smartCriticals", v)));
+        out.add(slider("trigger.minAttackIntervalMs", attackIntervalLabel(),
+                text("Додаткова пауза між ударами", "Дополнительная пауза между ударами", "Additional delay between attacks"),
+                () -> TriggerBot.settings().minAttackIntervalMs(), v -> updateTrigger("minAttackIntervalMs", v),
+                0, TriggerBot.MAX_ATTACK_INTERVAL_MS, TriggerBot.ATTACK_INTERVAL_STEP_MS));
         out.add(toggle("trigger.sprint", text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"), "",
                 () -> TriggerBot.settings().sprintReset(), v -> updateTrigger("sprint", v)));
         out.add(toggle("trigger.shield", text("Ламати щит", "Ломать щит", "Shield breaker"), "",
                 () -> TriggerBot.settings().shieldBreaker(), v -> updateTrigger("shield", v)));
+        attackFilters(out, "trigger", () -> TriggerBot.settings().attackFilters(),
+                filters -> TriggerBot.update(TriggerBot.settings().withAttackFilters(filters)));
     }
 
     private static int triggerMask(TriggerBot.Settings s) {
@@ -186,7 +197,10 @@ final class DashModuleSettings {
                 field.equals("friends") ? (Boolean) value : s.ignoreFriends(),
                 field.equals("crits") ? (Boolean) value : s.onlyCrits(),
                 field.equals("sprint") ? (Boolean) value : s.sprintReset(),
-                field.equals("shield") ? (Boolean) value : s.shieldBreaker()));
+                field.equals("shield") ? (Boolean) value : s.shieldBreaker(),
+                s.attackFilters(),
+                field.equals("smartCriticals") ? (Boolean) value : s.smartCriticals(),
+                field.equals("minAttackIntervalMs") ? ((Number) value).intValue() : s.minAttackIntervalMs()));
     }
 
     private static void aim(List<Control> out) {
@@ -235,32 +249,155 @@ final class DashModuleSettings {
         out.add(toggle("combat.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
                 () -> DashCombat.silentRotation, v -> combatChange(() -> DashCombat.silentRotation = v)));
         out.add(new Control("combat.targets", Kind.MULTISELECT, text("Типи цілей", "Типы целей", "Target types"), "",
-                () -> (DashCombat.auraPlayers ? 1 : 0) | (DashCombat.auraMobs ? 2 : 0), v -> combatChange(() -> {
-                    int mask = ((Number) v).intValue(); DashCombat.auraPlayers = (mask & 1) != 0; DashCombat.auraMobs = (mask & 2) != 0;
-                }), List.of(text("Гравці", "Игроки", "Players"), text("Моби", "Мобы", "Mobs")), 0, 0, 0));
+                () -> (DashCombat.auraPlayers ? 1 : 0) | (DashCombat.auraMobs ? 2 : 0)
+                        | (DashCombat.auraPassiveMobs ? 4 : 0), v -> combatChange(() -> {
+                    int mask = ((Number) v).intValue();
+                    DashCombat.auraPlayers = (mask & 1) != 0;
+                    DashCombat.auraMobs = (mask & 2) != 0;
+                    DashCombat.auraPassiveMobs = (mask & 4) != 0;
+                }), List.of(text("Гравці", "Игроки", "Players"),
+                        text("Ворожі моби", "Враждебные мобы", "Hostile mobs"), passiveMobsLabel()), 0, 0, 0));
         out.add(toggle("combat.friends", text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"), "",
                 () -> DashCombat.auraIgnoreFriends, v -> combatChange(() -> DashCombat.auraIgnoreFriends = v)));
+        out.add(toggle("combat.lockTarget", lockTargetLabel(),
+                text("Утримує поточну ціль, поки вона відповідає фільтрам",
+                        "Удерживает текущую цель, пока она соответствует фильтрам",
+                        "Keeps the current target while it matches the filters"),
+                () -> DashCombat.auraLockTarget, v -> combatChange(() -> DashCombat.auraLockTarget = v)));
+        out.add(slider("combat.trackingExtra", trackingExtraLabel(),
+                text("Додаткова дистанція для стеження за ціллю", "Дополнительная дистанция для отслеживания цели",
+                        "Additional distance for tracking a target"),
+                () -> DashCombat.auraTrackingExtra, v -> combatChange(() -> DashCombat.auraTrackingExtra = v.doubleValue()),
+                0, DashCombatSettings.MAX_TRACKING_EXTRA, .1));
         out.add(toggle("combat.crits", text("Тільки крити", "Только криты", "Only criticals"), "",
                 () -> DashCombat.auraOnlyCrits, v -> combatChange(() -> DashCombat.auraOnlyCrits = v)));
+        out.add(toggle("combat.smartCriticals", smartCriticalsLabel(), smartCriticalsDescription(),
+                () -> DashCombat.auraSmartCriticals, v -> combatChange(() -> DashCombat.auraSmartCriticals = v)));
+        out.add(toggle("combat.requireAim", requireAimLabel(), "",
+                () -> DashCombat.auraRequireAim, v -> combatChange(() -> DashCombat.auraRequireAim = v)));
         out.add(toggle("combat.sprint", text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"), "",
                 () -> DashCombat.auraSprintReset, v -> combatChange(() -> DashCombat.auraSprintReset = v)));
         out.add(toggle("combat.shield", text("Ламати щит", "Ломать щит", "Shield breaker"), "",
                 () -> DashCombat.auraShieldBreaker, v -> combatChange(() -> DashCombat.auraShieldBreaker = v)));
+        attackFilters(out, "combat", () -> DashCombat.attackFilters,
+                filters -> combatChange(() -> DashCombat.attackFilters = filters));
+    }
+
+    static String smartCriticalsLabel() {
+        return text("Розумні крити", "Умные криты", "Smart criticals");
+    }
+
+    private static String smartCriticalsDescription() {
+        return text("Дозволяє звичайний удар на землі, коли стрибок не натиснуто",
+                "Разрешает обычный удар на земле, когда прыжок не нажат",
+                "Allows a normal ground attack when jump is released");
+    }
+
+    static String attackIntervalLabel() {
+        return text("Мін. інтервал, мс", "Мин. интервал, мс", "Min. interval, ms");
+    }
+
+    static String passiveMobsLabel() {
+        return text("Мирні моби", "Мирные мобы", "Passive mobs");
+    }
+
+    static String lockTargetLabel() {
+        return text("Утримувати ціль", "Удерживать цель", "Keep target");
+    }
+
+    static String trackingExtraLabel() {
+        return text("Додаткова дальність стеження", "Дополнительная дальность отслеживания", "Extra tracking range");
+    }
+
+    static String requireAimLabel() {
+        return text("Удар лише при наведенні", "Удар только при наведении", "Require aim on target");
+    }
+
+    private static void attackFilters(List<Control> out, String prefix, Supplier<CombatAttackFilters> current,
+                                      Function<CombatAttackFilters, Boolean> save) {
+        out.add(new Control(prefix + ".skipAttack", Kind.MULTISELECT, skipAttackLabel(), "",
+                () -> current.get().skipMask(),
+                mask -> save.apply(new CombatAttackFilters(((Number) mask).intValue(), current.get().targetMask())),
+                skipAttackOptions(), 0, 0, 0));
+        out.add(new Control(prefix + ".attackTargets", Kind.MULTISELECT, attackTargetsLabel(), "",
+                () -> current.get().targetMask(),
+                mask -> save.apply(new CombatAttackFilters(current.get().skipMask(), ((Number) mask).intValue())),
+                attackTargetOptions(), 0, 0, 0));
+    }
+
+    static String skipAttackLabel() {
+        return text("Не бити якщо", "Не бить, если", "Do not attack when");
+    }
+
+    static String attackTargetsLabel() {
+        return text("Бити", "Бить", "Attack");
+    }
+
+    private static List<String> skipAttackOptions() {
+        return List.of(
+                text("Використовуються зілля", "Используются зелья", "Using a potion"),
+                text("Використовується їжа", "Используется еда", "Eating"),
+                text("Меч не в руці", "Меч не в руке", "Sword is not held"));
+    }
+
+    private static List<String> attackTargetOptions() {
+        return List.of(
+                text("Невидимих", "Невидимых", "Invisible targets"),
+                text("Гравців у броні", "Игроков в броне", "Armored players"),
+                text("Гравців без броні", "Игроков без брони", "Unarmored players"),
+                text("Через траву", "Сквозь траву", "Through grass"));
+    }
+
+    static void addAttackFilterButtons(Consumer<DashButton> add, int x, int y, int width, int height, int step,
+                                       Supplier<CombatAttackFilters> current, Consumer<CombatAttackFilters> change) {
+        int columnWidth = (width - 6) / 2;
+        filterButtons(add, x, y, columnWidth, height, step, skipAttackOptions(),
+                () -> current.get().skipMask(),
+                mask -> change.accept(new CombatAttackFilters(mask, current.get().targetMask())));
+        filterButtons(add, x + columnWidth + 6, y, width - columnWidth - 6, height, step, attackTargetOptions(),
+                () -> current.get().targetMask(),
+                mask -> change.accept(new CombatAttackFilters(current.get().skipMask(), mask)));
+    }
+
+    private static void filterButtons(Consumer<DashButton> add, int x, int y, int width, int height, int step,
+                                      List<String> options, Supplier<Integer> mask, Consumer<Integer> change) {
+        for (int row = 0; row < options.size(); row++) {
+            int option = 1 << row;
+            String label = options.get(row);
+            add.accept(DashButton.create(filterButtonLabel(label, mask.get(), option), button -> {
+                int selection = mask.get() ^ option;
+                change.accept(selection);
+                button.setMessage(filterButtonLabel(label, selection, option));
+            }).bounds(x, y + row * step, width, height).build());
+        }
+    }
+
+    private static Component filterButtonLabel(String label, int mask, int option) {
+        return Component.literal(((mask & option) != 0 ? "✓  " : "○  ") + label);
     }
 
     private static boolean combatChange(Runnable change) {
         var rotation = DashCombat.rotationStyle;
         var priority = DashCombat.sortMode;
-        double range = DashCombat.auraRange, fov = DashCombat.auraFov;
+        double range = DashCombat.auraRange, fov = DashCombat.auraFov, trackingExtra = DashCombat.auraTrackingExtra;
         boolean silent = DashCombat.silentRotation, players = DashCombat.auraPlayers, mobs = DashCombat.auraMobs,
                 friends = DashCombat.auraIgnoreFriends, crits = DashCombat.auraOnlyCrits,
-                sprint = DashCombat.auraSprintReset, shield = DashCombat.auraShieldBreaker;
+                sprint = DashCombat.auraSprintReset, shield = DashCombat.auraShieldBreaker,
+                passiveMobs = DashCombat.auraPassiveMobs, smartCriticals = DashCombat.auraSmartCriticals,
+                lockTarget = DashCombat.auraLockTarget, requireAim = DashCombat.auraRequireAim;
+        var filters = DashCombat.attackFilters;
         change.run();
         if (DashCombat.save()) return true;
         DashCombat.rotationStyle = rotation; DashCombat.sortMode = priority;
         DashCombat.auraRange = range; DashCombat.auraFov = fov; DashCombat.silentRotation = silent;
         DashCombat.auraPlayers = players; DashCombat.auraMobs = mobs; DashCombat.auraIgnoreFriends = friends;
         DashCombat.auraOnlyCrits = crits; DashCombat.auraSprintReset = sprint; DashCombat.auraShieldBreaker = shield;
+        DashCombat.auraPassiveMobs = passiveMobs;
+        DashCombat.auraSmartCriticals = smartCriticals;
+        DashCombat.auraLockTarget = lockTarget;
+        DashCombat.auraRequireAim = requireAim;
+        DashCombat.auraTrackingExtra = trackingExtra;
+        DashCombat.attackFilters = filters;
         return false;
     }
 
