@@ -125,7 +125,7 @@ public final class DashRotationController {
                 || options.keyRight.isDown() || options.keyJump.isDown() || options.keyShift.isDown();
     }
 
-    public static boolean yieldsToMovement(Minecraft client, RotationStyle style, boolean silent) {
+    public static boolean usesVisibleTrackingWhileMoving(Minecraft client, RotationStyle style, boolean silent) {
         return silent && style != RotationStyle.LEGIT && hasMovementInput(client);
     }
 
@@ -208,13 +208,20 @@ public final class DashRotationController {
         LocalPlayer player = client.player;
         cleanupIfInactive(client);
         if (owner == null || SaveMode.isPaused() || player == null || client.level == null || target == null
-                || target.level() != client.level || yieldsToMovement(client, style, silent)) {
+                || target.level() != client.level) {
             reset(client, owner);
             return;
         }
+        boolean trackVisibly = usesVisibleTrackingWhileMoving(client, style, silent);
+        if (trackVisibly) releaseForMovement(client, player);
         claim(client, owner);
         dispatchOwner = owner;
         try {
+            if (trackVisibly) {
+                // Use the shared camera/actor heading during travel, as in the visible Legit mode.
+                updateLegit(client, player, target);
+                return;
+            }
             switch (style) {
                 case SPOOKY_TIME -> updateSpookyTime(client, player, target, silent);
                 case FUN_TIME -> updateFunTime(client, player, target, silent, attackReady, attackRange, successfulAttacks);

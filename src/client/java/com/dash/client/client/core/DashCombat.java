@@ -26,6 +26,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.EntityHitResult;
 import org.slf4j.Logger;
 
 /** The AttackAura portion of the supplied combat suite, isolated from its other modules. */
@@ -172,9 +173,10 @@ public final class DashCombat {
     }
 
     private static void tickAttackAura(Minecraft client, LocalPlayer player) {
-        LivingEntity best = findTarget(client, player);
+        boolean trackVisibly = DashRotationController.usesVisibleTrackingWhileMoving(client, rotationStyle, silentRotation);
+        LivingEntity best = findTarget(client, player, trackVisibly);
         currentTarget = best;
-        if (best == null || DashRotationController.yieldsToMovement(client, rotationStyle, silentRotation)) {
+        if (best == null) {
             DashRotationController.reset(client, DashRotationController.Owner.KILL_AURA);
             return;
         }
@@ -185,6 +187,8 @@ public final class DashCombat {
         DashRotationController.updateTarget(client, DashRotationController.Owner.KILL_AURA, best, rotationStyle, silentRotation, attackReady,
                 (float) auraRange, successfulAttacks);
         if (!attackReady) return;
+        if (trackVisibly && (!(player.raycastHitResult(1.0F, player) instanceof EntityHitResult hit)
+                || hit.getEntity() != best || !player.isWithinAttackRange(best.getBoundingBox(), 0.0))) return;
 
         int prevSlot = -1;
         Inventory inv = player.getInventory();
@@ -210,7 +214,7 @@ public final class DashCombat {
         }
     }
 
-    private static LivingEntity findTarget(Minecraft client, LocalPlayer player) {
+    private static LivingEntity findTarget(Minecraft client, LocalPlayer player, boolean trackVisibly) {
         LivingEntity best = null;
         double bestScore = Double.MAX_VALUE;
         double rangeSq = auraRange * auraRange;
@@ -225,6 +229,8 @@ public final class DashCombat {
             } else continue;
             double distSq = player.distanceToSqr(living);
             if (distSq > rangeSq) continue;
+            if (trackVisibly && (!living.isAttackable() || !player.hasLineOfSight(living)
+                    || !player.isWithinAttackRange(living.getBoundingBox(), 0.0))) continue;
             double fov = DashRotationController.fovTo(player, living);
             if (fov > auraFov * 0.5) continue;
             double score = switch (sortMode) {

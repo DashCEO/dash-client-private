@@ -217,8 +217,7 @@ final class TriggerBot {
         LocalPlayer player = client.player;
         boolean ready = readyToStrike(player);
         LivingEntity selected = null;
-        if (config.rotationEnabled() && !DashRotationController.yieldsToMovement(client,
-                config.rotationStyle(), config.silentRotation())) {
+        if (config.rotationEnabled()) {
             selected = selectTarget(client, player);
             if (selected == null) {
                 resetRotations(client);
