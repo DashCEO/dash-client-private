@@ -119,14 +119,21 @@ public final class DashRotationController {
         return cameraPitch;
     }
 
-    /** Vanilla movement uses the visible heading while combat holds a separate player yaw. */
-    public static float movementYaw(Entity entity, float vanillaYaw) {
-        if (!(entity instanceof LocalPlayer player) || !active || !silentMode
-                || controlledPlayer != player || SaveMode.isPaused()) {
-            return vanillaYaw;
+    private static boolean hasMovementInput(Minecraft client) {
+        var options = client.options;
+        return options.keyUp.isDown() || options.keyDown.isDown() || options.keyLeft.isDown()
+                || options.keyRight.isDown() || options.keyJump.isDown() || options.keyShift.isDown();
+    }
+
+    public static boolean yieldsToMovement(Minecraft client, RotationStyle style, boolean silent) {
+        return silent && style != RotationStyle.LEGIT && hasMovementInput(client);
+    }
+
+    /** Release the detached view before vanilla reads the player's heading for travel. */
+    public static void releaseForMovement(Minecraft client, LocalPlayer player) {
+        if (player == client.player && active && silentMode && controlledPlayer == player && hasMovementInput(client)) {
+            reset(client);
         }
-        Minecraft client = Minecraft.getInstance();
-        return player == client.player && player.level() == client.level ? cameraYaw : vanillaYaw;
     }
 
     public static void reset() {
@@ -201,7 +208,10 @@ public final class DashRotationController {
         LocalPlayer player = client.player;
         cleanupIfInactive(client);
         if (owner == null || SaveMode.isPaused() || player == null || client.level == null || target == null
-                || target.level() != client.level) return;
+                || target.level() != client.level || yieldsToMovement(client, style, silent)) {
+            reset(client, owner);
+            return;
+        }
         claim(client, owner);
         dispatchOwner = owner;
         try {
@@ -213,6 +223,9 @@ public final class DashRotationController {
                 case LEGIT -> updateLegit(client, player, target);
                 case SNAP -> updateSnap(client, player, target, silent, attackReady);
             }
+        } catch (RuntimeException failure) {
+            reset(client, owner);
+            throw failure;
         } finally {
             dispatchOwner = null;
         }
@@ -491,6 +504,10 @@ public final class DashRotationController {
         if (SaveMode.isPaused() || player == null || client.level == null) return;
         if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(yawStep)
                 || !Float.isFinite(pitchStep) || !Float.isFinite(retYaw) || !Float.isFinite(retPitch)) return;
+        if (silent && hasMovementInput(client)) {
+            releaseForMovement(client, player);
+            return;
+        }
         claim(client, dispatchOwner == null ? Owner.KILL_AURA : dispatchOwner);
 
         if (!active) {
@@ -525,6 +542,10 @@ public final class DashRotationController {
         cleanupIfInactive(client);
         LocalPlayer player = client.player;
         if (owner == null || activeOwner != owner || SaveMode.isPaused() || player == null || client.level == null) {
+            return;
+        }
+        if (active && silentMode && hasMovementInput(client)) {
+            reset(client, owner);
             return;
         }
         boolean appliedRequest = lastRequestTick == tickCounter;

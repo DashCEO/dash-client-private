@@ -174,7 +174,10 @@ public final class DashCombat {
     private static void tickAttackAura(Minecraft client, LocalPlayer player) {
         LivingEntity best = findTarget(client, player);
         currentTarget = best;
-        if (best == null) return;
+        if (best == null || DashRotationController.yieldsToMovement(client, rotationStyle, silentRotation)) {
+            DashRotationController.reset(client, DashRotationController.Owner.KILL_AURA);
+            return;
+        }
         boolean inFluid = player.isInWater() || player.isInLava() || player.onClimbable() || player.isFallFlying();
         boolean critOk = !auraOnlyCrits || inFluid || (player.fallDistance > 0.05F && !player.onGround());
         boolean attackReady = !player.isUsingItem() && auraCooldownTicks == 0
