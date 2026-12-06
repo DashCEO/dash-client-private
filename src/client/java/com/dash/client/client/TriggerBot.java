@@ -1,5 +1,7 @@
 package com.dash.client.client;
 
+import static com.dash.client.client.DashLanguage.text;
+
 import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashRotationController;
@@ -28,6 +30,9 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -35,14 +40,15 @@ import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 final class TriggerBot {
-    static final double MIN_RANGE = 2.0;
-    static final double MAX_RANGE = 5.0;
+    static final double MIN_RANGE = 1.0;
+    static final double MAX_RANGE = 6.0;
     static final int MAX_ATTACK_INTERVAL_MS = 1000;
     static final int ATTACK_INTERVAL_STEP_MS = 50;
+    private static final int SMART_GROUNDED_TICKS = 5;
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final Settings DEFAULTS = new Settings(true, RotationStyle.SPOOKY_TIME, true,
-            DashCombat.SortMode.NEAREST, 3.0, 180.0, true, false, false, false, true, false, true, false,
-            CombatAttackFilters.DEFAULTS, false, 0);
+    private static final Settings DEFAULTS = new Settings(false, RotationStyle.SPOOKY_TIME, true,
+            DashCombat.SortMode.NEAREST, 2.9, 180.0, true, false, false, false, true, true, true, false,
+            CombatAttackFilters.DEFAULTS, true, 0, false);
     private static Settings config = DEFAULTS;
     private static boolean settingsDirty;
     private static KeyMapping toggleKey;
@@ -51,6 +57,8 @@ final class TriggerBot {
     private static int dispatchedAttacks;
     private static LocalPlayer attackTimerPlayer;
     private static long lastAttackNanos;
+    private static int groundedTicks;
+    private static int lastGroundedPlayerTick = Integer.MIN_VALUE;
 
     private TriggerBot() {}
 
@@ -58,11 +66,25 @@ final class TriggerBot {
                     DashCombat.SortMode priority, double range, double fov, boolean players,
                     boolean hostile, boolean neutral, boolean passive, boolean ignoreFriends,
                     boolean onlyCrits, boolean sprintReset, boolean shieldBreaker, CombatAttackFilters attackFilters,
-                    boolean smartCriticals, int minAttackIntervalMs) {
+                    boolean smartCriticals, int minAttackIntervalMs, boolean weaponOnly) {
+        AttackMode attackMode() {
+            if (!onlyCrits) return AttackMode.NORMAL;
+            return smartCriticals ? AttackMode.SMART : AttackMode.CRITICALS;
+        }
+        Settings withAttackMode(AttackMode mode) {
+            return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, range, fov,
+                    players, hostile, neutral, passive, ignoreFriends, mode != AttackMode.NORMAL, sprintReset, shieldBreaker,
+                    attackFilters, mode == AttackMode.SMART, minAttackIntervalMs, weaponOnly);
+        }
+        Settings withWeaponOnly(boolean value) {
+            return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, range, fov,
+                    players, hostile, neutral, passive, ignoreFriends, onlyCrits, sprintReset, shieldBreaker,
+                    attackFilters, smartCriticals, minAttackIntervalMs, value);
+        }
         Settings withRange(double value) {
             return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, value, fov,
                     players, hostile, neutral, passive, ignoreFriends, onlyCrits, sprintReset, shieldBreaker,
-                    attackFilters, smartCriticals, minAttackIntervalMs);
+                    attackFilters, smartCriticals, minAttackIntervalMs, weaponOnly);
         }
         Settings withTarget(TargetType type) {
             return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, range, fov,
@@ -70,12 +92,25 @@ final class TriggerBot {
                     type == TargetType.HOSTILE ? !hostile : hostile,
                     type == TargetType.NEUTRAL ? !neutral : neutral,
                     type == TargetType.PASSIVE ? !passive : passive,
-                    ignoreFriends, onlyCrits, sprintReset, shieldBreaker, attackFilters, smartCriticals, minAttackIntervalMs);
+                    ignoreFriends, onlyCrits, sprintReset, shieldBreaker, attackFilters, smartCriticals, minAttackIntervalMs,
+                    weaponOnly);
         }
         Settings withAttackFilters(CombatAttackFilters filters) {
             return new Settings(rotationEnabled, rotationStyle, silentRotation, priority, range, fov,
                     players, hostile, neutral, passive, ignoreFriends, onlyCrits, sprintReset, shieldBreaker,
-                    filters, smartCriticals, minAttackIntervalMs);
+                    filters, smartCriticals, minAttackIntervalMs, weaponOnly);
+        }
+    }
+
+    enum AttackMode {
+        NORMAL, SMART, CRITICALS;
+
+        String label() {
+            return switch (this) {
+                case NORMAL -> text("Звичайний", "Обычный", "Normal");
+                case SMART -> text("Розумний", "Умный", "Smart");
+                case CRITICALS -> text("Лише крити", "Только криты", "Criticals only");
+            };
         }
     }
 
@@ -154,13 +189,14 @@ final class TriggerBot {
                     bool(values, "players", DEFAULTS.players()), bool(values, "hostile", DEFAULTS.hostile()),
                     bool(values, "neutral", DEFAULTS.neutral()), bool(values, "passive", DEFAULTS.passive()),
                     bool(values, "ignoreFriends", DEFAULTS.ignoreFriends()),
-                    bool(values, "onlyCrits", DEFAULTS.onlyCrits()), bool(values, "sprintReset", DEFAULTS.sprintReset()),
+                    bool(values, "onlyCrits", false), bool(values, "sprintReset", DEFAULTS.sprintReset()),
                     bool(values, "shieldBreaker", DEFAULTS.shieldBreaker()),
                     new CombatAttackFilters(integer(values, "attackSkipMask", DEFAULTS.attackFilters().skipMask()),
                             integer(values, "attackTargetMask", DEFAULTS.attackFilters().targetMask())),
-                    bool(values, "smartCriticals", DEFAULTS.smartCriticals()),
+                    bool(values, "smartCriticals", false),
                     Math.clamp(integer(values, "minAttackIntervalMs", DEFAULTS.minAttackIntervalMs()),
-                            0, MAX_ATTACK_INTERVAL_MS));
+                            0, MAX_ATTACK_INTERVAL_MS),
+                    bool(values, "weaponOnly", DEFAULTS.weaponOnly()));
         } catch (IOException | IllegalArgumentException exception) {
             LOGGER.warn("Could not read Trigger Bot settings", exception);
         }
@@ -200,6 +236,7 @@ final class TriggerBot {
         values.setProperty("shieldBreaker", Boolean.toString(config.shieldBreaker()));
         values.setProperty("smartCriticals", Boolean.toString(config.smartCriticals()));
         values.setProperty("minAttackIntervalMs", Integer.toString(config.minAttackIntervalMs()));
+        values.setProperty("weaponOnly", Boolean.toString(config.weaponOnly()));
         values.setProperty("attackSkipMask", Integer.toString(config.attackFilters().skipMask()));
         values.setProperty("attackTargetMask", Integer.toString(config.attackFilters().targetMask()));
         Path path = settingsFile();
@@ -237,19 +274,25 @@ final class TriggerBot {
         if (attackTimerPlayer == player) return;
         attackTimerPlayer = player;
         lastAttackNanos = 0;
+        clearGrounding();
     }
     static void cleanupIfInactive(Minecraft client, boolean allowed) {
         resetAttackTimer(enabled ? client.player : null);
-        if (!allowed || !enabled || !readyContext(client)) resetRotations(client);
+        if (!allowed || !enabled || !readyContext(client)) {
+            clearGrounding();
+            resetRotations(client);
+        }
     }
 
     static void tick(Minecraft client) {
         if (!enabled || !readyContext(client)) {
+            clearGrounding();
             resetRotations(client);
             return;
         }
         LocalPlayer player = client.player;
         resetAttackTimer(player);
+        updateGrounding(player);
         boolean ready = readyToStrike(player);
         LivingEntity selected = null;
         if (config.rotationEnabled()) {
@@ -303,12 +346,31 @@ final class TriggerBot {
         if (player.getAttackStrengthScale(.5F) < 1.0F || player.cannotAttackWithItem(player.getMainHandItem(), 0)) return false;
         if (config.minAttackIntervalMs() > 0 && lastAttackNanos != 0
                 && System.nanoTime() - lastAttackNanos < config.minAttackIntervalMs() * 1_000_000L) return false;
-        if (config.onlyCrits() && config.smartCriticals()) return DashCombat.smartCriticalReady(player, config.sprintReset());
+        AttackMode mode = config.attackMode();
+        if (mode == AttackMode.SMART) {
+            return (!player.onGround() || groundedTicks >= SMART_GROUNDED_TICKS)
+                    && DashCombat.smartCriticalReady(player, config.sprintReset());
+        }
         boolean jumping = !player.onGround() && !player.isInWater() && !player.isInLava()
                 && !player.onClimbable() && !player.isPassenger() && !player.getAbilities().flying
                 && !player.isFallFlying() && !player.isMobilityRestricted();
         if (jumping && (player.getDeltaMovement().y >= 0 || player.fallDistance <= 0)) return false;
-        return !config.onlyCrits() || jumping && (!player.isSprinting() || config.sprintReset());
+        return mode != AttackMode.CRITICALS || jumping && (!player.isSprinting() || config.sprintReset());
+    }
+    private static void updateGrounding(LocalPlayer player) {
+        if (!player.onGround()) {
+            clearGrounding();
+            return;
+        }
+        int tick = player.tickCount;
+        if (tick == lastGroundedPlayerTick) return;
+        groundedTicks = tick - lastGroundedPlayerTick == 1
+                ? Math.min(SMART_GROUNDED_TICKS, groundedTicks + 1) : 1;
+        lastGroundedPlayerTick = tick;
+    }
+    private static void clearGrounding() {
+        groundedTicks = 0;
+        lastGroundedPlayerTick = Integer.MIN_VALUE;
     }
     private static LivingEntity selectTarget(Minecraft client, LocalPlayer player) {
         LivingEntity best = null;
@@ -343,9 +405,15 @@ final class TriggerBot {
     }
     private static boolean readyContext(Minecraft client) {
         return canInteract(client) && client.player.isAlive() && !client.player.isSpectator()
+                && allowsHeldItem(client.player.getMainHandItem(), config.weaponOnly())
                 && !config.attackFilters().blocksAttack(client.player) && !client.player.isHandsBusy()
                 && !InventoryBindSupport.busy(client) && client.getCameraEntity() == client.player
                 && client.mouseHandler.isMouseGrabbed() && !client.gameMode.isDestroying() && !Freelook.isActive(client);
+    }
+    static boolean allowsHeldItem(ItemStack held, boolean weaponOnly) {
+        if (held.getItem() instanceof CrossbowItem) return false;
+        return !weaponOnly || held.is(ItemTags.SWORDS) || held.is(ItemTags.AXES)
+                || held.is(ItemTags.SPEARS) || held.is(Items.MACE) || held.is(Items.TRIDENT);
     }
     private static boolean canInteract(Minecraft client) {
         return client.player != null && client.level != null && client.gameMode != null

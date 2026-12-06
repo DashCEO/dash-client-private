@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.TriggerBot.AttackMode;
 import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
@@ -27,10 +28,10 @@ final class TriggerBotScreen extends Screen {
     private boolean neutral;
     private boolean passive;
     private boolean ignoreFriends;
-    private boolean onlyCrits;
+    private AttackMode attackMode;
     private boolean sprintReset;
     private boolean shieldBreaker;
-    private boolean smartCriticals;
+    private boolean weaponOnly;
     private int minAttackIntervalMs;
     private CombatAttackFilters attackFilters;
     private Page page = Page.ROTATIONS;
@@ -57,10 +58,10 @@ final class TriggerBotScreen extends Screen {
         neutral = settings.neutral();
         passive = settings.passive();
         ignoreFriends = settings.ignoreFriends();
-        onlyCrits = settings.onlyCrits();
+        attackMode = settings.attackMode();
         sprintReset = settings.sprintReset();
         shieldBreaker = settings.shieldBreaker();
-        smartCriticals = settings.smartCriticals();
+        weaponOnly = settings.weaponOnly();
         minAttackIntervalMs = settings.minAttackIntervalMs();
         attackFilters = settings.attackFilters();
     }
@@ -120,14 +121,17 @@ final class TriggerBotScreen extends Screen {
                 addRenderableWidget(new TriggerSlider(2, "FOV", fov, 30, 360, 5, true, value -> fov = value));
             }
             case ATTACK -> {
-                toggle(0, text("Тільки крити", "Только криты", "Only criticals"),
-                        () -> onlyCrits, () -> onlyCrits = !onlyCrits);
+                addRenderableWidget(DashButton.create(attackModeLabel(), button -> {
+                    AttackMode[] values = AttackMode.values();
+                    attackMode = values[(attackMode.ordinal() + 1) % values.length];
+                    button.setMessage(attackModeLabel());
+                }).bounds(left + 12, rowY(0), innerWidth, controlHeight).build());
                 toggle(1, text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"),
                         () -> sprintReset, () -> sprintReset = !sprintReset);
                 toggle(2, text("Ламати щит сокирою", "Ломать щит топором", "Break shield with axe"),
                         () -> shieldBreaker, () -> shieldBreaker = !shieldBreaker);
-                toggle(3, DashModuleSettings.smartCriticalsLabel(),
-                        () -> smartCriticals, () -> smartCriticals = !smartCriticals);
+                toggle(3, text("Лише зі зброєю", "Только с оружием", "Weapon only"),
+                        () -> weaponOnly, () -> weaponOnly = !weaponOnly);
                 addRenderableWidget(new TriggerSlider(4, DashModuleSettings.attackIntervalLabel(),
                         minAttackIntervalMs, 0, TriggerBot.MAX_ATTACK_INTERVAL_MS,
                         TriggerBot.ATTACK_INTERVAL_STEP_MS, false, value -> minAttackIntervalMs = (int) value));
@@ -163,6 +167,10 @@ final class TriggerBotScreen extends Screen {
         return Component.literal(text("Обертання · ", "Вращение · ", "Rotation · ") + rotationStyle.display);
     }
 
+    private Component attackModeLabel() {
+        return Component.literal(text("Режим удару · ", "Режим удара · ", "Attack mode · ") + attackMode.label());
+    }
+
     private Component priorityLabel() {
         String value = switch (priority) {
             case NEAREST -> text("Найближча", "Ближайшая", "Nearest");
@@ -174,8 +182,8 @@ final class TriggerBotScreen extends Screen {
 
     private void save() {
         TriggerBot.Settings settings = new TriggerBot.Settings(rotationEnabled, rotationStyle, silentRotation,
-                priority, range, fov, players, hostile, neutral, passive, ignoreFriends, onlyCrits,
-                sprintReset, shieldBreaker, attackFilters, smartCriticals, minAttackIntervalMs);
+                priority, range, fov, players, hostile, neutral, passive, ignoreFriends, attackMode != AttackMode.NORMAL,
+                sprintReset, shieldBreaker, attackFilters, attackMode == AttackMode.SMART, minAttackIntervalMs, weaponOnly);
         if (TriggerBot.update(settings)) {
             onClose();
         } else {

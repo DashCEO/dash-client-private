@@ -48,15 +48,29 @@ public final class AimAssist {
     static final int DEFAULT_AURA_TURN_SPEED = 230;
     static final Priority DEFAULT_AURA_PRIORITY = Priority.NEAREST;
     static final boolean DEFAULT_AURA_CRIT_TIMING = true;
+    static final int TRACK_PLAYERS = 1;
+    static final int TRACK_MOBS = 2;
+    static final int TRACK_INVISIBLE = 4;
+    static final int TRACK_ARMORED = 8;
+    static final int TRACK_UNARMORED = 16;
+    static final int TRACK_NETHERITE = 32;
+    static final int TRACK_TARGET_MASK = 63;
+    static final int MIN_TRACK_FOV = 20;
+    static final int MAX_TRACK_FOV = 360;
+    static final int MAX_TRACK_HOLD = 30;
+    static final float MIN_CROSSBOW_RANGE = 1.0F;
+    static final float MAX_CROSSBOW_RANGE = 100.0F;
+    static final TrackingOptions DEFAULT_TRACKING = new TrackingOptions(90, 5, false, true, true,
+            TRACK_PLAYERS | TRACK_ARMORED | TRACK_UNARMORED, false, 20.0F);
     private static final Settings DEFAULT_SETTINGS =
             new Settings(0.50F, 0.50F, DEFAULT_RADIUS, DEFAULT_DURATION_MS, Mode.SMART,
                     DEFAULT_AURA_TURN_SPEED, DEFAULT_AURA_PRIORITY, DEFAULT_AURA_CRIT_TIMING);
     private static final double CONE_ALIGNMENT = Math.cos(Math.toRadians(45.0));
-    private static final double VANILLA_TURN_SCALE = 0.15;
+    static final double VANILLA_TURN_SCALE = 0.15;
     private static final int SMART_TURN_SPEED = 700;
-    private static final double MIN_MANUAL_STEP = 0.0075;
-    private static final double MAX_MANUAL_STEP = 6.0;
-    private static final long SCAN_NANOS = 50_000_000;
+    static final double MIN_MANUAL_STEP = 0.0075;
+    static final double MAX_MANUAL_STEP = 6.0;
+    static final long SCAN_NANOS = 50_000_000;
     private static final long MANUAL_PAUSE_NANOS = 350_000_000;
     private static final long TERMINAL_FRAME_NANOS = 25_000_000;
     private static final long ALIGNED_GRACE_NANOS = 70_000_000;
@@ -64,8 +78,10 @@ public final class AimAssist {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private final AimMotion motion = new AimMotion();
+    private final AimTracking tracking = new AimTracking();
     private KeyMapping key;
     private Settings settings = DEFAULT_SETTINGS;
+    private TrackingOptions trackingOptions = DEFAULT_TRACKING;
     private boolean enabled;
     private boolean replaying;
     private LocalPlayer owner;
@@ -99,12 +115,23 @@ public final class AimAssist {
 
     void tick(Minecraft client) {
         LocalPlayer player = client.player;
+        if (settings.mode() == Mode.TRACK) {
+            tracking.tick(player);
+            return;
+        }
         if (!canAssist(client, player)) {
             reset();
             return;
         }
         if (player.onGround()) preparedThisJump = false;
         if (target != null && !canKeepTarget(player, System.nanoTime())) clearTarget();
+    }
+
+    void recordAttack(Minecraft client, LivingEntity entity) {
+        LocalPlayer player = client.player;
+        if (settings.mode() == Mode.TRACK && canAssist(client, player) && !Freelook.isActive(client)) {
+            tracking.recordAttack(player, entity, settings, trackingOptions);
+        }
     }
 
     boolean queueSmartAttack(Minecraft client) {
@@ -141,12 +168,14 @@ public final class AimAssist {
     }
 
     boolean blocksOtherAttacks(Minecraft client) {
+        if (settings.mode() == Mode.TRACK) return false;
         LocalPlayer player = client.player;
         return canAssist(client, player) && (settings.mode() == Mode.AURA
                 || clickQueued && target != null && canKeepTarget(player, System.nanoTime()));
     }
 
     void attackWhenReady(Minecraft client, BooleanSupplier vanillaAttack) {
+        if (settings.mode() == Mode.TRACK) return;
         LocalPlayer player = client.player;
         if (replaying || target == null || !canAssist(client, player)) return;
         long now = System.nanoTime();
@@ -212,6 +241,10 @@ public final class AimAssist {
     }
 
     Input correct(Minecraft client, LocalPlayer player, double yawInput, double pitchInput, boolean physicalMovement) {
+        if (settings.mode() == Mode.TRACK) {
+            return physicalMovement && canAssist(client, player) && !Freelook.isActive(client)
+                    ? tracking.correct(player, yawInput, pitchInput, settings, trackingOptions) : null;
+        }
         if (!canAssist(client, player)) {
             if (target != null || nextScan != 0 || manualPauseUntil != 0) reset();
             return null;
@@ -415,7 +448,7 @@ public final class AimAssist {
                 && (turning && withinSmartFrame(now) || scheduled(now, alignedUntil)));
     }
 
-    private static boolean scheduled(long now, long until) {
+    static boolean scheduled(long now, long until) {
         return until != 0 && now - until < 0;
     }
 
@@ -516,7 +549,7 @@ public final class AimAssist {
                 Mth.lerp(partial, entity.zOld, entity.getZ()) - entity.getZ());
     }
 
-    private static Vec3 aimPoint(AABB box) {
+    static Vec3 aimPoint(AABB box) {
         return box.getCenter().add(0.0, box.getYsize() * 0.17, 0.0);
     }
 
@@ -524,7 +557,7 @@ public final class AimAssist {
         return Vec3.directionFromRotation((float) pitch, (float) yaw);
     }
 
-    private static boolean hits(AABB box, Vec3 eye, Vec3 look, double length) {
+    static boolean hits(AABB box, Vec3 eye, Vec3 look, double length) {
         return box.contains(eye) || box.clip(eye, eye.add(look.scale(length))).isPresent();
     }
 
@@ -533,13 +566,13 @@ public final class AimAssist {
         return box.clip(eye, rayEnd).map(eye::distanceToSqr).orElse(Double.POSITIVE_INFINITY);
     }
 
-    private static double alignment(Vec3 eye, Vec3 point, Vec3 look) {
+    static double alignment(Vec3 eye, Vec3 point, Vec3 look) {
         Vec3 offset = point.subtract(eye);
         double length = offset.length();
         return length < 1.0e-6 ? -1.0 : look.dot(offset) / length;
     }
 
-    private static boolean isVisible(LocalPlayer player, Vec3 eye, Vec3 point) {
+    static boolean isVisible(LocalPlayer player, Vec3 eye, Vec3 point) {
         return player.level().clip(new ClipContext(eye, point, ClipContext.Block.OUTLINE,
                 ClipContext.Fluid.NONE, player)).getType() == HitResult.Type.MISS;
     }
@@ -547,6 +580,7 @@ public final class AimAssist {
     boolean isEnabled() { return enabled; }
     KeyMapping key() { return key; }
     Settings settings() { return settings; }
+    TrackingOptions trackingOptions() { return trackingOptions; }
 
     AuraStatus auraStatus(Minecraft client) {
         if (!enabled || settings.mode() != Mode.AURA) return null;
@@ -564,7 +598,7 @@ public final class AimAssist {
     }
 
     boolean toggle() {
-        if (save(!enabled, settings)) {
+        if (save(!enabled, settings, trackingOptions)) {
             enabled = !enabled;
             reset();
             return true;
@@ -576,13 +610,23 @@ public final class AimAssist {
     }
 
     boolean update(Settings newSettings) {
-        if (!save(enabled, newSettings)) return false;
+        return update(newSettings, trackingOptions);
+    }
+
+    boolean updateTracking(TrackingOptions options) {
+        return update(settings, options);
+    }
+
+    boolean update(Settings newSettings, TrackingOptions options) {
+        if (!save(enabled, newSettings, options)) return false;
         settings = newSettings;
+        trackingOptions = options;
         reset();
         return true;
     }
 
     void reset() {
+        tracking.reset();
         clearTarget();
         nextScan = 0;
         manualPauseUntil = 0;
@@ -624,6 +668,16 @@ public final class AimAssist {
                             MIN_AURA_TURN_SPEED, MAX_AURA_TURN_SPEED), readPriority(properties),
                     Boolean.parseBoolean(properties.getProperty("auraCritTiming",
                             Boolean.toString(DEFAULT_AURA_CRIT_TIMING))));
+            trackingOptions = new TrackingOptions(
+                    readInt(properties, "trackingFov", DEFAULT_TRACKING.fovDegrees(), MIN_TRACK_FOV, MAX_TRACK_FOV),
+                    readInt(properties, "trackingHoldSeconds", DEFAULT_TRACKING.holdSeconds(), 0, MAX_TRACK_HOLD),
+                    readBoolean(properties, "trackingOnlyLastHit", DEFAULT_TRACKING.onlyLastHit()),
+                    readBoolean(properties, "trackingWeaponOnly", DEFAULT_TRACKING.weaponOnly()),
+                    readBoolean(properties, "trackingHorizontalOnly", DEFAULT_TRACKING.horizontalOnly()),
+                    readInt(properties, "trackingTargets", DEFAULT_TRACKING.targetsMask(), 0, TRACK_TARGET_MASK),
+                    readBoolean(properties, "trackingCrossbowAim", DEFAULT_TRACKING.crossbowAim()),
+                    readSetting(properties, "trackingCrossbowRange", DEFAULT_TRACKING.crossbowRange(),
+                            MIN_CROSSBOW_RANGE, MAX_CROSSBOW_RANGE));
         } catch (IOException | IllegalArgumentException error) {
             LOGGER.warn("Unable to read Aim Assist settings", error);
         }
@@ -671,7 +725,12 @@ public final class AimAssist {
         return fallback;
     }
 
-    private static boolean save(boolean enabled, Settings settings) {
+    private static boolean readBoolean(Properties data, String key, boolean fallback) {
+        String value = data.getProperty(key);
+        return "true".equalsIgnoreCase(value) || (!"false".equalsIgnoreCase(value) && fallback);
+    }
+
+    private static boolean save(boolean enabled, Settings settings, TrackingOptions trackingOptions) {
         Properties properties = new Properties();
         properties.setProperty("enabled", Boolean.toString(enabled));
         properties.setProperty("strength", Float.toString(settings.strength()));
@@ -682,6 +741,14 @@ public final class AimAssist {
         properties.setProperty("auraTurnSpeed", Integer.toString(settings.auraTurnSpeed()));
         properties.setProperty("auraPriority", settings.auraPriority().name());
         properties.setProperty("auraCritTiming", Boolean.toString(settings.auraCritTiming()));
+        properties.setProperty("trackingFov", Integer.toString(trackingOptions.fovDegrees()));
+        properties.setProperty("trackingHoldSeconds", Integer.toString(trackingOptions.holdSeconds()));
+        properties.setProperty("trackingOnlyLastHit", Boolean.toString(trackingOptions.onlyLastHit()));
+        properties.setProperty("trackingWeaponOnly", Boolean.toString(trackingOptions.weaponOnly()));
+        properties.setProperty("trackingHorizontalOnly", Boolean.toString(trackingOptions.horizontalOnly()));
+        properties.setProperty("trackingTargets", Integer.toString(trackingOptions.targetsMask()));
+        properties.setProperty("trackingCrossbowAim", Boolean.toString(trackingOptions.crossbowAim()));
+        properties.setProperty("trackingCrossbowRange", Float.toString(trackingOptions.crossbowRange()));
         try {
             InventoryBindSupport.save(file(), properties, "Dash Aim Assist");
             return true;
@@ -691,7 +758,7 @@ public final class AimAssist {
         }
     }
 
-    enum Mode { SMART, AURA }
+    enum Mode { SMART, AURA, TRACK }
     enum Priority { NEAREST, CROSSHAIR, LOWEST_HEALTH }
     enum AuraState { LOCAL_ONLY, SEARCHING, SWEEPING, TURNING, RECHARGING, WAITING_FOR_CRIT, READY, DISPATCHED, UNAVAILABLE }
 
@@ -710,6 +777,21 @@ public final class AimAssist {
             radius = Mth.clamp(radius, MIN_RADIUS, MAX_RADIUS);
             durationMs = Mth.clamp(durationMs, MIN_DURATION_MS, MAX_DURATION_MS);
             auraTurnSpeed = Mth.clamp(auraTurnSpeed, MIN_AURA_TURN_SPEED, MAX_AURA_TURN_SPEED);
+        }
+    }
+
+    record TrackingOptions(int fovDegrees, int holdSeconds, boolean onlyLastHit, boolean weaponOnly,
+                           boolean horizontalOnly, int targetsMask, boolean crossbowAim, float crossbowRange) {
+        TrackingOptions {
+            fovDegrees = Mth.clamp(fovDegrees, MIN_TRACK_FOV, MAX_TRACK_FOV);
+            holdSeconds = Mth.clamp(holdSeconds, 0, MAX_TRACK_HOLD);
+            targetsMask &= TRACK_TARGET_MASK;
+            if (!Float.isFinite(crossbowRange)) crossbowRange = 20.0F;
+            crossbowRange = Mth.clamp(crossbowRange, MIN_CROSSBOW_RANGE, MAX_CROSSBOW_RANGE);
+        }
+
+        boolean targets(int flag) {
+            return (targetsMask & flag) != 0;
         }
     }
 

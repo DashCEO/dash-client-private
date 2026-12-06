@@ -109,13 +109,40 @@ final class DashModuleSettings {
                         value -> CombatSuiteSettings.set(Option.TOTEM_HEALTH_HALVES, (int) Math.round(value.doubleValue() * 2)),
                         1, 20, .5));
                 result.add(combatSuiteToggle("totem.restore",
-                        text("Повертати предмет", "Возвращать предмет", "Restore previous offhand"), "", Option.TOTEM_RESTORE));
+                        text("Повертати предмет", "Возвращать предмет", "Restore previous held item"), "", Option.TOTEM_RESTORE));
                 result.add(combatSuiteToggle("totem.plain",
                         text("Звичайні тотеми першими", "Обычные тотемы первыми", "Prefer plain totems"),
                         "", Option.TOTEM_PREFER_PLAIN));
                 result.add(combatSuiteToggle("totem.skipFood",
                         text("Чекати закінчення їжі", "Дождаться окончания еды", "Wait until eating finishes"),
                         "", Option.TOTEM_SKIP_FOOD));
+                result.add(choice("totem.hand", text("Рука для тотема", "Рука для тотема", "Totem hand"), "",
+                        () -> CombatSuiteSettings.get(Option.TOTEM_HAND), v -> CombatSuiteSettings.set(Option.TOTEM_HAND, v),
+                        List.of(text("Друга рука", "Вторая рука", "Offhand"), text("Основна рука", "Основная рука", "Main hand"))));
+                result.add(combatSuiteToggle("totem.absorption",
+                        text("Враховувати золоті серця", "Учитывать золотые сердца", "Count absorption hearts"),
+                        "", Option.TOTEM_ABSORPTION));
+                result.add(combatSuiteToggle("totem.cooldown",
+                        text("Пропускати тотеми на перезарядці", "Пропускать тотемы на перезарядке", "Skip totems on cooldown"),
+                        "", Option.TOTEM_SKIP_COOLDOWN));
+                result.add(combatSuiteToggle("totem.firework",
+                        text("Залишати феєрверк у другій руці", "Оставлять фейерверк во второй руке", "Keep offhand firework"),
+                        "", Option.TOTEM_KEEP_FIREWORK));
+                result.add(combatSuiteToggle("totem.fall", text("Захист при падінні", "Защита при падении", "Fall protection"),
+                        "", Option.TOTEM_FALL));
+                result.add(combatSuiteToggle("totem.elytra", text("Окремий поріг з елітрами", "Отдельный порог с элитрами", "Separate elytra threshold"),
+                        "", Option.TOTEM_ELYTRA));
+                result.add(halfUnitSlider("totem.elytraHealth", text("Здоров’я в польоті (HP)", "Здоровье в полёте (HP)", "Health while gliding (HP)"),
+                        Option.TOTEM_ELYTRA_HEALTH_HALVES));
+                result.add(new Control("totem.hazards", Kind.MULTISELECT, text("Реагувати на загрози", "Реагировать на угрозы", "Threats to consider"),
+                        text("Враховує сутності, які клієнт бачить поруч",
+                                "Учитывает сущности, видимые клиенту поблизости",
+                                "Consider nearby entities loaded on the client"),
+                        () -> CombatSuiteSettings.get(Option.TOTEM_HAZARDS),
+                        v -> CombatSuiteSettings.set(Option.TOTEM_HAZARDS, ((Number) v).intValue()),
+                        List.of(text("Кристали", "Кристаллы", "Crystals"), "TNT", text("Тризубці", "Трезубцы", "Tridents")), 0, 0, 0));
+                result.add(halfUnitSlider("totem.tntRange", text("Радіус TNT", "Радиус TNT", "TNT radius"),
+                        Option.TOTEM_TNT_RANGE_HALVES));
             }
             case "Fast Bow" -> result.add(combatSuiteSlider("bow.chargeTicks",
                     text("Тривалість натягу (тіки)", "Длительность натяжения (тики)", "Draw duration (ticks)"),
@@ -171,7 +198,7 @@ final class DashModuleSettings {
             case "Auto Armor" -> text("Одягає кращу доступну броню", "Надевает лучшую доступную броню", "Equip better available armor");
             case "Auto GApple" -> text("Їсть золоте яблуко за низького здоров’я", "Ест золотое яблоко при низком здоровье", "Eat a golden apple at low health");
             case "Auto Potion" -> text("Кидає вибрані вибухові зілля біля ніг", "Бросает выбранные взрывные зелья под ноги", "Throw selected splash potions near your feet");
-            case "Auto Totem" -> text("Ставить тотем у другу руку за небезпеки", "Ставит тотем во вторую руку при опасности", "Equip an offhand totem when in danger");
+            case "Auto Totem" -> text("Ставить тотем у вибрану руку за небезпеки", "Ставит тотем в выбранную руку при опасности", "Equip a totem in the selected hand when in danger");
             case "Fast Bow" -> text("Відпускає лук після заданого натягу", "Отпускает лук после заданного натяжения", "Release the bow after a configured draw");
             case "No Friend Damage" -> text("Блокує власні удари по друзях зі списку", "Блокирует свои удары по друзьям из списка", "Block your attacks against listed friends");
             case "Tape Mouse" -> text("Повторює дію утримуваної кнопки в одиночній грі", "Повторяет действие удерживаемой кнопки в одиночной игре", "Repeat a held action in an unshared solo world");
@@ -209,6 +236,12 @@ final class DashModuleSettings {
                 value -> CombatSuiteSettings.set(option, value.intValue()), option.min, option.max, step);
     }
 
+    private static Control halfUnitSlider(String id, String label, Option option) {
+        return slider(id, label, "", () -> CombatSuiteSettings.get(option) / 2.0,
+                value -> CombatSuiteSettings.set(option, (int) Math.round(value.doubleValue() * 2)),
+                option.min / 2.0, option.max / 2.0, .5);
+    }
+
     private static void trigger(List<Control> out) {
         out.add(toggle("trigger.rotation", text("Доводка до цілі", "Доводка до цели", "Target rotation"), "",
                 () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
@@ -228,10 +261,14 @@ final class DashModuleSettings {
                         text("Нейтральні", "Нейтральные", "Neutral"), text("Мирні", "Мирные", "Passive")), 0, 0, 0));
         out.add(toggle("trigger.friends", text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"), "",
                 () -> TriggerBot.settings().ignoreFriends(), v -> updateTrigger("friends", v)));
-        out.add(toggle("trigger.crits", text("Тільки крити", "Только криты", "Only criticals"), "",
-                () -> TriggerBot.settings().onlyCrits(), v -> updateTrigger("crits", v)));
-        out.add(toggle("trigger.smartCriticals", smartCriticalsLabel(), smartCriticalsDescription(),
-                () -> TriggerBot.settings().smartCriticals(), v -> updateTrigger("smartCriticals", v)));
+        out.add(choice("trigger.attackMode", text("Режим атаки", "Режим атаки", "Attack mode"), "",
+                () -> TriggerBot.settings().attackMode().ordinal(),
+                v -> TriggerBot.update(TriggerBot.settings().withAttackMode(TriggerBot.AttackMode.values()[v])),
+                List.of(text("Звичайний", "Обычный", "Normal"), text("Розумний", "Умный", "Smart"),
+                        text("Лише крити", "Только криты", "Criticals only"))));
+        out.add(toggle("trigger.weaponOnly", text("Лише зі зброєю", "Только с оружием", "Melee weapon only"), "",
+                () -> TriggerBot.settings().weaponOnly(),
+                v -> TriggerBot.update(TriggerBot.settings().withWeaponOnly(v))));
         out.add(slider("trigger.minAttackIntervalMs", attackIntervalLabel(),
                 text("Додаткова пауза між ударами", "Дополнительная пауза между ударами", "Additional delay between attacks"),
                 () -> TriggerBot.settings().minAttackIntervalMs(), v -> updateTrigger("minAttackIntervalMs", v),
@@ -260,17 +297,18 @@ final class DashModuleSettings {
                 field.equals("fov") ? ((Number) value).doubleValue() : s.fov(),
                 (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0,
                 field.equals("friends") ? (Boolean) value : s.ignoreFriends(),
-                field.equals("crits") ? (Boolean) value : s.onlyCrits(),
+                s.onlyCrits(),
                 field.equals("sprint") ? (Boolean) value : s.sprintReset(),
                 field.equals("shield") ? (Boolean) value : s.shieldBreaker(),
                 s.attackFilters(),
-                field.equals("smartCriticals") ? (Boolean) value : s.smartCriticals(),
-                field.equals("minAttackIntervalMs") ? ((Number) value).intValue() : s.minAttackIntervalMs()));
+                s.smartCriticals(),
+                field.equals("minAttackIntervalMs") ? ((Number) value).intValue() : s.minAttackIntervalMs(),
+                s.weaponOnly()));
     }
 
     private static void aim(List<Control> out) {
         out.add(choice("aim.mode", text("Режим", "Режим", "Mode"), "", () -> DashClientClient.profileAimSettings().mode().ordinal(),
-                v -> updateAim("mode", v), List.of("Smart", "Aura")));
+                v -> updateAim("mode", v), List.of("Smart", "Aura", text("Супровід", "Сопровождение", "Tracking"))));
         out.add(slider("aim.strength", text("Сила доводки", "Сила доводки", "Strength"), "",
                 () -> DashClientClient.profileAimSettings().strength(), v -> updateAim("strength", v), 0, 1, .01));
         out.add(slider("aim.smooth", text("Плавність", "Плавность", "Smoothness"), "",
@@ -281,11 +319,45 @@ final class DashModuleSettings {
                 () -> DashClientClient.profileAimSettings().durationMs(), v -> updateAim("duration", v), AimAssist.MIN_DURATION_MS, AimAssist.MAX_DURATION_MS, 1));
         out.add(slider("aim.speed", text("Швидкість Aura", "Скорость Aura", "Aura turn speed"), "",
                 () -> DashClientClient.profileAimSettings().auraTurnSpeed(), v -> updateAim("speed", v), AimAssist.MIN_AURA_TURN_SPEED, AimAssist.MAX_AURA_TURN_SPEED, 1));
-        out.add(choice("aim.priority", text("Пріоритет Aura", "Приоритет Aura", "Aura priority"), "",
+        out.add(choice("aim.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> DashClientClient.profileAimSettings().auraPriority().ordinal(), v -> updateAim("priority", v),
                 List.of(text("Найближча", "Ближайшая", "Nearest"), text("Біля прицілу", "У прицела", "Crosshair"), text("Найменше HP", "Меньше всего HP", "Lowest HP"))));
         out.add(toggle("aim.crits", text("Час критичного удару", "Время критического удара", "Critical timing"), "",
                 () -> DashClientClient.profileAimSettings().auraCritTiming(), v -> updateAim("crits", v)));
+        out.add(slider("aim.trackingFov", text("Кут супроводу", "Угол сопровождения", "Tracking FOV"), "",
+                () -> DashClientClient.aimTrackingOptions().fovDegrees(), v -> updateTracking("fov", v), 20, 360, 1));
+        out.add(slider("aim.holdAfterHit", text("Утримання після удару (с)", "Удержание после удара (с)", "Hold after a hit (s)"), "",
+                () -> DashClientClient.aimTrackingOptions().holdSeconds(), v -> updateTracking("hold", v), 0, 30, 1));
+        out.add(toggle("aim.onlyLastHit", text("Лише остання ціль", "Только последняя цель", "Only the last hit target"), "",
+                () -> DashClientClient.aimTrackingOptions().onlyLastHit(), v -> updateTracking("last", v)));
+        out.add(toggle("aim.trackingWeapon", text("Супровід зі зброєю", "Сопровождение с оружием", "Track with a weapon"), "",
+                () -> DashClientClient.aimTrackingOptions().weaponOnly(), v -> updateTracking("weapon", v)));
+        out.add(toggle("aim.trackingHorizontal", text("Лише горизонтально", "Только горизонтально", "Horizontal only"), "",
+                () -> DashClientClient.aimTrackingOptions().horizontalOnly(), v -> updateTracking("horizontal", v)));
+        out.add(new Control("aim.trackingTargets", Kind.MULTISELECT,
+                text("Цілі супроводу", "Цели сопровождения", "Tracking targets"), "",
+                () -> DashClientClient.aimTrackingOptions().targetsMask(), v -> updateTracking("targets", v),
+                List.of(text("Гравці", "Игроки", "Players"), text("Моби", "Мобы", "Mobs"),
+                        text("Невидимі", "Невидимые", "Invisible"), text("У броні", "В броне", "Armored"),
+                        text("Без броні", "Без брони", "Unarmored"), text("Лише незерит", "Только незерит", "Netherite only")),
+                0, 0, 0));
+        out.add(toggle("aim.trackingCrossbow", text("Супровід з арбалетом", "Сопровождение с арбалетом", "Charged crossbow tracking"), "",
+                () -> DashClientClient.aimTrackingOptions().crossbowAim(), v -> updateTracking("crossbow", v)));
+        out.add(slider("aim.trackingCrossbowRange", text("Дальність арбалета", "Дальность арбалета", "Crossbow range"), "",
+                () -> DashClientClient.aimTrackingOptions().crossbowRange(), v -> updateTracking("crossbowRange", v), 1, 100, .5));
+    }
+
+    private static boolean updateTracking(String field, Object value) {
+        var options = DashClientClient.aimTrackingOptions();
+        return DashClientClient.applyAimTrackingOptions(new AimAssist.TrackingOptions(
+                field.equals("fov") ? ((Number) value).intValue() : options.fovDegrees(),
+                field.equals("hold") ? ((Number) value).intValue() : options.holdSeconds(),
+                field.equals("last") ? (Boolean) value : options.onlyLastHit(),
+                field.equals("weapon") ? (Boolean) value : options.weaponOnly(),
+                field.equals("horizontal") ? (Boolean) value : options.horizontalOnly(),
+                field.equals("targets") ? ((Number) value).intValue() : options.targetsMask(),
+                field.equals("crossbow") ? (Boolean) value : options.crossbowAim(),
+                field.equals("crossbowRange") ? ((Number) value).floatValue() : options.crossbowRange()));
     }
 
     private static boolean updateAim(String field, Object value) {

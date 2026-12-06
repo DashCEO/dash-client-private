@@ -383,6 +383,12 @@ public class DashClientClient implements ClientModInitializer {
 
     static AimAssist.Settings profileAimSettings() { return AIM_ASSIST.settings(); }
 
+    static AimAssist.TrackingOptions aimTrackingOptions() { return AIM_ASSIST.trackingOptions(); }
+
+    static boolean applyAimTrackingOptions(AimAssist.TrackingOptions options) {
+        return AIM_ASSIST.updateTracking(options);
+    }
+
     static void applyProfileAim(AimAssist.Settings settings) {
         if (!AIM_ASSIST.update(settings)) {
             throw new IllegalArgumentException("Could not save Aim Assist settings");
@@ -487,7 +493,10 @@ public class DashClientClient implements ClientModInitializer {
             var client = Minecraft.getInstance();
             if (level.isClientSide() && level == client.level && player == client.player && !player.isSpectator()) {
                 if (blocksFriendlyAttack(target)) return InteractionResult.FAIL;
-                if (target != player && target instanceof LivingEntity living) TargetEsp.recordAttack(living);
+                if (target != player && target instanceof LivingEntity living) {
+                    TargetEsp.recordAttack(living);
+                    AIM_ASSIST.recordAttack(client, living);
+                }
             }
             recordLocalAttack(player, level, target);
             return InteractionResult.PASS;
@@ -1183,7 +1192,11 @@ public class DashClientClient implements ClientModInitializer {
     // ==================== AUTO TOTEM ====================
 
     static boolean reserveOffhandForTotem(Player player) {
-        return autoTotemEnabled && CombatEquipment.wantsTotem(player);
+        return autoTotemEnabled && CombatEquipment.reserveOffhand(player);
+    }
+
+    static boolean hasTotemPriority(LocalPlayer player) {
+        return autoTotemEnabled && CombatEquipment.wantsTotem(player) && CombatEquipment.canEquipTotem(player);
     }
 
     public static boolean blocksFriendlyAttack(Entity target) {

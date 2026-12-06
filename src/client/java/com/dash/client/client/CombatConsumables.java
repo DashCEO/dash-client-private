@@ -77,13 +77,7 @@ final class CombatConsumables {
     }
 
     private static boolean totemAwaitingEquip(LocalPlayer player) {
-        if (!DashClientClient.reserveOffhandForTotem(player) || player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) return false;
-        Inventory inventory = player.getInventory();
-        for (int slot = 0; slot < Inventory.INVENTORY_SIZE; slot++) {
-            if (inventory.getItem(slot).is(Items.TOTEM_OF_UNDYING)
-                    && InventoryBindSupport.canSwap(player, slot, Inventory.SLOT_OFFHAND)) return true;
-        }
-        return false;
+        return DashClientClient.hasTotemPriority(player);
     }
 
     static boolean aimsAtFeet(LocalPlayer player) {

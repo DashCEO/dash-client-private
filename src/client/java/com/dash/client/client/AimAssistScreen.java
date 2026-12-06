@@ -27,6 +27,8 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
     private int auraTurnSpeed;
     private AimAssist.Priority auraPriority;
     private boolean auraCritTiming;
+    private int trackingFov;
+    private int trackingHoldSeconds;
     private boolean capturingKey;
     private Component status = Component.empty();
     private Button keyButton;
@@ -48,6 +50,9 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
         auraTurnSpeed = settings.auraTurnSpeed();
         auraPriority = settings.auraPriority();
         auraCritTiming = settings.auraCritTiming();
+        AimAssist.TrackingOptions tracking = aim.trackingOptions();
+        trackingFov = tracking.fovDegrees();
+        trackingHoldSeconds = tracking.holdSeconds();
     }
 
     @Override protected void init() {
@@ -57,10 +62,13 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
         int x = left + 12;
         int innerWidth = panelWidth - 24;
         int half = (innerWidth - 6) / 2;
-        addRenderableWidget(DashButton.create(modeLabel(AimAssist.Mode.SMART),
-                button -> selectMode(AimAssist.Mode.SMART)).bounds(x, top + 25, half, 20).build());
-        addRenderableWidget(DashButton.create(modeLabel(AimAssist.Mode.AURA),
-                button -> selectMode(AimAssist.Mode.AURA)).bounds(x + half + 6, top + 25, half, 20).build());
+        AimAssist.Mode[] modes = AimAssist.Mode.values();
+        int tabWidth = (innerWidth - 4 * (modes.length - 1)) / modes.length;
+        for (AimAssist.Mode candidate : modes) {
+            int tabX = x + (tabWidth + 4) * candidate.ordinal();
+            addRenderableWidget(DashButton.create(modeLabel(candidate),
+                    button -> selectMode(candidate)).bounds(tabX, top + 25, tabWidth, 20).build());
+        }
         addRenderableWidget(new SettingSlider(x, top + 61, innerWidth, text("Сила", "Сила", "Strength"),
                 strength, 0.0F, 1.0F, Units.PERCENT, value -> strength = (float) value));
         addRenderableWidget(new SettingSlider(x, top + 82, innerWidth, text("Плавність", "Плавность", "Smoothness"),
@@ -82,6 +90,14 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
                 auraCritTiming = !auraCritTiming;
                 button.setMessage(criticalLabel());
             }).bounds(x + half + 6, top + 145, half, 20).build());
+        } else if (mode == AimAssist.Mode.TRACK) {
+            addRenderableWidget(new SettingSlider(x, top + 124, innerWidth, "FOV",
+                    trackingFov, AimAssist.MIN_TRACK_FOV, AimAssist.MAX_TRACK_FOV, Units.DEGREES,
+                    value -> trackingFov = (int) value));
+            addRenderableWidget(new SettingSlider(x, top + 145, innerWidth,
+                    text("Утримання після удару", "Удержание после удара", "Hold after hit"),
+                    trackingHoldSeconds, 0, AimAssist.MAX_TRACK_HOLD, Units.SECONDS,
+                    value -> trackingHoldSeconds = (int) value));
         } else {
             addRenderableWidget(new SettingSlider(x, top + 124, innerWidth,
                     text("Вікно доводки", "Окно доводки", "Correction window"),
@@ -90,7 +106,7 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
         }
 
         int clearWidth = 92;
-        int keyTop = top + (aura ? 166 : 150);
+        int keyTop = top + (mode == AimAssist.Mode.SMART ? 150 : 166);
         keyButton = addRenderableWidget(DashButton.create(keyLabel(), button -> {
             capturingKey = !capturingKey;
             status = Component.empty();
@@ -103,8 +119,12 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
             keyButton.setMessage(keyLabel());
         }).bounds(x + innerWidth - clearWidth, keyTop, clearWidth, 20).build());
         addRenderableWidget(DashButton.create(Component.literal(text("Зберегти", "Сохранить", "Save")), button -> {
+            AimAssist.TrackingOptions tracking = aim.trackingOptions();
             if (aim.update(new AimAssist.Settings(strength, smoothness, radius, duration, mode,
-                    auraTurnSpeed, auraPriority, auraCritTiming))) {
+                    auraTurnSpeed, auraPriority, auraCritTiming),
+                    new AimAssist.TrackingOptions(trackingFov, trackingHoldSeconds, tracking.onlyLastHit(),
+                            tracking.weaponOnly(), tracking.horizontalOnly(), tracking.targetsMask(),
+                            tracking.crossbowAim(), tracking.crossbowRange()))) {
                 onClose();
             } else {
                 status = Component.literal(text("Не вдалося зберегти налаштування.", "Не удалось сохранить настройки.",
@@ -114,7 +134,11 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
     }
 
     private Component modeLabel(AimAssist.Mode candidate) {
-        String name = candidate == AimAssist.Mode.SMART ? "Jump Crit Assist" : "Aura";
+        String name = switch (candidate) {
+            case SMART -> "Jump Crit Assist";
+            case AURA -> "Aura";
+            case TRACK -> text("Стеження", "Слежение", "Tracking");
+        };
         return Component.literal(candidate == mode ? "✓ " + name : name);
     }
 
@@ -126,13 +150,16 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
     }
 
     private String modeHint() {
-        return mode == AimAssist.Mode.SMART
-                ? text("За наявності вікна ЛКМ чекає криту в падінні.",
+        return switch (mode) {
+            case SMART -> text("За наявності вікна ЛКМ чекає криту в падінні.",
                         "При наличии окна ЛКМ ждёт крита при падении.",
-                        "One click can wait for a natural falling critical.")
-                : text("Одиночний світ · огляд і вибір цілей на 360°.",
+                        "One click can wait for a natural falling critical.");
+            case AURA -> text("Одиночний світ · огляд і вибір цілей на 360°.",
                         "Одиночный мир · обзор и выбор целей на 360°.",
                         "Local singleplayer · 360° sweep and target selection.");
+            case TRACK -> text("М'яка доводка під час руху миші.", "Мягкая доводка при движении мыши.",
+                    "Gentle correction during manual mouse movement.");
+        };
     }
 
     private Component priorityLabel() {
@@ -217,7 +244,7 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.setScreen(parent); }
 
-    private enum Units { PERCENT, BLOCKS, MILLISECONDS, DEGREES_PER_SECOND }
+    private enum Units { PERCENT, BLOCKS, MILLISECONDS, SECONDS, DEGREES, DEGREES_PER_SECOND }
 
     private static final class SettingSlider extends AbstractSliderButton {
         private final String label;
@@ -242,7 +269,7 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
             return switch (units) {
                 case PERCENT -> Math.round(raw * 100.0) / 100.0;
                 case BLOCKS -> Math.round(raw * 10.0) / 10.0;
-                case MILLISECONDS, DEGREES_PER_SECOND -> Math.round(raw);
+                case MILLISECONDS, SECONDS, DEGREES, DEGREES_PER_SECOND -> Math.round(raw);
             };
         }
 
@@ -251,6 +278,8 @@ final class AimAssistScreen extends Screen implements DashBindInput.KeyCapture {
                 case PERCENT -> Math.round(amount() * 100.0) + "%";
                 case BLOCKS -> String.format(Locale.ROOT, "%.1f %s", amount(), text("бл.", "бл.", "blocks"));
                 case MILLISECONDS -> (int) amount() + text(" мс", " мс", " ms");
+                case SECONDS -> (int) amount() + text(" с", " с", " s");
+                case DEGREES -> (int) amount() + "°";
                 case DEGREES_PER_SECOND -> (int) amount() + text("°/с", "°/с", "°/s");
             };
             setMessage(Component.literal(label + " · " + number));
