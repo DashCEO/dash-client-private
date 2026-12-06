@@ -192,6 +192,9 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("AutoSwap", AutoSwap::disable);
         PauseManager.step("Swap Bind", SwapBind::reset);
         PauseManager.step("Consumable Bind", () -> ConsumableBind.abort(client));
+        PauseManager.step("Combat equipment", CombatEquipment::resetTotem);
+        PauseManager.step("Combat consumables", CombatConsumables::reset);
+        PauseManager.step("Combat actions", CombatActionAssist::reset);
         InventoryBindSupport.clearReservation();
         PauseManager.step("Aim Assist", () -> {
             AIM_ASSIST.reset();
@@ -412,6 +415,8 @@ public class DashClientClient implements ClientModInitializer {
         AIM_ASSIST.register();
         PauseManager.register();
         DashCombat.load();
+        CombatSuiteSettings.load();
+        CombatActionAssist.register();
         DashCombat.setAttackObserver(TargetEsp::recordAttack);
         // This callback only releases owned rotation state; it never runs attacks while paused.
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
@@ -427,6 +432,9 @@ public class DashClientClient implements ClientModInitializer {
             AimCritTiming.markTick(null);
             SwapBind.reset();
             ConsumableBind.reset();
+            CombatEquipment.resetTotem();
+            CombatConsumables.reset();
+            CombatActionAssist.reset();
             InventoryBindSupport.clearReservation();
             ManualHitFeedback.clear();
             TargetEsp.clear();
@@ -477,9 +485,9 @@ public class DashClientClient implements ClientModInitializer {
         });
         AttackEntityCallback.EVENT.register((player, level, hand, target, hitResult) -> {
             var client = Minecraft.getInstance();
-            if (level.isClientSide() && level == client.level && player == client.player
-                    && !player.isSpectator() && target != player && target instanceof LivingEntity living) {
-                TargetEsp.recordAttack(living);
+            if (level.isClientSide() && level == client.level && player == client.player && !player.isSpectator()) {
+                if (blocksFriendlyAttack(target)) return InteractionResult.FAIL;
+                if (target != player && target instanceof LivingEntity living) TargetEsp.recordAttack(living);
             }
             recordLocalAttack(player, level, target);
             return InteractionResult.PASS;
@@ -541,8 +549,10 @@ public class DashClientClient implements ClientModInitializer {
                 tickSprint(client);
             }
             if (autoTotemEnabled) {
-                tickAutoTotem(client);
+                CombatEquipment.tickTotem(client);
             }
+            CombatConsumables.tick(client);
+            CombatEquipment.tickArmor(client);
             if (autoFarmEnabled && !InventoryBindSupport.busy(client)) {
                 tickAutoFarm(client);
             }
@@ -562,6 +572,7 @@ public class DashClientClient implements ClientModInitializer {
             if (!aimOwnsAttacksThisTick) TriggerBot.tick(client);
             else TriggerBot.resetRotations(client);
         });
+        registerModuleTick(CombatActionAssist::tick);
         registerModuleTick(AutoSwap::tick);
         registerModuleTick(AutoBuy::tick);
         registerModuleTick(AutoSell::tick);
@@ -1172,62 +1183,12 @@ public class DashClientClient implements ClientModInitializer {
     // ==================== AUTO TOTEM ====================
 
     static boolean reserveOffhandForTotem(Player player) {
-        return autoTotemEnabled && (player.getHealth() <= 4.0F
-                || player.getDeltaMovement().y < -0.8 && player.fallDistance > 5.0F);
+        return autoTotemEnabled && CombatEquipment.wantsTotem(player);
     }
 
-    private static void tickAutoTotem(Minecraft client) {
-        Player player = client.player;
-
-        if (player == null || client.screen != null || ConsumableBind.hasStartedUse(client)
-                || InventoryBindSupport.reservationActive(client) || SwapBind.reservesOffhand(client)) return;
-
-        ItemStack offhand = player.getOffhandItem();
-
-        if (offhand.is(Items.TOTEM_OF_UNDYING)) return;
-
-        boolean falling =
-                player.getDeltaMovement().y < -0.8
-                        && player.fallDistance > 5.0F;
-
-        boolean lowHealth = player.getHealth() <= 4.0F;
-
-        if (falling || lowHealth) {
-            int totemSlot = findTotemSlot(player);
-
-            if (totemSlot != -1) {
-                swapToOffhand(client, player, totemSlot);
-            }
-        }
-    }
-
-    private static int findTotemSlot(Player player) {
-        var inventory = player.getInventory();
-
-        for (int i = 0; i < 9; i++) {
-            if (inventory.getItem(i).is(Items.TOTEM_OF_UNDYING)) {
-                return i;
-            }
-        }
-
-        for (int i = 9; i < 36; i++) {
-            if (inventory.getItem(i).is(Items.TOTEM_OF_UNDYING)) {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
-    private static void swapToOffhand(
-            Minecraft client,
-            Player player,
-            int slot
-    ) {
-        if (client.getConnection() == null || client.gameMode == null
-                || player.containerMenu != player.inventoryMenu || !player.inventoryMenu.getCarried().isEmpty()) return;
-        int menuSlot = slot < 9 ? slot + 36 : slot;
-        client.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, menuSlot, 40, ClickType.SWAP, player);
+    public static boolean blocksFriendlyAttack(Entity target) {
+        return CombatSuiteSettings.active(CombatSuiteSettings.Feature.NO_FRIEND_DAMAGE)
+                && Friends.isFriendPlayer(target);
     }
 
     // ==================== TARGET ====================
@@ -2226,6 +2187,11 @@ public class DashClientClient implements ClientModInitializer {
                 this(label, ukrainian, russian, enabled, toggle, null);
             }
 
+            static Module combat(String label, String ukrainian, String russian, CombatSuiteSettings.Feature feature) {
+                return new Module(label, ukrainian, russian, () -> CombatSuiteSettings.enabled(feature),
+                        () -> CombatSuiteSettings.toggle(feature));
+            }
+
             String displayName() {
                 return text(ukrainian, russian, label);
             }
@@ -2267,7 +2233,14 @@ public class DashClientClient implements ClientModInitializer {
                             AIM_ASSIST::isEnabled, AIM_ASSIST::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AimAssistScreen(client.screen, AIM_ASSIST));
-                    })),
+                    }),
+                    Module.combat("Auto Armor", "Автоброня", "Автоброня", CombatSuiteSettings.Feature.AUTO_ARMOR),
+                    Module.combat("Auto GApple", "Автояблуко", "Автояблоко", CombatSuiteSettings.Feature.AUTO_GAPPLE),
+                    Module.combat("Auto Potion", "Автозілля", "Автозелья", CombatSuiteSettings.Feature.AUTO_POTION),
+                    Module.combat("Fast Bow", "Постріл за зарядом", "Выстрел по заряду", CombatSuiteSettings.Feature.FAST_BOW),
+                    Module.combat("No Friend Damage", "Захист друзів", "Защита друзей", CombatSuiteSettings.Feature.NO_FRIEND_DAMAGE),
+                    Module.combat("Tape Mouse", "Повтор кліку", "Повтор клика", CombatSuiteSettings.Feature.TAPE_MOUSE),
+                    Module.combat("Auto Explosion", "Кристали в одиночній грі", "Кристаллы в одиночной игре", CombatSuiteSettings.Feature.AUTO_EXPLOSION)),
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",
                             HudSettings::autoChunkReload, HudSettings::toggleAutoChunkReload),
@@ -2350,7 +2323,10 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Auto Farm", "Автоферма", "Автоферма", () -> autoFarmEnabled, () -> autoFarmEnabled = !autoFarmEnabled),
                     new Module("Base Finder", "Пошук баз", "Поиск баз", BaseFinder::isEnabled,
                             () -> BaseFinder.setEnabled(!BaseFinder.isEnabled())),
-                    new Module("Auto Totem", "Автототем", "Автототем", () -> autoTotemEnabled, () -> autoTotemEnabled = !autoTotemEnabled),
+                    new Module("Auto Totem", "Автототем", "Автототем", () -> autoTotemEnabled, () -> {
+                        autoTotemEnabled = !autoTotemEnabled;
+                        if (!autoTotemEnabled) CombatEquipment.resetTotem();
+                    }),
                     new Module("Name Protect", "Захист ніку", "Защита ника", NameProtect::isEnabled,
                             () -> NameProtect.setEnabled(!NameProtect.isEnabled())),
                     new Module("Waypoints", "Мітки маршруту", "Точки маршрута", DashWaypoints::isEnabled,

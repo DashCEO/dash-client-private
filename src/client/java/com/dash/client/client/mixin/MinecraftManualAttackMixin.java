@@ -3,6 +3,7 @@ package com.dash.client.client.mixin;
 import com.dash.client.client.DashClientClient;
 import com.dash.client.client.ManualHitFeedback;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.EntityHitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -14,7 +15,9 @@ public class MinecraftManualAttackMixin {
             target = "Lnet/minecraft/world/phys/HitResult;getType()Lnet/minecraft/world/phys/HitResult$Type;"),
             cancellable = true)
     private void dash$queueAimAttack(CallbackInfoReturnable<Boolean> ci) {
-        if (DashClientClient.queueAimAttack((Minecraft) (Object) this)) ci.setReturnValue(false);
+        Minecraft client = (Minecraft) (Object) this;
+        if ((client.hitResult instanceof EntityHitResult hit && DashClientClient.blocksFriendlyAttack(hit.getEntity()))
+                || DashClientClient.queueAimAttack(client)) ci.setReturnValue(false);
     }
 
     @Inject(method = "startAttack", at = @At(value = "INVOKE",

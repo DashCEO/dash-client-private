@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.CombatSuiteSettings.Option;
 import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashCombatSettings;
@@ -83,6 +84,52 @@ final class DashModuleSettings {
             case "Trigger Bot" -> trigger(result);
             case "Aim Assist" -> aim(result);
             case "KillAura (Crits)" -> combat(result);
+            case "Auto Armor" -> result.add(combatSuiteToggle("armor.stationary",
+                    text("Лише стоячи", "Только стоя", "Only while stationary"), "", Option.ARMOR_STATIONARY));
+            case "Auto GApple" -> result.add(combatSuiteSlider("gapple.health",
+                    text("Поріг здоров’я (HP)", "Порог здоровья (HP)", "Health threshold (HP)"), "", Option.APPLE_HEALTH, 1));
+            case "Auto Potion" -> {
+                result.add(new Control("potion.effects", Kind.MULTISELECT,
+                        text("Ефекти зіль", "Эффекты зелий", "Potion effects"),
+                        text("Кидає вибране зілля, коли приціл біля ніг",
+                                "Бросает выбранное зелье при наведении рядом с ногами",
+                                "Throw a selected potion when aiming near your feet"),
+                        () -> CombatSuiteSettings.get(Option.POTION_EFFECTS),
+                        value -> CombatSuiteSettings.set(Option.POTION_EFFECTS, ((Number) value).intValue()),
+                        List.of(text("Швидкість", "Скорость", "Speed"),
+                                text("Зцілення", "Лечение", "Healing"),
+                                text("Вогнестійкість", "Огнестойкость", "Fire resistance"),
+                                text("Сила", "Сила", "Strength")), 0, 0, 0));
+                result.add(combatSuiteSlider("potion.health", text("Зцілення за HP", "Лечение по HP", "Healing threshold (HP)"),
+                        "", Option.POTION_HEALTH, 1));
+            }
+            case "Auto Totem" -> {
+                result.add(slider("totem.health", text("Поріг здоров’я (HP)", "Порог здоровья (HP)", "Health threshold (HP)"),
+                        "", () -> CombatSuiteSettings.get(Option.TOTEM_HEALTH_HALVES) / 2.0,
+                        value -> CombatSuiteSettings.set(Option.TOTEM_HEALTH_HALVES, (int) Math.round(value.doubleValue() * 2)),
+                        1, 20, .5));
+                result.add(combatSuiteToggle("totem.restore",
+                        text("Повертати предмет", "Возвращать предмет", "Restore previous offhand"), "", Option.TOTEM_RESTORE));
+                result.add(combatSuiteToggle("totem.plain",
+                        text("Звичайні тотеми першими", "Обычные тотемы первыми", "Prefer plain totems"),
+                        "", Option.TOTEM_PREFER_PLAIN));
+                result.add(combatSuiteToggle("totem.skipFood",
+                        text("Чекати закінчення їжі", "Дождаться окончания еды", "Wait until eating finishes"),
+                        "", Option.TOTEM_SKIP_FOOD));
+            }
+            case "Fast Bow" -> result.add(combatSuiteSlider("bow.chargeTicks",
+                    text("Тривалість натягу (тіки)", "Длительность натяжения (тики)", "Draw duration (ticks)"),
+                    "", Option.BOW_CHARGE_TICKS, 1));
+            case "Tape Mouse" -> {
+                result.add(choice("mouse.button", text("Кнопка", "Кнопка", "Button"), "",
+                        () -> CombatSuiteSettings.get(Option.CLICK_BUTTON), value -> CombatSuiteSettings.set(Option.CLICK_BUTTON, value),
+                        List.of(text("Використання", "Использование", "Use"), text("Атака", "Атака", "Attack"))));
+                result.add(combatSuiteSlider("mouse.interval", text("Інтервал (мс)", "Интервал (мс)", "Interval (ms)"),
+                        "", Option.CLICK_INTERVAL_MS, 50));
+                result.add(combatSuiteToggle("mouse.skipUsing",
+                        text("Пропускати під час використання", "Пропускать во время использования", "Skip while using an item"),
+                        "", Option.CLICK_SKIP_WHILE_USING));
+            }
             case "Velocity" -> result.add(slider("velocity.force", text("Сила відкидання", "Сила отбрасывания", "Knockback strength"),
                     text("Частка отриманого відкидання", "Доля полученного отбрасывания", "Fraction of received knockback"),
                     () -> Velocity.force(), v -> { Velocity.setForce(v.floatValue()); return true; }, 0, 1, .01));
@@ -121,6 +168,14 @@ final class DashModuleSettings {
             case "Trigger Bot" -> text("Удар по цілі та керована доводка", "Удар по цели и управляемая доводка", "Target timing and configurable aim correction");
             case "Aim Assist" -> text("Плавна допомога прицілюванню", "Плавная помощь прицеливанию", "Smooth, configurable aim assistance");
             case "KillAura (Crits)" -> text("Вибір цілі, ротації та час удару", "Выбор цели, ротации и время удара", "Target selection, rotations and attack timing");
+            case "Auto Armor" -> text("Одягає кращу доступну броню", "Надевает лучшую доступную броню", "Equip better available armor");
+            case "Auto GApple" -> text("Їсть золоте яблуко за низького здоров’я", "Ест золотое яблоко при низком здоровье", "Eat a golden apple at low health");
+            case "Auto Potion" -> text("Кидає вибрані вибухові зілля біля ніг", "Бросает выбранные взрывные зелья под ноги", "Throw selected splash potions near your feet");
+            case "Auto Totem" -> text("Ставить тотем у другу руку за небезпеки", "Ставит тотем во вторую руку при опасности", "Equip an offhand totem when in danger");
+            case "Fast Bow" -> text("Відпускає лук після заданого натягу", "Отпускает лук после заданного натяжения", "Release the bow after a configured draw");
+            case "No Friend Damage" -> text("Блокує власні удари по друзях зі списку", "Блокирует свои удары по друзьям из списка", "Block your attacks against listed friends");
+            case "Tape Mouse" -> text("Повторює дію утримуваної кнопки в одиночній грі", "Повторяет действие удерживаемой кнопки в одиночной игре", "Repeat a held action in an unshared solo world");
+            case "Auto Explosion" -> text("Допомагає з кліком по кристалу в одиночній грі", "Помогает с кликом по кристаллу в одиночной игре", "Assist manual crystal use in an unshared solo world");
             case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
             case "Atmosphere" -> text("Гроза, космос та захід сонця", "Гроза, космос и закат", "Storm, cosmic sky and sunset moods");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
@@ -142,6 +197,16 @@ final class DashModuleSettings {
             case "Base Finder" -> text("Позначки видимих сховищ у чанках", "Метки видимых хранилищ в чанках", "Mark storage containers in loaded chunks");
             default -> text("Налаштування модуля · ", "Настройки модуля · ", "Module settings · ") + module.category();
         };
+    }
+
+    private static Control combatSuiteToggle(String id, String label, String description, Option option) {
+        return toggle(id, label, description, () -> CombatSuiteSettings.on(option),
+                value -> CombatSuiteSettings.set(option, value ? 1 : 0));
+    }
+
+    private static Control combatSuiteSlider(String id, String label, String description, Option option, int step) {
+        return slider(id, label, description, () -> CombatSuiteSettings.get(option),
+                value -> CombatSuiteSettings.set(option, value.intValue()), option.min, option.max, step);
     }
 
     private static void trigger(List<Control> out) {

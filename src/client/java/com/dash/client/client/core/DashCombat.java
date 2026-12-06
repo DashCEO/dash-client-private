@@ -1,5 +1,6 @@
 package com.dash.client.client.core;
 
+import com.dash.client.client.DashClientClient;
 import com.dash.client.client.Friends;
 import com.dash.client.client.SaveMode;
 import com.google.gson.Gson;
@@ -287,6 +288,7 @@ public final class DashCombat {
         if (auraTrackingExtra == 0.0 && !player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return false;
         if (target instanceof Player other) {
             return auraPlayers && !other.isSpectator() && !other.isCreative()
+                    && !DashClientClient.blocksFriendlyAttack(other)
                     && (!auraIgnoreFriends || !Friends.isFriend(other.getGameProfile().name()));
         }
         return target instanceof Enemy ? auraMobs : auraPassiveMobs && target instanceof Animal;

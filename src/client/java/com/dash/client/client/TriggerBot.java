@@ -338,6 +338,7 @@ final class TriggerBot {
         return target != player && target.level() == player.level() && target.isAlive() && !target.isRemoved()
                 && !target.isSpectator() && target.isAttackable() && targets(targetType(target))
                 && config.attackFilters().allowsTarget(target)
+                && !DashClientClient.blocksFriendlyAttack(target)
                 && (!config.ignoreFriends() || !Friends.isFriendPlayer(target));
     }
     private static boolean readyContext(Minecraft client) {
