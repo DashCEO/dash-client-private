@@ -60,3 +60,4 @@ replay_*.log
 /validation/helper-client/screenshots/
 /validation/helper-client/threads.txt
 /validation/helper-client/result.txt
+/logs/
