@@ -5,7 +5,6 @@ import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.loader.api.FabricLoader;
@@ -14,49 +13,181 @@ import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import org.joml.Matrix4f;
+import org.slf4j.Logger;
 
-/** Target marker adapted from the eight-effect System TargetESP for Dash Client's 1.21.11 renderer. */
 final class TargetEsp {
-    enum Effect {
-        RING("Ring"), TRIANGLE("Triangle"), LIGHTNING("Lightning"), HELIX("Helix"),
-        ORBIT("Orbit"), EMBERS("Embers"), RUNES("Runes"), PULSE("Pulse");
+    enum Style {
+        CRYSTAL("Кристал", "Кристалл", "Crystal"),
+        CUBE("Куб", "Куб", "Cube"),
+        CIRCLE("Коло", "Круг", "Circle"),
+        RING("Кільце", "Кольцо", "Ring"),
+        TRIANGLE("Трикутник", "Треугольник", "Triangle"),
+        LIGHTNING("Блискавки", "Молнии", "Lightning"),
+        HELIX("Спіраль", "Спираль", "Helix"),
+        ORBIT("Орбіти", "Орбиты", "Orbit"),
+        EMBERS("Іскри", "Искры", "Embers"),
+        RUNES("Руни", "Руны", "Runes"),
+        PULSE("Імпульс", "Импульс", "Pulse");
 
-        private final String label;
-        Effect(String label) { this.label = label; }
-        String label() { return label; }
+        private final String ukrainian;
+        private final String russian;
+        private final String english;
+
+        Style(String ukrainian, String russian, String english) {
+            this.ukrainian = ukrainian;
+            this.russian = russian;
+            this.english = english;
+        }
+
+        String label() { return DashLanguage.text(ukrainian, russian, english); }
+
+        boolean isClassic() { return this == CRYSTAL || this == CUBE || this == CIRCLE; }
     }
 
-    private static final int SEGMENTS = 96;
-    private static final long ATTACK_HOLD_DEFAULT = 2_300_000_000L;
+    enum Trigger {
+        ATTACK_ONLY, AIM_OR_ATTACK;
+
+        String label() {
+            return switch (this) {
+                case ATTACK_ONLY -> DashLanguage.text("Після удару", "После удара", "On attack");
+                case AIM_OR_ATTACK -> DashLanguage.text("Наведення або удар", "Наведение или удар", "Aim or attack");
+            };
+        }
+    }
+
+    record Settings(Style style, Trigger trigger, int size, int opacity, int color, double speed,
+                    double holdSeconds, double thickness, double radius, int density, int tail, double glow) {
+        Settings {
+            size = Mth.clamp(size, 70, 145);
+            opacity = Mth.clamp(opacity, 20, 100);
+            color |= 0xFF000000;
+            speed = bounded(speed, .1, 2, .7);
+            holdSeconds = bounded(holdSeconds, .3, 10, 2.3);
+            thickness = bounded(thickness, .04, .4, .17);
+            radius = bounded(radius, .4, 1.6, .7);
+            density = Mth.clamp(density, 30, 220);
+            tail = Mth.clamp(tail, 0, 12);
+            glow = bounded(glow, .2, 3, 1);
+        }
+
+        private static double bounded(double value, double min, double max, double fallback) {
+            return Double.isFinite(value) ? Mth.clamp(value, min, max) : fallback;
+        }
+
+        static Settings defaults() {
+            return new Settings(Style.RING, Trigger.ATTACK_ONLY, 100, 90, 0xFFEF4444, .7, 2.3, .17, .7, 220, 6, 1);
+        }
+
+        static Settings read(Properties values, boolean existing) {
+            Settings defaults = defaults();
+            return new Settings(enumValue(values, "style", existing ? Style.CIRCLE : defaults.style),
+                    enumValue(values, "trigger", existing ? Trigger.AIM_OR_ATTACK : defaults.trigger),
+                    integer(values, "size", defaults.size), integer(values, "opacity", defaults.opacity),
+                    integer(values, "color", defaults.color), decimal(values, "speed", defaults.speed),
+                    decimal(values, "holdSeconds", defaults.holdSeconds), decimal(values, "thickness", defaults.thickness),
+                    decimal(values, "radius", defaults.radius), integer(values, "density", defaults.density),
+                    integer(values, "tail", defaults.tail), decimal(values, "glow", defaults.glow));
+        }
+
+        void write(Properties values) {
+            values.setProperty("style", style.name());
+            values.setProperty("trigger", trigger.name());
+            values.setProperty("size", Integer.toString(size));
+            values.setProperty("opacity", Integer.toString(opacity));
+            values.setProperty("color", Integer.toString(color));
+            values.setProperty("speed", Double.toString(speed));
+            values.setProperty("holdSeconds", Double.toString(holdSeconds));
+            values.setProperty("thickness", Double.toString(thickness));
+            values.setProperty("radius", Double.toString(radius));
+            values.setProperty("density", Integer.toString(density));
+            values.setProperty("tail", Integer.toString(tail));
+            values.setProperty("glow", Double.toString(glow));
+        }
+
+        private static int integer(Properties values, String key, int fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Integer.parseInt(value);
+            } catch (NumberFormatException error) {
+                return fallback;
+            }
+        }
+
+        private static double decimal(Properties values, String key, double fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Double.parseDouble(value);
+            } catch (NumberFormatException error) {
+                return fallback;
+            }
+        }
+
+        private static <T extends Enum<T>> T enumValue(Properties values, String key, T fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Enum.valueOf(fallback.getDeclaringClass(), value);
+            } catch (IllegalArgumentException error) {
+                return fallback;
+            }
+        }
+    }
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final long REVOLUTION = 2_500_000_000L;
+    private static final float VANISH_THRESHOLD = .03F;
+    private static final int SEGMENTS = 48;
+    private static final float[] COS = new float[SEGMENTS];
+    private static final float[] SIN = new float[SEGMENTS];
+    private static final int[] CUBE_EDGES = {
+            0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7
+    };
+    private static final int[] CUBE_X = {-1, 1, 1, -1, -1, 1, 1, -1};
+    private static final int[] CUBE_Y = {-1, -1, -1, -1, 1, 1, 1, 1};
+    private static final int[] CUBE_Z = {-1, -1, 1, 1, -1, -1, 1, 1};
+    private static final float[] GEM_X = {1, 0, -1, 0};
+    private static final float[] GEM_Z = {0, 1, 0, -1};
+    private static final Track current = new Track();
+    private static final Track outgoing = new Track();
+
     private static boolean enabled;
-    private static Effect effect = Effect.RING;
-    private static int color = 0xFFEF4444;
-    private static float speed = .7F;
-    private static float duration = 2.3F;
-    private static float thickness = .17F;
-    private static float radiusScale = .7F;
-    private static int density = 220;
-    private static int tail = 6;
-    private static float glowStrength = 1.0F;
+    private static Settings settings = Settings.defaults();
     private static boolean dirty;
     private static LivingEntity attacked;
-    private static LivingEntity displayed;
     private static long attackedAt;
-    private static long lastFrame;
-    private static float visibility;
+
+    static {
+        for (int i = 0; i < SEGMENTS; i++) {
+            double angle = i * Math.TAU / SEGMENTS;
+            COS[i] = (float) Math.cos(angle);
+            SIN[i] = (float) Math.sin(angle);
+        }
+    }
 
     private TargetEsp() {}
 
+    static void capture(Properties profile) {
+        var values = new Properties();
+        settings.write(values);
+        for (String key : values.stringPropertyNames()) profile.setProperty("targetEsp." + key, values.getProperty(key));
+    }
+
+    static boolean apply(Properties profile) {
+        if (!profile.containsKey("targetEsp.style")) return true;
+        var values = new Properties();
+        for (String key : profile.stringPropertyNames()) {
+            if (key.startsWith("targetEsp.")) values.setProperty(key.substring("targetEsp.".length()), profile.getProperty(key));
+        }
+        return update(Settings.read(values, true));
+    }
+
     static boolean isEnabled() { return enabled; }
-    static Effect effect() { return effect; }
-    static int color() { return color; }
-    static float speed() { return speed; }
-    static float duration() { return duration; }
-    static float thickness() { return thickness; }
-    static float radius() { return radiusScale; }
-    static int density() { return density; }
-    static int tail() { return tail; }
-    static float glowStrength() { return glowStrength; }
+
+    static Settings settings() { return settings; }
+
+    static boolean aimTrackingEnabled() { return enabled && settings.trigger == Trigger.AIM_OR_ATTACK; }
 
     static void toggle() {
         enabled = !enabled;
@@ -65,76 +196,45 @@ final class TargetEsp {
         save();
     }
 
-    static void setEffect(Effect value) { effect = value == null ? Effect.RING : value; changed(); }
-    static void setColor(int value) { color = value | 0xFF000000; changed(); }
-    static void setSpeed(float value) { speed = clamp(value, .1F, 2F); changed(); }
-    static void setDuration(float value) { duration = clamp(value, .3F, 10F); changed(); }
-    static void setThickness(float value) { thickness = clamp(value, .04F, .4F); changed(); }
-    static void setRadius(float value) { radiusScale = clamp(value, .4F, 1.6F); changed(); }
-    static void setDensity(int value) { density = Mth.clamp(value, 30, 220); changed(); }
-    static void setTail(int value) { tail = Mth.clamp(value, 0, 12); changed(); }
-    static void setGlowStrength(float value) { glowStrength = clamp(value, .2F, 3F); changed(); }
-
-    private static float clamp(float value, float min, float max) {
-        return Mth.clamp(Float.isFinite(value) ? value : min, min, max);
+    static boolean update(Settings next) {
+        if (SaveMode.isPaused()) return false;
+        if (settings.equals(next)) return true;
+        Settings old = settings;
+        boolean alreadyDirty = dirty;
+        settings = next;
+        dirty = true;
+        save();
+        if (!dirty) {
+            if (old.trigger != next.trigger) clear();
+            return true;
+        }
+        settings = old;
+        dirty = alreadyDirty;
+        return false;
     }
-
-    private static void changed() { dirty = true; }
 
     static void load() {
         Path file = config();
-        if (!Files.isRegularFile(file)) return;
-        try (var input = Files.newBufferedReader(file)) {
-            Properties p = new Properties();
-            p.load(input);
-            enabled = Boolean.parseBoolean(p.getProperty("enabled", "false"));
-            effect = Effect.valueOf(p.getProperty("effect", Effect.RING.name()));
-            color = (int) Long.parseLong(p.getProperty("color", Integer.toUnsignedString(color)));
-            speed = clamp(Float.parseFloat(p.getProperty("speed", "0.7")), .1F, 2F);
-            duration = clamp(Float.parseFloat(p.getProperty("duration", "2.3")), .3F, 10F);
-            thickness = clamp(Float.parseFloat(p.getProperty("thickness", "0.17")), .04F, .4F);
-            radiusScale = clamp(Float.parseFloat(p.getProperty("radius", "0.7")), .4F, 1.6F);
-            density = Mth.clamp(Integer.parseInt(p.getProperty("density", "220")), 30, 220);
-            tail = Mth.clamp(Integer.parseInt(p.getProperty("tail", "6")), 0, 12);
-            glowStrength = clamp(Float.parseFloat(p.getProperty("glowStrength", "1.0")), .2F, 3F);
-            color |= 0xFF000000;
+        try {
+            Properties values = InventoryBindSupport.load(file);
+            enabled = Boolean.parseBoolean(values.getProperty("enabled", "false"));
+            settings = Settings.read(values, Files.isRegularFile(file));
+            dirty = false;
         } catch (IOException | IllegalArgumentException error) {
-            LogUtils.getLogger().warn("Could not read Dash TargetESP settings", error);
+            LOGGER.warn("Could not read Dash Target ESP settings", error);
         }
     }
 
     static void save() {
         if (!dirty) return;
-        Path file = config();
-        Path temporary = null;
+        var values = new Properties();
+        values.setProperty("enabled", Boolean.toString(enabled));
+        settings.write(values);
         try {
-            Files.createDirectories(file.getParent());
-            temporary = Files.createTempFile(file.getParent(), "dash-target-esp-", ".tmp");
-            Properties p = new Properties();
-            p.setProperty("enabled", Boolean.toString(enabled));
-            p.setProperty("effect", effect.name());
-            p.setProperty("color", Integer.toUnsignedString(color));
-            p.setProperty("speed", Float.toString(speed));
-            p.setProperty("duration", Float.toString(duration));
-            p.setProperty("thickness", Float.toString(thickness));
-            p.setProperty("radius", Float.toString(radiusScale));
-            p.setProperty("density", Integer.toString(density));
-            p.setProperty("tail", Integer.toString(tail));
-            p.setProperty("glowStrength", Float.toString(glowStrength));
-            try (var output = Files.newBufferedWriter(temporary)) { p.store(output, "Dash Client TargetESP"); }
-            try {
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            }
+            InventoryBindSupport.save(config(), values, "Dash Client Target ESP");
             dirty = false;
         } catch (IOException error) {
-            LogUtils.getLogger().warn("Could not save Dash TargetESP settings", error);
-        } finally {
-            if (temporary != null) {
-                try { Files.deleteIfExists(temporary); }
-                catch (IOException error) { LogUtils.getLogger().debug("Could not remove TargetESP staging file", error); }
-            }
+            LOGGER.warn("Could not save Dash Target ESP settings", error);
         }
     }
 
@@ -150,246 +250,247 @@ final class TargetEsp {
     }
 
     static void clear() {
-        attacked = displayed = null;
-        visibility = 0;
-        lastFrame = 0;
+        attacked = null;
+        current.reset(null);
+        outgoing.reset(null);
     }
 
-    static void render(WorldRenderContext context, Minecraft client, LivingEntity aimed) {
-        if (SaveMode.isPaused() || !enabled || client.player == null || client.level == null
-                || client.options.hideGui || context.consumers() == null) {
-            if (displayed != null || attacked != null) clear();
+    static void tick(Minecraft client, LivingEntity aimed) {
+        if (!enabled || SaveMode.isPaused() || client.player == null || client.level == null) {
+            clear();
             return;
         }
 
-        long now = System.nanoTime();
-        if (now - attackedAt > (long) (duration * 1_000_000_000L) || !eligible(client, attacked)) attacked = null;
-        LivingEntity active = eligible(client, aimed) ? aimed : attacked;
-        if (!eligible(client, displayed)) { displayed = null; visibility = 0; }
-        if (active != null && displayed != active) displayed = active;
-        if (displayed == null) return;
-
-        float delta = lastFrame == 0 ? .016F : Mth.clamp((now - lastFrame) * 1.0E-9F, 0, .12F);
-        lastFrame = now;
-        visibility = Mth.clamp(visibility + delta * (active == null ? -4.8F : 7.5F), 0, 1);
-        if (visibility <= 0) { displayed = null; return; }
-
-        var camera = client.gameRenderer.getMainCamera();
-        if (!camera.isInitialized()) return;
-        var cameraPosition = camera.position();
-        var box = displayed.getBoundingBox();
-        float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(
-                !client.level.tickRateManager().isEntityFrozen(displayed));
-        float x = (float) ((box.minX + box.maxX) * .5 + Mth.lerp(partial, displayed.xOld, displayed.getX())
-                - displayed.getX() - cameraPosition.x);
-        float y = (float) (box.minY + box.getYsize() * .48 + Mth.lerp(partial, displayed.yOld, displayed.getY())
-                - displayed.getY() - cameraPosition.y);
-        float z = (float) ((box.minZ + box.maxZ) * .5 + Mth.lerp(partial, displayed.zOld, displayed.getZ())
-                - displayed.getZ() - cameraPosition.z);
-        if (x * x + y * y + z * z < .04F) return;
-
-        float phase = (float) (now * 1.0E-9 * speed * 1.35);
-        float radius = (float) (Math.max(box.getXsize(), box.getZsize()) * .5 + .23) * radiusScale;
-        float height = Math.max(.24F, (float) box.getYsize() * .42F) * radiusScale;
-        float smooth = visibility * visibility * (3 - 2 * visibility);
-        boolean electric = Atmosphere.isLighting(client.level);
-        float surge = electric ? Atmosphere.flash(now) : 0;
-        Mesh mesh = new Mesh(context.consumers().getBuffer(RenderTypes.debugQuads()), x, y, z,
-                phase, smooth, electric, surge, now, color, thickness, glowStrength);
-        switch (effect) {
-            case RING -> ring(mesh, radius, height, phase);
-            case TRIANGLE -> triangle(mesh, radius, height, phase);
-            case LIGHTNING -> lightning(mesh, radius, height, phase);
-            case HELIX -> helix(mesh, radius, height, phase);
-            case ORBIT -> orbit(mesh, radius, height, phase);
-            case EMBERS -> embers(mesh, radius, height, phase, now);
-            case RUNES -> runes(mesh, radius, height, phase);
-            case PULSE -> pulse(mesh, radius, height, phase);
+        if (!eligible(client, attacked) || System.nanoTime() - attackedAt >= settings.holdSeconds * 1_000_000_000) {
+            attacked = null;
         }
+        LivingEntity target = eligible(client, aimed) ? aimed : attacked;
+        if (target != null && target != current.entity) {
+            if (current.entity != null && current.opacity > VANISH_THRESHOLD) {
+                outgoing.copy(current);
+            }
+            if (outgoing.entity == target) outgoing.reset(null);
+            current.reset(target);
+        }
+        current.tick(client, target != null, .25F);
+        outgoing.tick(client, false, .30F);
     }
 
     private static boolean eligible(Minecraft client, LivingEntity target) {
         return target != null && target != client.player && target.isAlive() && !target.isRemoved()
-                && target.level() == client.level && client.player.distanceToSqr(target) <= 36;
+                && target.level() == client.level;
     }
 
-    private static int points() { return Mth.clamp(density / 2, 24, 110); }
+    private static final class Track {
+        private LivingEntity entity;
+        private float opacity;
+        private float previousOpacity;
+        private float phase;
+        private float previousPhase;
+        private boolean appearing;
+        private boolean visible;
 
-    private static void ring(Mesh m, float r, float h, float phase) {
-        int count = points();
-        for (int i = 0; i < count; i++) {
-            float a = (float) (Math.TAU * i / count) + phase;
-            float b = (float) (Math.TAU * (i + 1) / count) + phase;
-            float y1 = (float) Math.sin(a * 2) * h * .13F;
-            float y2 = (float) Math.sin(b * 2) * h * .13F;
-            float fade = tail <= 0 ? 1F : .42F + .58F * (1F - tailFade(i, count));
-            m.glow((float) Math.cos(a) * r, y1, (float) Math.sin(a) * r,
-                    (float) Math.cos(b) * r, y2, (float) Math.sin(b) * r, fade);
-            if (i % Math.max(1, count / 12) == 0) m.dot((float) Math.cos(a) * r, y1, (float) Math.sin(a) * r, .045F, fade);
+        void reset(LivingEntity next) {
+            entity = next;
+            opacity = previousOpacity = phase = previousPhase = 0;
+            appearing = visible = false;
+        }
+
+        void copy(Track other) {
+            entity = other.entity;
+            opacity = previousOpacity = other.opacity;
+            phase = previousPhase = other.phase;
+            appearing = false;
+            visible = other.visible;
+        }
+
+        void tick(Minecraft client, boolean active, float fade) {
+            if (entity == null) return;
+            if (entity.level() != client.level || entity.isRemoved()) {
+                reset(null);
+                return;
+            }
+            appearing = active;
+            visible = client.player.hasLineOfSight(entity);
+            previousOpacity = opacity;
+            previousPhase = phase;
+            opacity = active ? Mth.lerp(.15F, opacity, 1F) : Mth.lerp(fade, opacity, 0F);
+            if (opacity > VANISH_THRESHOLD) phase += (float) settings.speed;
+            if (!active && opacity <= VANISH_THRESHOLD) reset(null);
         }
     }
 
-    private static void triangle(Mesh m, float r, float h, float phase) {
-        float[][] p = new float[3][3];
-        for (int i = 0; i < 3; i++) {
-            float a = phase + (float) (Math.TAU * i / 3) - (float) Math.PI / 2;
-            p[i][0] = (float) Math.cos(a) * r * 1.2F;
-            p[i][1] = (i == 0 ? h * .55F : -h * .35F) + (float) Math.sin(a * 2 + phase) * h * .08F;
-            p[i][2] = (float) Math.sin(a) * r * 1.2F;
+    static void render(WorldRenderContext context, Minecraft client) {
+        if (SaveMode.isPaused() || !enabled || client.player == null || client.level == null
+                || client.options.hideGui || context.consumers() == null
+                || (!current.visible && !outgoing.visible)) {
+            return;
         }
-        for (int i = 0; i < 3; i++) {
-            int n = (i + 1) % 3;
-            m.edge(p[i][0], p[i][1], p[i][2], p[n][0], p[n][1], p[n][2], i * 17, true);
-            for (int t = 1; t <= tail; t++) {
-                float f = t / (float) (tail + 1);
-                float x = Mth.lerp(f, p[i][0], p[n][0]);
-                float y = Mth.lerp(f, p[i][1], p[n][1]);
-                float z = Mth.lerp(f, p[i][2], p[n][2]);
-                m.dot(x, y, z, .025F * (1 - f), 1 - f);
+        var camera = client.gameRenderer.getMainCamera();
+        if (!camera.isInitialized()) return;
+
+        var glow = settings.style.isClassic() ? null : new TargetEspGlow(context, camera);
+        long now = System.nanoTime();
+        renderTrack(context, client, glow, outgoing, now);
+        renderTrack(context, client, glow, current, now);
+    }
+
+    private static void renderTrack(WorldRenderContext context, Minecraft client, TargetEspGlow glow, Track track, long now) {
+        LivingEntity entity = track.entity;
+        if (!track.visible || entity == null || entity.isRemoved() || entity.level() != client.level) return;
+        float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(
+                !client.level.tickRateManager().isEntityFrozen(entity));
+        float opacity = Mth.lerp(partial, track.previousOpacity, track.opacity);
+        if (opacity <= VANISH_THRESHOLD) return;
+        float smooth = opacity * opacity * (3 - 2 * opacity);
+        float alpha = smooth * settings.opacity * .01F;
+        var camera = client.gameRenderer.getMainCamera().position();
+        var box = entity.getBoundingBox();
+        float x = (float) ((box.minX + box.maxX) * .5 + Mth.lerp(partial, entity.xOld, entity.getX()) - entity.getX() - camera.x);
+        float y = (float) (box.minY + Mth.lerp(partial, entity.yOld, entity.getY()) - entity.getY() - camera.y);
+        float z = (float) ((box.minZ + box.maxZ) * .5 + Mth.lerp(partial, entity.zOld, entity.getZ()) - entity.getZ() - camera.z);
+        float width = (float) Math.max(box.getXsize(), box.getZsize());
+        float height = (float) box.getYsize();
+        float scale = settings.size * .01F;
+        float centerY = y + height * .48F;
+        if (x * x + centerY * centerY + z * z < .04F) return;
+
+        if (glow != null) {
+            glow.anchor(x, y, z, settings.color, alpha, (float) settings.glow);
+            glow.reveal(smooth, track.appearing);
+            float t = Mth.lerp(partial, track.previousPhase, track.phase) * .04F;
+            TargetEspEffects.render(settings.style, glow, t, width * (float) settings.radius * scale, height,
+                    (float) settings.thickness * scale, settings.density, settings.tail);
+            return;
+        }
+
+        float phase = (float) (Math.floorMod(now, REVOLUTION) * (Math.TAU / REVOLUTION));
+        float radius = (width * .5F + .23F) * scale;
+        float legacyHeight = Math.max(.24F, height * .42F) * scale;
+        boolean electric = Atmosphere.isLighting(client.level);
+        float surge = electric ? Atmosphere.flash(now) : 0;
+        int pulse = electric ? (int) Atmosphere.pulseIndex(now) : 0;
+        var mesh = new Mesh(context.consumers().getBuffer(RenderTypes.debugQuads()), x, centerY, z,
+                phase, alpha, electric, surge, pulse, now);
+        switch (settings.style) {
+            case CRYSTAL -> crystals(mesh, radius, legacyHeight, phase);
+            case CUBE -> cube(mesh, radius, legacyHeight);
+            case CIRCLE -> circle(mesh, radius, legacyHeight, phase);
+            default -> throw new IllegalStateException("Unexpected classic Target ESP style");
+        }
+    }
+
+    private static void crystals(Mesh mesh, float radius, float height, float phase) {
+        for (int gem = 0; gem < 5; gem++) {
+            float angle = gem * (float) (Math.TAU / 5);
+            float x = (float) Math.cos(angle) * radius;
+            float z = (float) Math.sin(angle) * radius;
+            float y = (float) Math.sin(phase * 2 + angle) * height * .31F;
+            float scale = radius * (.23F + .045F * (gem % 2));
+            float up = height * .43F;
+            float slant = scale * .48F;
+            for (int i = 0; i < 4; i++) {
+                int next = (i + 1) % 4;
+                float ax = x + GEM_X[i] * scale;
+                float az = z + GEM_Z[i] * scale;
+                float bx = x + GEM_X[next] * scale;
+                float bz = z + GEM_Z[next] * scale;
+                int edge = 48 * gem + 3 * i;
+                if (!mesh.electric) {
+                    mesh.facet(x + slant, y + up, z, ax, y, az, bx, y, bz, i);
+                    mesh.facet(x - slant, y - up * .62F, z, bx, y, bz, ax, y, az, i + 1);
+                }
+                mesh.edge(x + slant, y + up, z, ax, y, az, edge, i % 2 == 0);
+                mesh.edge(x - slant, y - up * .62F, z, ax, y, az, edge + 1, false);
+                mesh.edge(ax, y, az, bx, y, bz, edge + 2, false);
             }
         }
     }
 
-    private static void lightning(Mesh m, float r, float h, float phase) {
-        for (int branch = 0; branch < 6; branch++) {
-            float a = phase * .45F + branch * (float) (Math.TAU / 6);
-            float x = (float) Math.cos(a) * r * .72F;
-            float z = (float) Math.sin(a) * r * .72F;
-            float px = x, py = -h * .62F, pz = z;
-            int segments = 8 + tail / 2;
-            for (int i = 1; i <= segments; i++) {
-                float t = i / (float) segments;
-                float nx = x + (float) Math.sin(phase * 3 + i * 1.7F + branch) * r * .18F;
-                float ny = Mth.lerp(t, -h * .62F, h * .72F);
-                float nz = z + (float) Math.cos(phase * 2.7F + i * 1.9F + branch) * r * .18F;
-                m.edge(px, py, pz, nx, ny, nz, branch * 91 + i, i % 3 == 0);
-                px = nx; py = ny; pz = nz;
+    private static void cube(Mesh mesh, float radius, float height) {
+        float half = radius * .91F;
+        for (int i = 0; i < CUBE_EDGES.length; i += 2) {
+            int a = CUBE_EDGES[i];
+            int b = CUBE_EDGES[i + 1];
+            float ax = CUBE_X[a] * half, ay = CUBE_Y[a] * height, az = CUBE_Z[a] * half;
+            float bx = CUBE_X[b] * half, by = CUBE_Y[b] * height, bz = CUBE_Z[b] * half;
+            mesh.edge(ax, ay, az, bx, by, bz, i, true);
+            if (!mesh.electric) {
+                mesh.glow(Mth.lerp(.32F, ax, bx), Mth.lerp(.32F, ay, by), Mth.lerp(.32F, az, bz),
+                        Mth.lerp(.68F, ax, bx), Mth.lerp(.68F, ay, by), Mth.lerp(.68F, az, bz), .42F);
             }
         }
     }
 
-    private static void helix(Mesh m, float r, float h, float phase) {
-        int count = Math.max(48, points());
-        for (int side = 0; side < 2; side++) {
-            float px = 0, py = 0, pz = 0;
-            for (int i = 0; i < count; i++) {
-                float t = i / (float) (count - 1);
-                float a = phase * (side == 0 ? 1 : -1) + t * (float) Math.TAU * 2.2F + side * (float) Math.PI;
-                float rr = r * (.82F + .1F * (float) Math.sin(phase + t * 5));
-                float x = (float) Math.cos(a) * rr;
-                float y = Mth.lerp(t, -h, h) + (float) Math.sin(a * .5F) * h * .06F;
-                float z = (float) Math.sin(a) * rr;
-                if (i > 0) m.glow(px, py, pz, x, y, z, .35F + .65F * t);
-                if (tail > 0 && i % Math.max(1, count / tail) == 0) m.dot(x, y, z, .035F, .7F);
-                px = x; py = y; pz = z;
+    private static void circle(Mesh mesh, float radius, float height, float phase) {
+        float width = radius * 1.09F;
+        float tilt = height * .29F;
+        for (int i = 0; i < SEGMENTS; i++) {
+            int next = (i + 1) % SEGMENTS;
+            float ax = COS[i] * width, az = SIN[i] * width;
+            float bx = COS[next] * width, bz = SIN[next] * width;
+            float ay = COS[i] * tilt, by = COS[next] * tilt;
+            if (mesh.electric) {
+                mesh.edge(ax, ay, az, bx, by, bz, i, false);
+                if (i % 6 == 0) mesh.branch(ax, ay, az, COS[i] * .22F, .15F, SIN[i] * .22F, i);
+            } else {
+                float sweep = .66F + .34F * (float) Math.sin(i * Math.TAU / SEGMENTS - phase);
+                mesh.glow(ax, ay, az, bx, by, bz, sweep);
+                mesh.glow(ax * .98F, ay - .064F, az * .98F,
+                        bx * .98F, by - .064F, bz * .98F, sweep * .39F);
             }
         }
     }
 
-    private static void orbit(Mesh m, float r, float h, float phase) {
-        for (int orbit = 0; orbit < 3; orbit++) {
-            float tilt = orbit * (float) Math.PI / 3F;
-            float previousX = 0, previousY = 0, previousZ = 0;
-            for (int i = 0; i <= 64; i++) {
-                float a = (float) (Math.TAU * i / 64) + phase * (orbit % 2 == 0 ? 1 : -1) + orbit * 1.9F;
-                float ox = (float) Math.cos(a) * r * 1.12F;
-                float oz = (float) Math.sin(a) * r * 1.12F;
-                float y = (float) Math.sin(a) * h * .48F;
-                float x = ox * (float) Math.cos(tilt) - y * (float) Math.sin(tilt);
-                float yy = ox * (float) Math.sin(tilt) + y * (float) Math.cos(tilt);
-                if (i > 0) m.glow(previousX, previousY, previousZ, x, yy, oz, .62F);
-                if (i == 16 || i == 40) m.dot(x, yy, oz, .055F, 1F);
-                previousX = x; previousY = yy; previousZ = oz;
-            }
-        }
-    }
-
-    private static void embers(Mesh m, float r, float h, float phase, long now) {
-        int count = Math.max(20, density / 2);
-        for (int i = 0; i < count; i++) {
-            float seed = hash(i * 7919 + (int) (now / 90_000_000L));
-            float a = hash(i * 104729) * (float) Math.TAU + phase * (.25F + hash(i * 17) * .35F);
-            float rise = hash(i * 15486) * 1.6F;
-            float x = (float) Math.cos(a) * r * (.45F + hash(i * 29) * .7F);
-            float z = (float) Math.sin(a) * r * (.45F + hash(i * 29) * .7F);
-            float y = -h * .7F + (rise + seed * .18F) % 1.4F * h;
-            float flicker = .35F + .65F * hash(i * 32452 + (int) (now / 130_000_000L));
-            m.dot(x, y, z, .025F + flicker * .035F, flicker);
-            if (tail > 0) m.glow(x, y - h * .12F * tail / 12F, z,
-                    x * .94F, y, z * .94F, flicker * .65F);
-        }
-    }
-
-    private static void runes(Mesh m, float r, float h, float phase) {
-        ring(m, r * .88F, h * .55F, -phase * .45F);
-        int count = 6;
-        for (int rune = 0; rune < count; rune++) {
-            float a = phase * .22F + rune * (float) (Math.TAU / count);
-            float cx = (float) Math.cos(a) * r;
-            float cz = (float) Math.sin(a) * r;
-            float s = r * .22F;
-            float y = (float) Math.sin(a * 2 + phase) * h * .42F;
-            float[][] points = {{-s, -h * .20F}, {s, -h * .20F}, {s * .65F, h * .20F}, {-s * .65F, h * .20F}, {0, 0}};
-            int[][] edges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 4}, {4, 2}};
-            for (int[] edge : edges) {
-                float x1 = cx + points[edge[0]][0], y1 = y + points[edge[0]][1];
-                float x2 = cx + points[edge[1]][0], y2 = y + points[edge[1]][1];
-                m.glow(x1, y1, cz, x2, y2, cz, .78F);
-            }
-        }
-    }
-
-    private static void pulse(Mesh m, float r, float h, float phase) {
-        for (int pulse = 0; pulse < 3; pulse++) {
-            float t = (phase * .28F + pulse / 3F) % 1F;
-            float scale = .35F + t * 1.15F;
-            float alpha = (1F - t) * (1F - t);
-            int count = Math.max(32, points() / 2);
-            for (int i = 0; i < count; i++) {
-                float a = (float) (Math.TAU * i / count);
-                float b = (float) (Math.TAU * (i + 1) / count);
-                float y1 = (float) Math.cos(a) * h * .22F;
-                float y2 = (float) Math.cos(b) * h * .22F;
-                m.glow((float) Math.cos(a) * r * scale, y1, (float) Math.sin(a) * r * scale,
-                        (float) Math.cos(b) * r * scale, y2, (float) Math.sin(b) * r * scale, alpha);
-            }
-        }
-    }
-
-    private static float tailFade(int index, int count) {
-        int tailPoints = Math.max(1, Math.min(count - 1, tail * 2));
-        return Math.max(0F, 1F - (count - 1 - index) / (float) tailPoints);
-    }
-
-    private static float hash(int seed) {
-        int value = seed ^ 61 ^ seed >>> 16;
-        value *= 9; value ^= value >>> 4; value *= 0x27d4eb2d; value ^= value >>> 15;
-        return (value & 0xFFFFFF) / 16777215F;
-    }
-
+    // Camera-facing ribbons stay legible at steep angles while using the normal depth-tested world buffer.
     private static final class Mesh {
         private final VertexConsumer out;
         private final Matrix4f pose;
-        private final float viewX, viewY, viewZ, alpha;
+        private final float viewX;
+        private final float viewY;
+        private final float viewZ;
+        private final float alpha;
         private final boolean electric;
-        private final float surge, lineWidth, glowStrength;
-        private final int rgb;
-        private final long now;
+        private final float surge;
+        private final int pulse;
+        private final int beat;
+        private final float blend;
 
         Mesh(VertexConsumer out, float x, float y, float z, float phase, float alpha,
-             boolean electric, float surge, long now, int color, float thickness, float glowStrength) {
+             boolean electric, float surge, int pulse, long now) {
             this.out = out;
             this.pose = new Matrix4f().translation(x, y, z).rotateY(phase);
-            float cos = (float) Math.cos(phase), sin = (float) Math.sin(phase);
-            viewX = -x * cos + z * sin; viewY = -y; viewZ = -x * sin - z * cos;
-            this.alpha = alpha; this.electric = electric; this.surge = surge;
-            this.rgb = color & 0xFFFFFF; this.lineWidth = thickness; this.glowStrength = glowStrength; this.now = now;
+            float cos = (float) Math.cos(phase);
+            float sin = (float) Math.sin(phase);
+            viewX = -x * cos + z * sin;
+            viewY = -y;
+            viewZ = -x * sin - z * cos;
+            this.alpha = alpha;
+            this.electric = electric;
+            this.surge = surge;
+            this.pulse = pulse;
+            beat = (int) Math.floorDiv(now, 84_000_000L);
+            float fraction = Math.floorMod(now, 84_000_000L) / 84_000_000F;
+            blend = fraction * fraction * (3 - 2 * fraction);
+        }
+
+        void facet(float ax, float ay, float az, float bx, float by, float bz,
+                   float cx, float cy, float cz, int face) {
+            int tip = color(0xCAF6FF, .39F);
+            int base = color((face & 1) == 0 ? 0x6A6BC8 : 0x63B1F0, .26F);
+            vertex(ax, ay, az, tip);
+            vertex(bx, by, bz, base);
+            vertex(cx, cy, cz, base);
+            vertex(cx, cy, cz, base);
         }
 
         void edge(float ax, float ay, float az, float bx, float by, float bz, int seed, boolean fork) {
-            if (!electric) { glow(ax, ay, az, bx, by, bz, 1F); return; }
+            if (!electric) {
+                glow(ax, ay, az, bx, by, bz, 1);
+                return;
+            }
             float length = Mth.sqrt(Mth.square(bx - ax) + Mth.square(by - ay) + Mth.square(bz - az));
-            int segments = Mth.clamp((int) (length * 18), 2, 14);
+            int segments = Mth.clamp((int) (length * 10), 2, 12);
             float jitter = Math.min(.105F, length * .24F) * (.72F + surge * .6F);
             float x = ax, y = ay, z = az;
             for (int i = 1; i <= segments; i++) {
@@ -400,9 +501,13 @@ final class TargetEsp {
                 float ny = Mth.lerp(t, ay, by) + amplitude * noise(node + 1);
                 float nz = Mth.lerp(t, az, bz) + amplitude * noise(node + 2);
                 glow(x, y, z, nx, ny, nz, .85F + surge * .32F);
-                if (fork && i == (segments + 1) / 2) branch(nx, ny, nz, noise(seed + 251) * .21F,
-                        .045F + noise(seed + 277) * .16F, noise(seed + 293) * .21F, seed);
-                x = nx; y = ny; z = nz;
+                if (fork && i == (segments + 1) / 2) {
+                    branch(nx, ny, nz, noise(seed + 251) * .21F,
+                            .045F + noise(seed + 277) * .16F, noise(seed + 293) * .21F, seed);
+                }
+                x = nx;
+                y = ny;
+                z = nz;
             }
         }
 
@@ -413,24 +518,22 @@ final class TargetEsp {
             float kz = z + dz * .47F + noise(seed + 45) * .06F;
             glow(x, y, z, kx, ky, kz, flicker);
             glow(kx, ky, kz, x + dx, y + dy, z + dz, flicker * .58F);
+            if ((seed & 3) == 0) {
+                glow(kx, ky, kz, kx - dz * .42F, ky + .077F, kz + dx * .42F, flicker * .45F);
+            }
         }
 
         private float noise(int seed) {
-            long tick = now / 84_000_000L;
-            float fraction = (now % 84_000_000L) / 84_000_000F;
-            float blend = fraction * fraction * (3 - 2 * fraction);
-            return Mth.lerp(blend, sample(seed, tick), sample(seed, tick + 1));
-        }
-        private static float sample(int seed, long tick) {
-            int hash = (seed ^ ((int) tick * 0x9E3779B9)) * 0x85EBCA6B;
-            hash ^= hash >>> 15; hash *= 0xC2B2AE35; hash ^= hash >>> 16;
-            return (hash & 1023) / 511.5F - 1F;
+            int shared = seed + 271 * pulse;
+            return Mth.lerp(blend, sample(shared, beat), sample(shared, beat + 1));
         }
 
-        void dot(float x, float y, float z, float size, float strength) {
-            float s = Math.max(.006F, size * (1F + glowStrength * .12F));
-            glow(x - s, y, z, x + s, y, z, strength);
-            glow(x, y - s, z, x, y + s, z, strength);
+        private static float sample(int seed, int beat) {
+            int hash = (seed ^ (beat * 0x9E3779B9)) * 0x85EBCA6B;
+            hash ^= hash >>> 15;
+            hash *= 0xC2B2AE35;
+            hash ^= hash >>> 16;
+            return (hash & 1023) / 511.5F - 1F;
         }
 
         void glow(float ax, float ay, float az, float bx, float by, float bz, float strength) {
@@ -440,33 +543,32 @@ final class TargetEsp {
             float sz = dx * viewY - dy * viewX;
             float normal = sx * sx + sy * sy + sz * sz;
             if (normal < 1.0E-9F) return;
-            float width = lineWidth * .25F * (.68F + strength * .45F) * (electric ? 1.18F : 1F);
+            float width = (electric ? .043F : .031F) * (.68F + strength * .45F);
             float inv = width / Mth.sqrt(normal);
             sx *= inv; sy *= inv; sz *= inv;
-            int halo = color(rgb, (electric ? .55F : .46F) * strength * glowStrength);
-            int clear = color(rgb, .02F);
+            int tint = electric ? 0x5CBDFF : 0x8ABEF5;
+            int halo = color(tint, (electric ? .55F : .46F) * strength);
+            int clear = tint;
             strip(ax, ay, az, bx, by, bz, sx, sy, sz, halo, clear);
             strip(ax, ay, az, bx, by, bz, -sx, -sy, -sz, halo, clear);
             float coreWidth = electric ? .24F : .31F;
-            int coreRgb = brighten(rgb, .58F);
-            int core = color(coreRgb, strength * glowStrength * .96F);
+            int core = color(electric ? 0xEDFCFF : 0xCEE8FF, strength * .96F);
             strip(ax, ay, az, bx, by, bz, sx * coreWidth, sy * coreWidth, sz * coreWidth, core, core);
             strip(ax, ay, az, bx, by, bz, -sx * coreWidth, -sy * coreWidth, -sz * coreWidth, core, core);
         }
 
-        private int brighten(int rgb, float amount) {
-            int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
-            r += Math.round((255 - r) * amount); g += Math.round((255 - g) * amount); b += Math.round((255 - b) * amount);
-            return (r << 16) | (g << 8) | b;
-        }
         private void strip(float ax, float ay, float az, float bx, float by, float bz,
                            float sx, float sy, float sz, int inner, int outer) {
-            vertex(ax, ay, az, inner); vertex(bx, by, bz, inner);
-            vertex(bx + sx, by + sy, bz + sz, outer); vertex(ax + sx, ay + sy, az + sz, outer);
+            vertex(ax, ay, az, inner);
+            vertex(bx, by, bz, inner);
+            vertex(bx + sx, by + sy, bz + sz, outer);
+            vertex(ax + sx, ay + sy, az + sz, outer);
         }
+
         private int color(int rgb, float coverage) {
-            return (Mth.clamp(Math.round(coverage * alpha * 255), 0, 255) << 24) | (rgb & 0xFFFFFF);
+            return (Mth.clamp(Math.round(coverage * alpha * 255), 0, 255) << 24) | rgb;
         }
+
         private void vertex(float x, float y, float z, int color) {
             out.addVertex(pose, x, y, z).setColor(color);
         }

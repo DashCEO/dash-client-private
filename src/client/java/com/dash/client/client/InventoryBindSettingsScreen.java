@@ -82,7 +82,7 @@ abstract class InventoryBindSettingsScreen extends Screen implements DashBindInp
     protected void drawRuleLabels(GuiGraphics graphics) {}
 
     protected final Button button(String label, int x, int y, int width, Runnable onPress) {
-        return addRenderableWidget(Button.builder(Component.literal(label), button -> onPress.run())
+        return addRenderableWidget(DashButton.create(Component.literal(label), button -> onPress.run())
                 .bounds(left + x, top + y, width, 20).build());
     }
 
@@ -176,9 +176,9 @@ abstract class InventoryBindSettingsScreen extends Screen implements DashBindInp
         renderBackground(graphics, mouseX, mouseY, partialTick);
         graphics.fillGradient(left, top, left + panelWidth, top + PANEL_HEIGHT, HudSettings.shade(.03F), HudSettings.shade(.13F));
         graphics.fill(left, top, left + panelWidth, top + 2, HudSettings.accent());
-        graphics.drawString(font, title, left + 12, top + 13, 0xFFF2EEFF, false);
+        DashUIRenderer.drawString(graphics, font, title, left + 12, top + 13, 0xFFF2EEFF, false);
         drawRuleLabels(graphics);
-        graphics.drawString(font, fit(status.isEmpty() ? hint() : status, panelWidth - 20),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, status.isEmpty() ? hint() : status, panelWidth - 28),
                 left + 12, top + 211, 0xFFD6CEE5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
     }

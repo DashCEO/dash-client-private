@@ -7,6 +7,7 @@ final class DashDashboardIcons {
     private DashDashboardIcons() {}
 
     static void draw(GuiGraphics graphics, Icon icon, int x, int y, int color) {
+        if (DashUIRenderer.icon(graphics, icon, x, y, 10, color)) return;
         switch (icon) {
             case DASH -> {
                 bar(graphics, x + 2, y + 1, 9, 2, color);

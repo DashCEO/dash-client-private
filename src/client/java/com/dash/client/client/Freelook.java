@@ -1,6 +1,7 @@
 package com.dash.client.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.dash.client.client.core.DashRotationController;
 import java.lang.reflect.Method;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
@@ -64,8 +65,9 @@ public final class Freelook {
             }
             activePlayer = player;
             activeLevel = level;
-            yaw = player.getYRot();
-            pitch = player.getXRot();
+            boolean rotating = DashRotationController.isActive();
+            yaw = rotating ? DashRotationController.cameraYaw() : player.getYRot();
+            pitch = rotating ? DashRotationController.cameraPitch() : player.getXRot();
         }
         return true;
     }

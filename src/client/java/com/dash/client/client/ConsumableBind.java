@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Properties;
+import java.util.function.BooleanSupplier;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -62,7 +63,7 @@ public final class ConsumableBind {
                 if (source >= 0) {
                     ItemChoice item = request.item();
                     request = null;
-                    beginUse(client, item, source, now);
+                    beginUse(client, item, source, now, ConsumableBind::isEnabled);
                 }
             }
         }
@@ -115,14 +116,14 @@ public final class ConsumableBind {
 
     public static boolean holdsUse(Minecraft client, Player player) {
         Use use = pending;
-        return use != null && use.owner == player && !use.restoring && enabled && isCurrentPlayer(client, use)
+        return use != null && use.owner == player && !use.restoring && use.active.getAsBoolean() && isCurrentPlayer(client, use)
                 && InventoryBindSupport.canInteract(client) && selected(use) && ownsUse(use)
                 && System.nanoTime() < use.finishAt;
     }
 
     public static boolean blocksHandActions(Minecraft client) {
         Use use = pending;
-        return use != null && !use.restoring && enabled && isCurrentPlayer(client, use)
+        return use != null && !use.restoring && use.active.getAsBoolean() && isCurrentPlayer(client, use)
                 && InventoryBindSupport.canInteract(client) && selected(use) && (use.swapped() || ownsUse(use));
     }
 
@@ -132,6 +133,26 @@ public final class ConsumableBind {
         long readyAt = System.nanoTime() + rule.delayMs() * NANOS_PER_MS;
         request = new Request(client.player, rule.item(), readyAt, readyAt + ITEM_LOOKUP_WINDOW_NANOS);
         return true;
+    }
+
+    static boolean startAutomatic(Minecraft client, int source, BooleanSupplier active) {
+        if (source != Inventory.SLOT_OFFHAND && (source < 0 || source >= Inventory.INVENTORY_SIZE)) return false;
+        if (!active.getAsBoolean() || !InventoryBindSupport.canInteract(client)
+                || InventoryBindSupport.busy(client) || client.options.keyUse.isDown()) return false;
+
+        LocalPlayer player = client.player;
+        if (player.isUsingItem() || player.isHandsBusy() || client.gameMode.isDestroying()) return false;
+        Inventory inventory = player.getInventory();
+        ItemStack stack = inventory.getItem(source);
+        if (!canUse(player, stack)) return false;
+        int selected = inventory.getSelectedSlot();
+        if (source != selected && source != Inventory.SLOT_OFFHAND
+                && !InventoryBindSupport.canSwap(player, source, selected)) return false;
+
+        ItemChoice item = ItemChoice.of(stack);
+        if (item == null) return false;
+        beginUse(client, item, source, System.nanoTime(), active);
+        return pending != null;
     }
 
     private static int findUsableSlot(Minecraft client, ItemChoice item) {
@@ -147,7 +168,7 @@ public final class ConsumableBind {
         return InventoryBindSupport.find(inventory, item, slot -> canUse(owner, inventory.getItem(slot)));
     }
 
-    private static boolean canUse(LocalPlayer owner, ItemStack stack) {
+    static boolean canUse(LocalPlayer owner, ItemStack stack) {
         if (stack.isEmpty() || !stack.isItemEnabled(owner.level().enabledFeatures())
                 || owner.getCooldowns().isOnCooldown(stack)) return false;
         var consumable = stack.get(DataComponents.CONSUMABLE);
@@ -159,13 +180,13 @@ public final class ConsumableBind {
         return custom || consumable.canConsume(owner, stack);
     }
 
-    private static void beginUse(Minecraft client, ItemChoice item, int source, long now) {
+    private static void beginUse(Minecraft client, ItemChoice item, int source, long now, BooleanSupplier active) {
         LocalPlayer owner = client.player;
         Inventory inventory = owner.getInventory();
         InteractionHand hand = source == Inventory.SLOT_OFFHAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
         int target = hand == InteractionHand.OFF_HAND ? source : inventory.getSelectedSlot();
         ItemStack inserted = inventory.getItem(source).copy();
-        Use use = new Use(owner, hand, item, source, target, inventory.getItem(target).copy(), inserted, now);
+        Use use = new Use(owner, hand, item, source, target, inventory.getItem(target).copy(), inserted, now, active);
         boolean alreadyUsing = source == target && ownsUse(use);
         if (!alreadyUsing && owner.isUsingItem()) client.gameMode.releaseUsingItem(owner);
         if (client.gameMode.isDestroying()) client.gameMode.stopDestroyBlock();
@@ -198,7 +219,7 @@ public final class ConsumableBind {
             restore(client, use, now);
             return;
         }
-        if (!enabled || !InventoryBindSupport.canInteract(client) || !selected(use) || now >= use.finishAt) {
+        if (!use.active.getAsBoolean() || !InventoryBindSupport.canInteract(client) || !selected(use) || now >= use.finishAt) {
             abort(client);
             return;
         }
@@ -401,6 +422,7 @@ public final class ConsumableBind {
         final ItemStack displaced;
         final ItemStack inserted;
         final ItemStack remainder;
+        final BooleanSupplier active;
         long finishAt;
         long restoreAt;
         long responseAt;
@@ -409,7 +431,7 @@ public final class ConsumableBind {
         boolean restoring;
 
         Use(LocalPlayer owner, InteractionHand hand, ItemChoice item, int source, int target,
-            ItemStack displaced, ItemStack inserted, long now) {
+            ItemStack displaced, ItemStack inserted, long now, BooleanSupplier active) {
             this.owner = owner;
             this.hand = hand;
             this.item = item;
@@ -417,6 +439,7 @@ public final class ConsumableBind {
             this.target = target;
             this.displaced = displaced;
             this.inserted = inserted;
+            this.active = active;
             countBeforeFinish = inserted.getCount();
             var useRemainder = inserted.get(DataComponents.USE_REMAINDER);
             remainder = useRemainder == null ? ItemStack.EMPTY : useRemainder.convertInto().copy();

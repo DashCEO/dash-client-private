@@ -1,0 +1,11 @@
+allprojects {
+    afterEvaluate {
+        tasks.register('helperValidationClasspath') {
+            doLast {
+                def validation = new File(projectDir, 'validation/helper')
+                validation.mkdirs()
+                new File(validation, 'classpath.txt').text = sourceSets.client.runtimeClasspath.asPath
+            }
+        }
+    }
+}

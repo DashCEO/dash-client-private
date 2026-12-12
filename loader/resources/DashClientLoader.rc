@@ -1,0 +1,29 @@
+#include <windows.h>
+1 ICON "DashClient.ico"
+1 RT_MANIFEST "loader.manifest"
+1 VERSIONINFO
+FILEVERSION 1,0,33,0
+PRODUCTVERSION 1,0,33,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "CompanyName", "DashClient\0"
+   VALUE "FileDescription", "DashClient Loader\0"
+   VALUE "FileVersion", "1.0.33\0"
+   VALUE "InternalName", "DashClientLoader\0"
+   VALUE "OriginalFilename", "DashClientLoader.exe\0"
+   VALUE "ProductName", "DashClient Loader\0"
+   VALUE "ProductVersion", "1.0.33\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END

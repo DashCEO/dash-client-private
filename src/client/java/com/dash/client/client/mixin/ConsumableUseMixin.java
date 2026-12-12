@@ -1,6 +1,9 @@
 package com.dash.client.client.mixin;
 
+import com.dash.client.client.CombatActionAssist;
 import com.dash.client.client.ConsumableBind;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.world.entity.player.Player;
@@ -32,5 +35,11 @@ public abstract class ConsumableUseMixin {
             target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;releaseUsingItem(Lnet/minecraft/world/entity/player/Player;)V"))
     private void dashKeepBoundConsumableUse(MultiPlayerGameMode controller, Player player) {
         if (!ConsumableBind.holdsUse((Minecraft) (Object) this, player)) controller.releaseUsingItem(player);
+    }
+
+    @WrapOperation(method = "handleKeybinds", at = @At(value = "INVOKE", ordinal = 1,
+            target = "Lnet/minecraft/client/Minecraft;startUseItem()V"))
+    private void dashPaceHeldUse(Minecraft client, Operation<Void> original) {
+        CombatActionAssist.repeatHeldUse(client, () -> original.call(client));
     }
 }

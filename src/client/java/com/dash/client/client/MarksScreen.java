@@ -55,12 +55,12 @@ final class MarksScreen extends Screen implements DashBindInput.KeyCapture {
         colorInput.setFilter(value -> value.matches("#?[a-fA-F0-9]{0,6}"));
         colorInput.setValue(previousColor);
 
-        keyButton = addRenderableWidget(Button.builder(keyLabel(), button -> {
+        keyButton = addRenderableWidget(DashButton.create(keyLabel(), button -> {
             binding = true;
             status = text("Натисни клавішу або кнопку миші.", "Нажми клавишу или кнопку мыши.", "Press a key or mouse button.");
             updateBindButtons();
         }).bounds(x, top + 64, half, 20).build());
-        clearKeyButton = addRenderableWidget(Button.builder(clearKeyLabel(), button -> {
+        clearKeyButton = addRenderableWidget(DashButton.create(clearKeyLabel(), button -> {
             if (!binding) InventoryBindSupport.unbind(minecraft, Marks.key());
             binding = false;
             status = "";
@@ -71,17 +71,17 @@ final class MarksScreen extends Screen implements DashBindInput.KeyCapture {
         addRenderableWidget(slider(right, top + 88, half, text("Прозорість", "Прозрачность", "Opacity"),
                 Marks.MIN_OPACITY, Marks.MAX_OPACITY, opacity, value -> opacity = value));
 
-        removeButton = addRenderableWidget(Button.builder(Component.literal(text("Видалити останню",
+        removeButton = addRenderableWidget(DashButton.create(Component.literal(text("Видалити останню",
                         "Удалить последнюю", "Remove last")), button -> {
                     status = Marks.removeLast(minecraft) ? text("Останню мітку видалено.", "Последняя метка удалена.",
                             "Last mark removed.") : saveFailed();
                     updateActionButtons();
                 }).bounds(x, top + 112, half, 20).build());
-        clearButton = addRenderableWidget(Button.builder(Component.literal(text("Очистити всі", "Очистить все", "Clear all")),
+        clearButton = addRenderableWidget(DashButton.create(Component.literal(text("Очистити всі", "Очистить все", "Clear all")),
                 button -> confirmClear()).bounds(right, top + 112, half, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(text("Зберегти стиль", "Сохранить стиль", "Save style")),
+        addRenderableWidget(DashButton.create(Component.literal(text("Зберегти стиль", "Сохранить стиль", "Save style")),
                 button -> saveStyle()).bounds(x, top + 136, half, 20).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
+        addRenderableWidget(DashButton.create(Component.translatable("gui.done"), button -> onClose())
                 .bounds(right, top + 136, half, 20).build());
         updateActionButtons();
     }
@@ -206,18 +206,18 @@ final class MarksScreen extends Screen implements DashBindInput.KeyCapture {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.drawString(font, text("Крижані мітки", "Ледяные метки", "Ice Marks"),
+        DashUIRenderer.drawString(graphics, font, text("Крижані мітки", "Ледяные метки", "Ice Marks"),
                 left + 10, top + 10, 0xFFF2EEFF, false);
         String total = text("У вимірі", "В измерении", "In this dimension") + " · " + Marks.count(minecraft);
-        graphics.drawString(font, total, left + 10, top + 24, 0xFFD6CEE5, false);
-        graphics.drawString(font, text("Колір", "Цвет", "Color"), left + 10, top + 45, 0xFFD6CEE5, false);
+        DashUIRenderer.drawString(graphics, font, total, left + 10, top + 24, 0xFFD6CEE5, false);
+        DashUIRenderer.drawString(graphics, font, text("Колір", "Цвет", "Color"), left + 10, top + 45, 0xFFD6CEE5, false);
         int previewColor = draftColor();
         Marks.drawCrystal(graphics, left + panelWidth - 34, top + 31, Marks.radius(size),
                 previewColor < 0 ? Marks.color() : previewColor, opacity, Marks.pulse());
         String footer = InventoryBindSupport.conflicts(minecraft, Marks.key()) && !binding
                 ? text("Клавіша конфліктує з іншим біндом.", "Клавиша конфликтует с другим биндом.", "Key conflicts with another binding.")
                 : status;
-        graphics.drawString(font, font.plainSubstrByWidth(footer, panelWidth - 20),
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, footer, panelWidth - 20),
                 left + 10, top + 161, 0xFFD6CEE5, false);
         super.render(graphics, mouseX, mouseY, partialTick);
     }

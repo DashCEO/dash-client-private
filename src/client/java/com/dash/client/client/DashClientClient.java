@@ -3,9 +3,11 @@ package com.dash.client.client;
 import static com.dash.client.client.DashLanguage.text;
 
 import com.dash.client.client.DashHudLayout.Widget;
+import com.dash.client.client.core.DashCombat;
+import com.dash.client.client.core.DashRotationController;
 import com.dash.client.client.mixin.MinecraftAttackInvoker;
+import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -13,7 +15,6 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.KeyMapping;
@@ -26,7 +27,6 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -59,8 +59,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
-import org.joml.Vector3fc;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayDeque;
@@ -106,7 +104,6 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean autoTotemEnabled = true;
     private static boolean unInvisibilityEnabled = true;
     private static boolean targetRenderEnabled = true;
-    private static boolean targetEspEnabled = false;
 
     private static boolean packetFlyEnabled = false;
     private static int packetFlyCounter = 0;
@@ -130,18 +127,6 @@ public class DashClientClient implements ClientModInitializer {
     private static final StringBuilder SB = new StringBuilder();
     private static final EquipmentSlot[] HUD_ARMOR_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-    };
-    private static final float[] TARGET_CORNER = {
-            .16F, 0, .88F, 0, .965F, .035F, 1, .12F, .965F, .205F, .88F, .24F,
-            .37F, .24F, .28F, .28F, .24F, .37F,
-            .24F, .88F, .205F, .965F, .12F, 1, .035F, .965F, 0, .88F,
-            0, .16F, .045F, .045F
-    };
-    private static final float[] TARGET_CORNER_GLOW = {
-            .16F, -.13F, .88F, -.13F, 1.06F, -.06F, 1.13F, .12F, 1.06F, .30F, .88F, .37F,
-            .37F, .37F, .37F, .37F, .37F, .37F,
-            .37F, .88F, .30F, 1.06F, .12F, 1.13F, -.06F, 1.06F, -.13F, .88F,
-            -.13F, .16F, -.05F, -.05F
     };
 
     // ==================== GETTERS ====================
@@ -207,6 +192,9 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("AutoSwap", AutoSwap::disable);
         PauseManager.step("Swap Bind", SwapBind::reset);
         PauseManager.step("Consumable Bind", () -> ConsumableBind.abort(client));
+        PauseManager.step("Combat equipment", CombatEquipment::resetTotem);
+        PauseManager.step("Combat consumables", CombatConsumables::reset);
+        PauseManager.step("Combat actions", CombatActionAssist::reset);
         InventoryBindSupport.clearReservation();
         PauseManager.step("Aim Assist", () -> {
             AIM_ASSIST.reset();
@@ -222,9 +210,18 @@ public class DashClientClient implements ClientModInitializer {
         packetFlyEnabled = false;
         autoFarmCooldown = boneMealAppliedCount = packetFlyCounter = dashTickCounter = 0;
         PauseManager.step("Trigger Bot", TriggerBot::disable);
+        PauseManager.step("Warden", () -> WardenModule.stop(client));
         PauseManager.step("Freelook", Freelook::reset);
         PauseManager.step("Zoom", Zoom::reset);
         PauseManager.step("Target HUD", TargetActivity::reset);
+        PauseManager.step("Target ESP", TargetEsp::clear);
+        PauseManager.step("FT Helper", com.dash.client.client.helper.FTHelper::pause);
+        PauseManager.step("TNT Timer", TntTimer::reset);
+        PauseManager.step("Jump Circles", JumpCircles::reset);
+        PauseManager.step("Motion Blur", MotionBlur::reset);
+        PauseManager.step("Shield Breaker", ShieldBreaker::reset);
+        PauseManager.step("Playlist", Playlist::pauseForDash);
+        PauseManager.step("Dance", Dance::stop);
         PauseManager.step("Velocity", Velocity::disable);
         pendingHits.clear();
         PauseManager.step("Hit Feedback", ManualHitFeedback::clear);
@@ -301,8 +298,11 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case UTILITY -> switch (id) {
                             case "Waypoints", "Marks" -> "Client";
+                            case "Playlist", "Dance" -> "Utility";
                             default -> "Player";
                         };
+                        case COSMETICS -> "Cosmetics";
+                        case FT_HELPER -> "FT Helper";
                         default -> "Client";
                     };
                     choices.add(new DashboardModule(id, category, module::displayName, module.enabledState(),
@@ -334,6 +334,7 @@ public class DashClientClient implements ClientModInitializer {
             case COOLDOWNS -> cooldownHudEnabled;
             case TOTEMS -> totemCounterEnabled;
             case HIT_FEEDBACK -> HudSettings.hitFeedback();
+            case HELPER -> com.dash.client.client.helper.HelperConfig.get().hud();
             default -> true;
         };
     }
@@ -359,6 +360,7 @@ public class DashClientClient implements ClientModInitializer {
             case HIT_FEEDBACK -> {
                 if (HudSettings.hitFeedback() != enabled) HudSettings.toggleHitFeedback();
             }
+            case HELPER -> com.dash.client.client.helper.HelperConfig.set("hud", enabled);
             default -> {}
         }
     }
@@ -382,12 +384,26 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean isProfileModule(String label) {
         return switch (label) {
             // Auction sessions use dedicated controls. HUD settings have their own profile data.
-            case "AutoBuy", "AutoSell", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
+            case "AutoBuy", "AutoSell", "Auto Warden", "Playlist", "Dance", "Auto Chunk Reload", "Cosmic Sky", "Background Blur", "Hide Empty" -> false;
             default -> true;
         };
     }
 
     static AimAssist.Settings profileAimSettings() { return AIM_ASSIST.settings(); }
+    static AimAssist.Options aimOptions() { return AIM_ASSIST.options(); }
+    static boolean updateAimOptions(AimAssist.Options options) { return AIM_ASSIST.updateOptions(options); }
+    static void captureAimOptions(java.util.Properties profile) { AIM_ASSIST.capture(profile); }
+    static boolean applyAimOptions(java.util.Properties profile) { return AIM_ASSIST.apply(profile); }
+    public static void updateAimFrame(Minecraft client) {
+        if (!WardenModule.isRunning() && !Freelook.isActive(client)) AIM_ASSIST.frame(client);
+    }
+
+
+    static AimAssist.TrackingOptions aimTrackingOptions() { return AIM_ASSIST.trackingOptions(); }
+
+    static boolean applyAimTrackingOptions(AimAssist.TrackingOptions options) {
+        return AIM_ASSIST.updateTracking(options);
+    }
 
     static void applyProfileAim(AimAssist.Settings settings) {
         if (!AIM_ASSIST.update(settings)) {
@@ -399,7 +415,20 @@ public class DashClientClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        DashRenderManager.register();
         HudSettings.load();
+        Atmosphere.initialize();
+        Atmosphere.registerCommands();
+        Dance.load();
+        ClientTickEvents.END_CLIENT_TICK.register(Dance::tick);
+        TargetEsp.load();
+        com.dash.client.client.helper.FTHelper.register();
+        TntTimer.register();
+        JumpCircles.register();
+        MotionBlur.register();
+        ShieldBreaker.register();
+        NoJumpDelay.register();
+        Wings.register();
         DashAppearance.load();
         DashNicknameSetupScreen.register();
         AutoBuyScreen.registerAuctionPicker();
@@ -410,8 +439,20 @@ public class DashClientClient implements ClientModInitializer {
         TriggerBot.register();
         SwapBind.register();
         ConsumableBind.register();
+        WardenModule.register();
         AIM_ASSIST.register();
         PauseManager.register();
+        DashCombat.load();
+        CombatSuiteSettings.load();
+        CombatActionAssist.register();
+        DashCombat.setAttackObserver(TargetEsp::recordAttack);
+        // This callback only releases owned rotation state; it never runs attacks while paused.
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            DashCombat.cleanupIfInactive(client, killAuraEnabled && canRunKillAura(client));
+            TriggerBot.cleanupIfInactive(client, !aimOwnsAttacksThisTick);
+        });
+        ClientLifecycleEvents.CLIENT_STOPPING.register(DashCombat::reset);
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> DashCombat.reset(client));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             PauseManager.clearResumeContext();
             dashSprintOwner = null;
@@ -419,8 +460,12 @@ public class DashClientClient implements ClientModInitializer {
             AimCritTiming.markTick(null);
             SwapBind.reset();
             ConsumableBind.reset();
+            CombatEquipment.resetTotem();
+            CombatConsumables.reset();
+            CombatActionAssist.reset();
             InventoryBindSupport.clearReservation();
             ManualHitFeedback.clear();
+            TargetEsp.clear();
             killAuraEnabled = false;
             pvp18Enabled = false;
             TriggerBot.disable();
@@ -442,6 +487,7 @@ public class DashClientClient implements ClientModInitializer {
         AutoSwap.load();
         DashWaypoints.register();
         Marks.register();
+        DashModuleBindings.register();
         if (Boolean.getBoolean("dash.rtxBorderless")) {
             ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
                 if (!client.getWindow().isFullscreen()) {
@@ -456,9 +502,24 @@ public class DashClientClient implements ClientModInitializer {
             DashAppearance.save();
             DashHudLayout.save();
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TriggerBot.saveSettings());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            TriggerBot.saveSettings();
+            TriggerBot.resetRotations(client);
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashIntroVideo::finish);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            Playlist.shutdown();
+            TargetEsp.save();
+        });
         AttackEntityCallback.EVENT.register((player, level, hand, target, hitResult) -> {
+            var client = Minecraft.getInstance();
+            if (level.isClientSide() && level == client.level && player == client.player && !player.isSpectator()) {
+                if (blocksFriendlyAttack(target)) return InteractionResult.FAIL;
+                if (target != player && target instanceof LivingEntity living) {
+                    TargetEsp.recordAttack(living);
+                    AIM_ASSIST.recordAttack(client, living);
+                }
+            }
             recordLocalAttack(player, level, target);
             return InteractionResult.PASS;
         });
@@ -515,36 +576,42 @@ public class DashClientClient implements ClientModInitializer {
             dashTickCounter++;
             tickNightVision(client);
 
-            if (sprintEnabled) {
+            if (sprintEnabled && !WardenModule.isRunning()) {
                 tickSprint(client);
             }
             if (autoTotemEnabled) {
-                tickAutoTotem(client);
+                CombatEquipment.tickTotem(client);
             }
+            CombatConsumables.tick(client);
+            CombatEquipment.tickArmor(client);
             if (autoFarmEnabled && !InventoryBindSupport.busy(client)) {
                 tickAutoFarm(client);
             }
-            if (!aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
-                if (killAuraEnabled) {
-                    tickKillAura(client);
-                }
-                if (pvp18Enabled) {
+            boolean canRunAura = canRunKillAura(client);
+            DashCombat.tick(client, killAuraEnabled && canRunAura);
+            if (!WardenModule.isRunning() && !aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
+                if (pvp18Enabled && !(killAuraEnabled && canRunAura && DashCombat.currentTarget() != null)) {
                     tickPvP18(client);
                 }
             }
-            if (packetFlyEnabled) {
+            if (packetFlyEnabled && !WardenModule.isRunning()) {
                 tickPacketFly(client);
             }
         });
 
         registerModuleTick(client -> {
             if (!aimOwnsAttacksThisTick) TriggerBot.tick(client);
+            else TriggerBot.resetRotations(client);
         });
+        registerModuleTick(CombatActionAssist::tick);
         registerModuleTick(AutoSwap::tick);
         registerModuleTick(AutoBuy::tick);
         registerModuleTick(AutoSell::tick);
         registerModuleTick(TerrainVisuals::refresh);
-        WorldRenderEvents.AFTER_ENTITIES.register(DashClientClient::renderTargetEsp);
+        WorldRenderEvents.BEFORE_ENTITIES.register(context -> DashSkyRenderer.renderCloudShadows());
+        WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
+        registerModuleTick(client -> TargetEsp.tick(client, TargetEsp.aimTrackingEnabled() ? getAimedTarget(client) : null));
+        WorldRenderEvents.AFTER_ENTITIES.register(context -> TargetEsp.render(context, Minecraft.getInstance()));
         WorldRenderEvents.AFTER_ENTITIES.register(ChinaHat::render);
         registerModuleTick(AutoChunkReload::tick);
         WorldRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !XRay.isRendering());
@@ -559,13 +626,14 @@ public class DashClientClient implements ClientModInitializer {
 
                     Minecraft client = Minecraft.getInstance();
 
-                    if (client.screen instanceof DashDashboardScreen || client.player == null
-                            || client.level == null || client.options.hideGui) {
+                    DashHud.drawWatermark(graphics, client);
+                    if (client.player == null || client.level == null || client.options.hideGui) {
                         return;
                     }
+                    if (client.screen instanceof DashDashboardScreen) return;
                     boolean paused = SaveMode.isPaused();
-                    boolean showPauseStatus = client.screen == null && isMultiplayerWorld(client);
-                    if (showPauseStatus) drawPauseStatus(graphics, client, paused);
+                    boolean showActiveStatus = !paused && client.screen == null && isMultiplayerWorld(client);
+                    if (showActiveStatus) drawActiveStatus(graphics, client);
                     if (paused) return;
 
                     if (targetRenderEnabled) {
@@ -581,7 +649,7 @@ public class DashClientClient implements ClientModInitializer {
                             float angleOffset = time * (float) Math.PI * 2;
                             float radius = 30.0F;
                             int segments = 20;
-                            int ringColor = targetEspEnabled ? 0xFFC0EDFF : 0xFFBB86FC;
+                            int ringColor = TargetEsp.isEnabled() ? 0xFFC0EDFF : 0xFFBB86FC;
 
                             int x1 = (int) (centerX + Math.cos(angleOffset) * radius);
                             int y1 = (int) (centerY + Math.sin(angleOffset) * radius);
@@ -597,7 +665,7 @@ public class DashClientClient implements ClientModInitializer {
                         }
                     }
 
-                    drawHud(graphics, client, showPauseStatus);
+                    drawHud(graphics, client, showActiveStatus);
                 }
         );
     }
@@ -610,8 +678,8 @@ public class DashClientClient implements ClientModInitializer {
         return !listener.getConnection().isMemoryConnection() || (server != null && server.isPublished());
     }
 
-    private static void drawPauseStatus(GuiGraphics graphics, Minecraft client, boolean paused) {
-        String label = paused ? "Dash Client · PAUSED" : "Dash Client · ACTIVE";
+    private static void drawActiveStatus(GuiGraphics graphics, Minecraft client) {
+        String label = "Dash Client · ACTIVE";
         var pose = graphics.pose();
         pose.pushMatrix();
         try {
@@ -624,6 +692,8 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
+        Dance.renderHud(graphics);
+        HelperHUD.render(graphics, client);
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
         LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
@@ -641,11 +711,6 @@ public class DashClientClient implements ClientModInitializer {
             int y = reserveStatusSpace ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
             int gap = DashAppearance.hudSpacing();
 
-            if (hudEnabled && DashHudLayout.begin(graphics, Widget.WATERMARK, x, y, 104, 20, scale)) {
-                try { DashHud.drawBrand(graphics, client.font, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                y += 20 + gap;
-            }
             if (fpsEnabled && DashHudLayout.begin(graphics, Widget.FPS, x, y, 104, 13, scale)) {
                 try {
                     int fps = client.getFps();
@@ -769,101 +834,37 @@ public class DashClientClient implements ClientModInitializer {
 
     // ==================== TARGET ESP ====================
 
-    private static void renderTargetEsp(WorldRenderContext context) {
-        Minecraft client = Minecraft.getInstance();
-        if (SaveMode.isPaused() || !targetEspEnabled || client.player == null || client.level == null
-                || client.options.hideGui || context.consumers() == null) {
-            return;
-        }
-
-        LivingEntity target = getAimedTarget(client);
-        if (target == null || !target.isAlive()
-                || target.level() != client.level
-                || client.player.distanceTo(target) > 6.0F) {
-            return;
-        }
-
-        var camera = client.gameRenderer.getMainCamera();
-        float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(
-                !client.level.tickRateManager().isEntityFrozen(target));
-        var box = target.getBoundingBox();
-        Vec3 center = box.getCenter().add(
-                Mth.lerp(partialTick, target.xOld, target.getX()) - target.getX(),
-                Mth.lerp(partialTick, target.yOld, target.getY()) - target.getY() + box.getYsize() * .11,
-                Mth.lerp(partialTick, target.zOld, target.getZ()) - target.getZ()
-        ).subtract(camera.position());
-
-        double halfX = box.getXsize() * .5;
-        double halfY = box.getYsize() * .17;
-        double halfZ = box.getZsize() * .5;
-        Vector3fc forward = camera.forwardVector();
-        double depth = center.x * forward.x() + center.y * forward.y() + center.z * forward.z();
-        if (depth <= .12) {
-            return;
-        }
-        double front = Math.min(depth - .12, projectedTargetExtent(halfX, halfY, halfZ, forward) + .02);
-        center = center.add(-forward.x() * front, -forward.y() * front, -forward.z() * front);
-
-        float drift = (float) Math.sin((client.level.getGameTime() % 60 + partialTick) * (Math.TAU / 60));
-        float padding = .075F + drift * .012F;
-        float halfWidth = projectedTargetExtent(halfX, halfY, halfZ, camera.leftVector()) + padding;
-        float halfHeight = projectedTargetExtent(halfX, halfY, halfZ, camera.upVector()) + padding;
-        float arm = Math.min(.30F, Math.min(halfWidth, halfHeight) * .80F);
-        Matrix4f billboard = new Matrix4f().translation((float) center.x, (float) center.y, (float) center.z)
-                .rotate(camera.rotation()).rotateZ(drift * .07F);
-        Matrix4f corner = new Matrix4f();
-        VertexConsumer quads = context.consumers().getBuffer(RenderTypes.debugQuads());
-
-        for (int side = -1; side <= 1; side += 2) {
-            for (int end = -1; end <= 1; end += 2) {
-                corner.set(billboard).translate(side * halfWidth, end * halfHeight, 0)
-                        .scale(-side * arm, -end * arm, 1);
-                drawTargetCorner(quads, corner);
-            }
-        }
-    }
-
-    private static float projectedTargetExtent(double halfX, double halfY, double halfZ, Vector3fc axis) {
-        return (float) (halfX * Math.abs(axis.x()) + halfY * Math.abs(axis.y()) + halfZ * Math.abs(axis.z()));
-    }
-
-    private static void drawTargetCorner(VertexConsumer out, Matrix4f pose) {
-        int innerGlow = 0xB279D9FF;
-        int outerGlow = 0x0079D9FF;
-        int core = 0xFFF5FDFF;
-        int edge = 0xF2B6EBFF;
-        for (int point = 0; point < TARGET_CORNER.length; point += 2) {
-            int next = (point + 2) % TARGET_CORNER.length;
-            float x = TARGET_CORNER[point];
-            float y = TARGET_CORNER[point + 1];
-            float nextX = TARGET_CORNER[next];
-            float nextY = TARGET_CORNER[next + 1];
-            out.addVertex(pose, x, y, 0).setColor(innerGlow);
-            out.addVertex(pose, nextX, nextY, 0).setColor(innerGlow);
-            out.addVertex(pose, TARGET_CORNER_GLOW[next], TARGET_CORNER_GLOW[next + 1], 0).setColor(outerGlow);
-            out.addVertex(pose, TARGET_CORNER_GLOW[point], TARGET_CORNER_GLOW[point + 1], 0).setColor(outerGlow);
-
-            // The rounded core is a fan of triangles in the existing quad buffer.
-            out.addVertex(pose, .12F, .12F, 0).setColor(core);
-            out.addVertex(pose, x, y, 0).setColor(edge);
-            out.addVertex(pose, nextX, nextY, 0).setColor(edge);
-            out.addVertex(pose, nextX, nextY, 0).setColor(edge);
-        }
-    }
-
     // ==================== AIM ASSIST ====================
 
     public static AimAssist.Input correctAimInput(Minecraft client, LocalPlayer player, double yaw, double pitch,
                                                   boolean physicalMovement) {
+        if (WardenModule.isRunning()) return null;
         return AIM_ASSIST.correct(client, player, yaw, pitch, physicalMovement);
     }
 
     public static void cancelAimInput() {
         AIM_ASSIST.reset();
+        DashCombat.reset(Minecraft.getInstance());
+        TriggerBot.resetRotations(Minecraft.getInstance());
+    }
+
+    public static boolean applyAuraMouseInput(Minecraft client, double yaw, double pitch) {
+        if (AIM_ASSIST.blocksOtherAttacks(client)) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+            return false;
+        }
+        return DashRotationController.applyMouseInput(yaw, pitch);
     }
 
     public static boolean queueAimAttack(Minecraft client) {
-        return assistedAttackSource == null && AIM_ASSIST.queueSmartAttack(client);
+        if (WardenModule.isRunning()) return false;
+        boolean queued = assistedAttackSource == null && AIM_ASSIST.queueSmartAttack(client);
+        if (queued) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+        }
+        return queued;
     }
 
     static String manualAttackSource() {
@@ -875,10 +876,28 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void tickAim(Minecraft client) {
+        if (WardenModule.isRunning()) {
+            AIM_ASSIST.reset();
+            aimOwnsAttacksThisTick = false;
+            return;
+        }
         AimCritTiming.markTick(client.player);
         AIM_ASSIST.tick(client);
         aimOwnsAttacksThisTick = AIM_ASSIST.blocksOtherAttacks(client);
+        if (aimOwnsAttacksThisTick) {
+            DashCombat.reset(client);
+            TriggerBot.resetRotations(client);
+        }
         if (aimOwnsAttacksThisTick) AIM_ASSIST.attackWhenReady(client, () -> invokeAimAttack(client));
+    }
+
+    private static boolean canRunKillAura(Minecraft client) {
+        return !SaveMode.isPaused() && client.player != null && client.level != null && client.gameMode != null
+                && client.player.isAlive() && !client.player.isSpectator() && !client.player.isSleeping()
+                && client.getCameraEntity() == client.player && client.screen == null && client.getOverlay() == null
+                && !client.isPaused() && client.isWindowActive() && client.mouseHandler.isMouseGrabbed()
+                && !client.gameMode.isDestroying() && !aimOwnsAttacksThisTick && !TriggerBot.isEnabled()
+                && !ConsumableBind.busy(client) && !InventoryBindSupport.busy(client) && !Freelook.isActive(client);
     }
 
     private static boolean invokeAimAttack(Minecraft client) {
@@ -1175,24 +1194,6 @@ public class DashClientClient implements ClientModInitializer {
 
     // ==================== KILL AURA ====================
 
-    private static void tickKillAura(Minecraft client) {
-        Player player = client.player;
-
-        if (player == null) return;
-
-        LivingEntity target = getAimedTarget(client);
-
-        if (target == null || Friends.isFriendPlayer(target)) return;
-        if (player.distanceTo(target) > 3.0F) return;
-        if (!canCrit(client, target)) return;
-        if (player.getAttackStrengthScale(0.5F) < 0.9F) return;
-
-        if (client.gameMode != null) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-        }
-    }
-
     private static void tickPvP18(Minecraft client) {
         Player player = client.player;
 
@@ -1212,62 +1213,16 @@ public class DashClientClient implements ClientModInitializer {
     // ==================== AUTO TOTEM ====================
 
     static boolean reserveOffhandForTotem(Player player) {
-        return autoTotemEnabled && (player.getHealth() <= 4.0F
-                || player.getDeltaMovement().y < -0.8 && player.fallDistance > 5.0F);
+        return autoTotemEnabled && CombatEquipment.reserveOffhand(player);
     }
 
-    private static void tickAutoTotem(Minecraft client) {
-        Player player = client.player;
-
-        if (player == null || client.screen != null || ConsumableBind.hasStartedUse(client)
-                || InventoryBindSupport.reservationActive(client) || SwapBind.reservesOffhand(client)) return;
-
-        ItemStack offhand = player.getOffhandItem();
-
-        if (offhand.is(Items.TOTEM_OF_UNDYING)) return;
-
-        boolean falling =
-                player.getDeltaMovement().y < -0.8
-                        && player.fallDistance > 5.0F;
-
-        boolean lowHealth = player.getHealth() <= 4.0F;
-
-        if (falling || lowHealth) {
-            int totemSlot = findTotemSlot(player);
-
-            if (totemSlot != -1) {
-                swapToOffhand(client, player, totemSlot);
-            }
-        }
+    static boolean hasTotemPriority(LocalPlayer player) {
+        return autoTotemEnabled && CombatEquipment.wantsTotem(player) && CombatEquipment.canEquipTotem(player);
     }
 
-    private static int findTotemSlot(Player player) {
-        var inventory = player.getInventory();
-
-        for (int i = 0; i < 9; i++) {
-            if (inventory.getItem(i).is(Items.TOTEM_OF_UNDYING)) {
-                return i;
-            }
-        }
-
-        for (int i = 9; i < 36; i++) {
-            if (inventory.getItem(i).is(Items.TOTEM_OF_UNDYING)) {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
-    private static void swapToOffhand(
-            Minecraft client,
-            Player player,
-            int slot
-    ) {
-        if (client.getConnection() == null || client.gameMode == null
-                || player.containerMenu != player.inventoryMenu || !player.inventoryMenu.getCarried().isEmpty()) return;
-        int menuSlot = slot < 9 ? slot + 36 : slot;
-        client.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, menuSlot, 40, ClickType.SWAP, player);
+    public static boolean blocksFriendlyAttack(Entity target) {
+        return CombatSuiteSettings.active(CombatSuiteSettings.Feature.NO_FRIEND_DAMAGE)
+                && Friends.isFriendPlayer(target);
     }
 
     // ==================== TARGET ====================
@@ -1377,7 +1332,7 @@ public class DashClientClient implements ClientModInitializer {
         DashHud.panel(graphics, x, y, x + 104, y + 40);
 
         Font font = DashTypography.font(client.font);
-        graphics.drawString(font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
+        DashUIRenderer.drawString(graphics, font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
                 HudSettings.textColor(HudSettings.accent()), false);
 
         for (int i = 0; i < HUD_ARMOR_SLOTS.length; i++) {
@@ -1393,7 +1348,8 @@ public class DashClientClient implements ClientModInitializer {
                         )
                         : "OK";
 
-                graphics.drawString(
+                DashUIRenderer.drawString(
+                        graphics,
                         font,
                         durability,
                         drawX,
@@ -1401,7 +1357,8 @@ public class DashClientClient implements ClientModInitializer {
                         HudSettings.textColor(DashHud.textColor()), false
                 );
             } else {
-                graphics.drawString(
+                DashUIRenderer.drawString(
+                        graphics,
                         font,
                         "--",
                         drawX + 2,
@@ -1455,11 +1412,11 @@ public class DashClientClient implements ClientModInitializer {
             SB.append(s);
 
             String duration = effect.isInfiniteDuration() ? "∞" : SB.toString();
-            int durationX = x + 98 - font.width(duration);
+            int durationX = x + 98 - DashUIRenderer.width(font, duration);
             DashHud.panel(graphics, x, y, x + 104, y + 13);
-            graphics.drawString(font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
                     HudSettings.textColor(DashHud.textColor()), false);
-            graphics.drawString(font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
+            DashUIRenderer.drawString(graphics, font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
 
             y += 15;
             count++;
@@ -1497,8 +1454,8 @@ public class DashClientClient implements ClientModInitializer {
         private static final int NAV_LEFT = 10;
         private static final int NAV_RIGHT = 101;
         private static final int NAV_TOP = 66;
-        private static final int NAV_STEP = 29;
-        private static final int NAV_HEIGHT = 24;
+        private static final int NAV_STEP = 24;
+        private static final int NAV_HEIGHT = 21;
         private static final int CONTENT_LEFT = 119;
         private static final int CONTENT_BOTTOM = PANEL_HEIGHT - 23;
         private static final int SEARCH_Y = 17;
@@ -1511,7 +1468,7 @@ public class DashClientClient implements ClientModInitializer {
         private static final int WIDE_ROW_STEP = 35;
         private static final int WIDE_ROW_HEIGHT = 31;
         private static final String TRIGGER_BOT_LABEL = "Trigger Bot";
-        private static final int TRIGGER_OPTIONS_HEIGHT = 52;
+        private static final int TRIGGER_OPTIONS_HEIGHT = 72;
         private static final int TRIGGER_TRACK_LEFT = CONTENT_LEFT + 9;
         private static final TriggerBot.TargetType[] TRIGGER_TARGET_TYPES = TriggerBot.TargetType.values();
         private static final int SLIDER_TOP = 264;
@@ -1568,7 +1525,7 @@ public class DashClientClient implements ClientModInitializer {
 
         @Override
         public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-            if (HudSettings.blur()) {
+            if (Dash2DRenderer.backdropBlur(HudSettings.blur())) {
                 renderBlurredBackground(graphics);
             }
             minecraft.gui.renderDeferredSubtitles();
@@ -1608,10 +1565,10 @@ public class DashClientClient implements ClientModInitializer {
                 if (selectedTab == Tab.MOVEMENT) {
                     drawSlider(graphics, 0, text("Відкидання", "Отбрасывание", "Knockback"), Velocity.force(), Velocity.force(), localX, localY);
                     boolean serverKnockback = Velocity.isServerKnockback();
-                    graphics.drawString(uiFont, serverKnockback ? text("Серверне · 100%", "Серверное · 100%", "Server · 100%")
+                    DashUIRenderer.drawString(graphics, uiFont, serverKnockback ? text("Серверне · 100%", "Серверное · 100%", "Server · 100%")
                                     : text("0% · без поштовху", "0% · без толчка", "0% · no knockback"),
                             sliderX(1), SLIDER_TOP + 2, MUTED, false);
-                    graphics.drawString(uiFont, serverKnockback ? text("Після корекції позиції", "После коррекции", "Position corrected")
+                    DashUIRenderer.drawString(graphics, uiFont, serverKnockback ? text("Після корекції позиції", "После коррекции", "Position corrected")
                                     : text("100% · повна сила", "100% · полная сила", "100% · full force"),
                             sliderX(1), SLIDER_TOP + 14, MUTED, false);
                 } else if (selectedTab == Tab.STYLE) {
@@ -1674,7 +1631,7 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.fill(graphics, 23, 21, 36, 23, 1, secondary);
             DashShape.fill(graphics, 20, 27, 34, 29, 1, accent);
             DashShape.fill(graphics, 17, 33, 30, 35, 1, secondary);
-            graphics.drawString(uiFont, "DASH CLIENT", 53, 24, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, "DASH CLIENT", 53, 24, WHITE, false);
 
             int searchX = searchX();
             DashShape.frame(graphics, searchX, SEARCH_Y, searchX + searchWidth(), SEARCH_Y + SEARCH_HEIGHT, 5,
@@ -1693,12 +1650,12 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.frame(graphics, 10, CONTENT_BOTTOM + 4, 101, PANEL_HEIGHT - 4, 6, 0xFF5D343A, 0xFF2A1B1E);
             String pauseAction = text("ПАУЗА", "ПАУЗА", "PAUSE");
             drawCenteredLabel(graphics, pauseAction, 55, CONTENT_BOTTOM + 8, 0xFFFFB7BF);
-            graphics.drawString(uiFont, "RSHIFT / ESC", contentRight() - uiFont.width("RSHIFT / ESC"),
+            DashUIRenderer.drawString(graphics, uiFont, "RSHIFT / ESC", contentRight() - DashUIRenderer.width(uiFont, "RSHIFT / ESC"),
                     CONTENT_BOTTOM + 8, MUTED, false);
         }
 
         private void drawCenteredLabel(GuiGraphics graphics, String label, int center, int y, int color) {
-            graphics.drawString(uiFont, label, center - uiFont.width(label) / 2, y, color, false);
+            DashUIRenderer.drawString(graphics, uiFont, label, center - DashUIRenderer.width(uiFont, label) / 2, y, color, false);
         }
 
         private void drawNavigation(GuiGraphics graphics, double mouseX, double mouseY) {
@@ -1713,14 +1670,14 @@ public class DashClientClient implements ClientModInitializer {
                     DashShape.fill(graphics, NAV_LEFT + 2, y + 6, NAV_LEFT + 4, y + NAV_HEIGHT - 6, 1,
                             HudSettings.accent());
                 }
-                graphics.drawString(uiFont, DashHud.fit(uiFont, tab.label(), NAV_RIGHT - NAV_LEFT - 18),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, tab.label(), NAV_RIGHT - NAV_LEFT - 18),
                         NAV_LEFT + 12, y + 8, selected ? WHITE : MUTED, false);
             }
         }
 
         private void drawSettings(GuiGraphics graphics, double mouseX, double mouseY) {
-            graphics.drawString(uiFont, text("Налаштування", "Настройки", "Settings"), CONTENT_LEFT, 68, WHITE, false);
-            graphics.drawString(uiFont, text("Мова інтерфейсу Dash", "Язык интерфейса Dash", "Dash interface language"),
+            DashUIRenderer.drawString(graphics, uiFont, text("Налаштування", "Настройки", "Settings"), CONTENT_LEFT, 68, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("Мова інтерфейсу Dash", "Язык интерфейса Dash", "Dash interface language"),
                     CONTENT_LEFT, 85, MUTED, false);
             for (int i = 0; i < LANGUAGES.length; i++) {
                 DashLanguage language = LANGUAGES[i];
@@ -1800,7 +1757,7 @@ public class DashClientClient implements ClientModInitializer {
                 boolean trigger = isTriggerBot(module);
                 boolean configurable = trigger || module.configure() != null;
                 int labelRight = right - (configurable ? 59 : 38);
-                graphics.drawString(uiFont, DashHud.fit(uiFont, module.displayName(), labelRight - left - 10),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, module.displayName(), labelRight - left - 10),
                         left + 10, middle - 4, enabled ? WHITE : MUTED, false);
                 if (configurable) {
                     boolean actionHovered = overModuleAction(mouseX, mouseY, right, middle);
@@ -1818,18 +1775,18 @@ public class DashClientClient implements ClientModInitializer {
 
             String status = searching ? text("Знайдено ", "Найдено ", "Found ") + modules.length
                     : active + "/" + modules.length + text(" УВІМК.", " ВКЛ.", " ON");
-            int statusLeft = contentRight() - uiFont.width(status) - 6;
+            int statusLeft = contentRight() - DashUIRenderer.width(uiFont, status) - 6;
             String title = searching ? text("Результати пошуку", "Результаты поиска", "Search results") : selectedTab.label();
-            graphics.drawString(uiFont, DashHud.fit(uiFont, title, statusLeft - CONTENT_LEFT - 12),
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, title, statusLeft - CONTENT_LEFT - 12),
                     CONTENT_LEFT, 68, WHITE, false);
             if (!searching) {
-                graphics.drawString(uiFont, DashHud.fit(uiFont, selectedTab.summary(), contentRight() - CONTENT_LEFT),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, selectedTab.summary(), contentRight() - CONTENT_LEFT),
                         CONTENT_LEFT, 81, MUTED, false);
             }
             DashShape.fill(graphics, statusLeft - 6, 64, contentRight(), 80, 6, HudSettings.shade(.13F));
-            graphics.drawString(uiFont, status, statusLeft, 68, HudSettings.secondary(), false);
+            DashUIRenderer.drawString(graphics, uiFont, status, statusLeft, 68, HudSettings.secondary(), false);
             if (searching && modules.length == 0) {
-                graphics.drawString(uiFont, text("Модулів не знайдено", "Модули не найдены", "No matching modules"),
+                DashUIRenderer.drawString(graphics, uiFont, text("Модулів не знайдено", "Модули не найдены", "No matching modules"),
                         CONTENT_LEFT, ROW_TOP + 6, MUTED, false);
             }
         }
@@ -1896,10 +1853,10 @@ public class DashClientClient implements ClientModInitializer {
             int chipWidth = targetChipWidth();
             DashShape.fill(graphics, CONTENT_LEFT, top, contentRight(), top + TRIGGER_OPTIONS_HEIGHT - 2, 6,
                     HudSettings.shade(.13F));
-            graphics.drawString(uiFont, text("Макс. дистанція", "Макс. дистанция", "Max distance"), TRIGGER_TRACK_LEFT, top + 4, WHITE, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("Макс. дистанція", "Макс. дистанция", "Max distance"), TRIGGER_TRACK_LEFT, top + 4, WHITE, false);
             int tenths = (int) Math.round(TriggerBot.range() * 10.0);
             String value = (tenths / 10) + text(",", ",", ".") + (tenths % 10) + text(" бл.", " бл.", " bl.");
-            graphics.drawString(uiFont, value, right - uiFont.width(value), top + 4, HudSettings.accent(), false);
+            DashUIRenderer.drawString(graphics, uiFont, value, right - DashUIRenderer.width(uiFont, value), top + 4, HudSettings.accent(), false);
 
             double fraction = (TriggerBot.range() - TriggerBot.MIN_RANGE) / (TriggerBot.MAX_RANGE - TriggerBot.MIN_RANGE);
             int knob = TRIGGER_TRACK_LEFT + (int) Math.round(fraction * (right - TRIGGER_TRACK_LEFT));
@@ -1929,9 +1886,13 @@ public class DashClientClient implements ClientModInitializer {
                     case NEUTRAL -> "Neutral";
                     case PASSIVE -> "Passive";
                 });
-                graphics.drawString(uiFont, DashHud.fit(uiFont, label, chipWidth - 19),
+                DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, chipWidth - 19),
                         x + 14, y + 2, selected ? WHITE : MUTED, false);
             }
+            DashShape.fill(graphics, TRIGGER_TRACK_LEFT, top + 52, right, top + 68, 4, HudSettings.shade(.25F));
+            DashUIRenderer.drawString(graphics, uiFont,
+                    text("Ротації, цілі та удар…", "Ротации, цели и удар…", "Rotations, targets and attack…"),
+                    TRIGGER_TRACK_LEFT + 4, top + 56, WHITE, false);
         }
 
         private int triggerTargetX(int index) {
@@ -1944,6 +1905,10 @@ public class DashClientClient implements ClientModInitializer {
 
         private boolean clickTriggerOptions(int top, double x, double y) {
             if (!inside(x, y, CONTENT_LEFT, top, contentRight(), top + TRIGGER_OPTIONS_HEIGHT)) return false;
+            if (inside(x, y, TRIGGER_TRACK_LEFT, top + 52, triggerTrackRight(), top + 68)) {
+                minecraft.setScreen(new TriggerBotScreen(this));
+                return true;
+            }
             if (inside(x, y, TRIGGER_TRACK_LEFT - 3, top + 12, triggerTrackRight() + 4, top + 23)) {
                 draggingTriggerRange = true;
                 updateTriggerRange(x);
@@ -1983,7 +1948,7 @@ public class DashClientClient implements ClientModInitializer {
 
         private void drawThemePicker(GuiGraphics graphics, double mouseX, double mouseY) {
             int rightEdge = contentRight();
-            graphics.drawString(uiFont, text("ПАЛІТРА", "ПАЛИТРА", "COLOR PRESET"), CONTENT_LEFT, THEME_TOP - 11, MUTED, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("ПАЛІТРА", "ПАЛИТРА", "COLOR PRESET"), CONTENT_LEFT, THEME_TOP - 11, MUTED, false);
             DashShape.fill(graphics, CONTENT_LEFT, THEME_TOP, rightEdge, THEME_BOTTOM, 6, HudSettings.shade(.14F));
             boolean left = inside(mouseX, mouseY, CONTENT_LEFT, THEME_TOP, CONTENT_LEFT + 28, THEME_BOTTOM);
             boolean right = inside(mouseX, mouseY, rightEdge - 28, THEME_TOP, rightEdge, THEME_BOTTOM);
@@ -1995,7 +1960,7 @@ public class DashClientClient implements ClientModInitializer {
             drawCenteredLabel(graphics, ">", rightEdge - 14, THEME_TOP + 9, WHITE);
             drawCenteredLabel(graphics, HudSettings.themeName(), (CONTENT_LEFT + rightEdge) / 2,
                     THEME_TOP + 9, HudSettings.accent());
-            graphics.drawString(uiFont, text("ПЕРЕГЛЯД HUD", "ПРЕДПРОСМОТР HUD", "HUD PREVIEW"), CONTENT_LEFT, 203, MUTED, false);
+            DashUIRenderer.drawString(graphics, uiFont, text("ПЕРЕГЛЯД HUD", "ПРЕДПРОСМОТР HUD", "HUD PREVIEW"), CONTENT_LEFT, 203, MUTED, false);
             DashHud.drawBrand(graphics, uiFont, CONTENT_LEFT, 215);
             DashHud.drawMetric(graphics, uiFont, CONTENT_LEFT + 112, 215, text("ПІНГ", "ПИНГ", "PING"),
                     text("42 мс", "42 мс", "42 ms"), HudSettings.secondary());
@@ -2010,10 +1975,10 @@ public class DashClientClient implements ClientModInitializer {
             DashShape.fill(graphics, x - 3, y, x + width + 4, y + 25, 5,
                     HudSettings.shade(highlighted ? .23F : .10F));
             String percent = Math.round(shown * 100.0F) + "%";
-            int percentWidth = uiFont.width(percent);
-            graphics.drawString(uiFont, DashHud.fit(uiFont, label, width - percentWidth - 4),
+            int percentWidth = DashUIRenderer.width(uiFont, percent);
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, width - percentWidth - 4),
                     x, y + 3, WHITE, false);
-            graphics.drawString(uiFont, percent, x + width - percentWidth, y + 3, HudSettings.accent(), false);
+            DashUIRenderer.drawString(graphics, uiFont, percent, x + width - percentWidth, y + 3, HudSettings.accent(), false);
             int handle = x + Math.round(value * width);
             DashShape.fill(graphics, x, y + 17, x + width, y + 20, 1, HudSettings.shade(.18F));
             if (handle > x) {
@@ -2043,7 +2008,7 @@ public class DashClientClient implements ClientModInitializer {
                     for (int i = 0; i < modules.length; i++) {
                         if (!overModule(i, expandedTrigger, x, y)) continue;
                         if (isTriggerBot(modules[i])) {
-                            toggleTriggerOptions();
+                            minecraft.setScreen(new TriggerBotScreen(this));
                             return true;
                         }
                         if (modules[i].configure() != null) {
@@ -2256,6 +2221,11 @@ public class DashClientClient implements ClientModInitializer {
                 this(label, ukrainian, russian, enabled, toggle, null);
             }
 
+            static Module combat(String label, String ukrainian, String russian, CombatSuiteSettings.Feature feature) {
+                return new Module(label, ukrainian, russian, () -> CombatSuiteSettings.enabled(feature),
+                        () -> CombatSuiteSettings.toggle(feature));
+            }
+
             String displayName() {
                 return text(ukrainian, russian, label);
             }
@@ -2278,24 +2248,49 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AutoSwapScreen(client.screen));
                     }),
-                    new Module(TRIGGER_BOT_LABEL, "Тригер-бот", "Триггер-бот", TriggerBot::isEnabled, TriggerBot::toggle),
+                    new Module(TRIGGER_BOT_LABEL, "Тригер-бот", "Триггер-бот", TriggerBot::isEnabled, TriggerBot::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new TriggerBotScreen(client.screen));
+                    }),
                     new Module("Critical Assist", "Допомога з критами", "Помощь с критами",
                             () -> criticalAssistEnabled, () -> criticalAssistEnabled = !criticalAssistEnabled),
                     new Module("KillAura (Crits)", "KillAura (крити)", "KillAura (криты)",
-                            () -> killAuraEnabled, () -> killAuraEnabled = !killAuraEnabled),
+                            () -> killAuraEnabled, () -> {
+                        killAuraEnabled = !killAuraEnabled;
+                        if (!killAuraEnabled) DashCombat.reset(Minecraft.getInstance());
+                    }, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new KillAuraScreen(client.screen));
+                    }),
                     new Module("PvP 1.8", "PvP 1.8", "PvP 1.8", () -> pvp18Enabled, () -> pvp18Enabled = !pvp18Enabled),
                     new Module("Aim Assist", "Доводка прицілу", "Доводка прицела",
                             AIM_ASSIST::isEnabled, AIM_ASSIST::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AimAssistScreen(client.screen, AIM_ASSIST));
-                    })),
+                    }),
+                    new Module("Shield Breaker", "Руйнування щита", "Разрушение щита", ShieldBreaker::isEnabled, ShieldBreaker::toggle),
+                    Module.combat("Auto Armor", "Автоброня", "Автоброня", CombatSuiteSettings.Feature.AUTO_ARMOR),
+                    Module.combat("Auto GApple", "Автояблуко", "Автояблоко", CombatSuiteSettings.Feature.AUTO_GAPPLE),
+                    Module.combat("Auto Potion", "Автозілля", "Автозелья", CombatSuiteSettings.Feature.AUTO_POTION),
+                    Module.combat("Fast Bow", "Постріл за зарядом", "Выстрел по заряду", CombatSuiteSettings.Feature.FAST_BOW),
+                    Module.combat("No Friend Damage", "Захист друзів", "Защита друзей", CombatSuiteSettings.Feature.NO_FRIEND_DAMAGE),
+                    Module.combat("Tape Mouse", "Повтор кліку", "Повтор клика", CombatSuiteSettings.Feature.TAPE_MOUSE),
+                    Module.combat("Auto Explosion", "Кристали в одиночній грі", "Кристаллы в одиночной игре", CombatSuiteSettings.Feature.AUTO_EXPLOSION)),
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
+                    new Module("Jump Circles", "Кола стрибка", "Круги прыжка", JumpCircles::isEnabled, JumpCircles::toggle),
+                    new Module("Motion Blur", "Розмиття руху", "Размытие движения", MotionBlur::isEnabled, MotionBlur::toggle),
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",
                             HudSettings::autoChunkReload, HudSettings::toggleAutoChunkReload),
+                    new Module("Atmosphere", "Атмосфера", "Атмосфера", Atmosphere::isEnabled, Atmosphere::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new AtmosphereScreen(client.screen));
+                    }),
                     new Module("Cosmic Sky", "Космічне небо", "Космическое небо", CosmicSky::isEnabled, CosmicSky::toggle),
                     new Module("No Fire", "Приховати вогонь", "Скрыть огонь", () -> noFireEnabled, () -> noFireEnabled = !noFireEnabled),
-                    new Module("Target ESP", "Контур цілі", "Контур цели", () -> targetEspEnabled, () -> targetEspEnabled = !targetEspEnabled),
-                    new Module("China Hat", "Конусний капелюх", "Коническая шляпа", ChinaHat::isEnabled, ChinaHat::toggle),
+                    new Module("Target ESP", "Контур цілі", "Контур цели", TargetEsp::isEnabled, TargetEsp::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new TargetEspScreen(client.screen));
+                    }),
                     new Module("Ore Highlight", "Підсвітка руд", "Подсветка руд", OreHighlight::isEnabled, OreHighlight::toggle),
                     new Module("XRay", "XRay", "XRay", XRay::isEnabled, XRay::toggle),
                     new Module("Target Render", "Позначка цілі", "Метка цели",
@@ -2305,8 +2300,16 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Night Vision", "Нічне бачення", "Ночное зрение",
                             () -> nightVisionEnabled, () -> nightVisionEnabled = !nightVisionEnabled),
                     new Module("Background Blur", "Розмиття фону", "Размытие фона", HudSettings::blur, HudSettings::toggleBlur)),
+            COSMETICS("Косметика", "Косметика", "Cosmetics", "Зовнішність персонажа", "Внешность персонажа", "Player cosmetics",
+                    new Module("China Hat", "Конусний капелюх", "Коническая шляпа", ChinaHat::isEnabled, ChinaHat::toggle),
+                    new Module("Wings", "Крила", "Крылья", Wings::isEnabled, Wings::toggle),
+                    new Module("Goth Skin", "Готичний скін", "Готический скин", GothSkin::isEnabled, GothSkin::toggle)),
             HUD("HUD", "HUD", "HUD", "Інформація на екрані", "Информация на экране", "Information on screen",
-                    new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled, () -> hudEnabled = !hudEnabled),
+                    new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled,
+                            () -> DashHudLayout.toggle(Widget.WATERMARK), () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new DashWatermarkScreen(client.screen));
+                    }),
                     new Module("Target HUD", "Панель цілі", "Панель цели", () -> targetHudEnabled, () -> targetHudEnabled = !targetHudEnabled),
                     new Module("FPS Counter", "Лічильник FPS", "Счётчик FPS", () -> fpsEnabled, () -> fpsEnabled = !fpsEnabled),
                     new Module("Keystrokes", "Натискання клавіш", "Нажатия клавиш", () -> keysEnabled, () -> keysEnabled = !keysEnabled),
@@ -2317,12 +2320,23 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Hit Feedback", "Останній удар", "Последний удар", HudSettings::hitFeedback, HudSettings::toggleHitFeedback)),
             MOVEMENT("Рух", "Движение", "Movement",
                     "Рух і керування камерою", "Движение и управление камерой", "Movement and camera controls",
+                    new Module("No Jump Delay", "Без затримки стрибка", "Без задержки прыжка", NoJumpDelay::isEnabled, NoJumpDelay::toggle),
                     new Module("Sprint", "Спринт", "Спринт", () -> sprintEnabled, () -> sprintEnabled = !sprintEnabled),
                     new Module("Packet Fly", "Packet Fly", "Packet Fly", () -> packetFlyEnabled, () -> packetFlyEnabled = !packetFlyEnabled),
                     new Module("Velocity", "Відкидання", "Отбрасывание", Velocity::isEnabled, Velocity::toggle),
                     new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
+                    new Module("Auto Warden", "Auto Warden", "Auto Warden", WardenModule::isRunning,
+                            WardenModule::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new WardenScreen(client.screen));
+                    }),
+                    new Module("Playlist", "Плейлист", "Плейлист", Playlist::isPlaying, Tab::openPlaylist, Tab::openPlaylist),
+                    new Module("Dance", "Танці", "Танцы", Dance::isEnabled, Dance::toggle, () -> {
+                        Minecraft client = Minecraft.getInstance();
+                        client.setScreen(new DanceScreen(client.screen));
+                    }),
                     new Module("AutoBuy", "Автокупівля", "Автопокупка", AutoBuy::isEnabled, AutoBuy::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AutoBuyScreen(client.screen, AutoBuy::isEnabled,
@@ -2347,7 +2361,10 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Auto Farm", "Автоферма", "Автоферма", () -> autoFarmEnabled, () -> autoFarmEnabled = !autoFarmEnabled),
                     new Module("Base Finder", "Пошук баз", "Поиск баз", BaseFinder::isEnabled,
                             () -> BaseFinder.setEnabled(!BaseFinder.isEnabled())),
-                    new Module("Auto Totem", "Автототем", "Автототем", () -> autoTotemEnabled, () -> autoTotemEnabled = !autoTotemEnabled),
+                    new Module("Auto Totem", "Автототем", "Автототем", () -> autoTotemEnabled, () -> {
+                        autoTotemEnabled = !autoTotemEnabled;
+                        if (!autoTotemEnabled) CombatEquipment.resetTotem();
+                    }),
                     new Module("Name Protect", "Захист ніку", "Защита ника", NameProtect::isEnabled,
                             () -> NameProtect.setEnabled(!NameProtect.isEnabled())),
                     new Module("Waypoints", "Мітки маршруту", "Точки маршрута", DashWaypoints::isEnabled,
@@ -2356,6 +2373,11 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new MarksScreen(client.screen));
                     })),
+            FT_HELPER("FT Helper", "FT Helper", "FT Helper",
+                    "Предмети, перезарядки, 3D-зони й TNT", "Предметы, перезарядки, 3D-зоны и TNT", "Items, cooldowns, 3D zones and TNT",
+                    new Module("FTHelper", "FT Helper", "FT Helper", com.dash.client.client.helper.FTHelper::isEnabled,
+                            com.dash.client.client.helper.FTHelper::toggle),
+                    new Module("TNT Timer", "Таймер TNT", "Таймер TNT", TntTimer::isEnabled, TntTimer::toggle)),
             INFO("Інфо", "Инфо", "Info", "Віджети мережі й світу", "Виджеты сети и мира", "Network and world widgets",
                     new Module("Ping", "Пінг", "Пинг", () -> pingHudEnabled, () -> pingHudEnabled = !pingHudEnabled),
                     new Module("Server TPS", "TPS сервера", "TPS сервера", () -> tpsHudEnabled, () -> tpsHudEnabled = !tpsHudEnabled),
@@ -2390,6 +2412,11 @@ public class DashClientClient implements ClientModInitializer {
 
             String label() {
                 return text(ukrainian, russian, english);
+            }
+
+            private static void openPlaylist() {
+                Minecraft client = Minecraft.getInstance();
+                client.setScreen(new PlaylistScreen(client.screen));
             }
 
             String summary() {

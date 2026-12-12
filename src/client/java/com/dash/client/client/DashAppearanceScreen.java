@@ -235,7 +235,7 @@ final class DashAppearanceScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-        if (DashAppearance.blur() && minecraft.level != null) renderBlurredBackground(graphics);
+        if (Dash2DRenderer.backdropBlur(DashAppearance.blur()) && minecraft.level != null) renderBlurredBackground(graphics);
         graphics.fill(0, 0, width, height, 0xA308070C);
     }
 
@@ -245,9 +245,9 @@ final class DashAppearanceScreen extends Screen {
                 DashAppearance.menuBackground(), false);
         int accent = DashAppearance.menuAccent();
         DashShape.fill(graphics, x(), panelY + 12, x() + 4, panelY + 23, 2, accent);
-        graphics.drawString(uiFont, title, x() + 10, panelY + 13, TEXT, false);
+        DashUIRenderer.drawString(graphics, uiFont, title, x() + 10, panelY + 13, TEXT, false);
         String preset = DashHud.fit(uiFont, DashAppearance.menuThemeName(), half);
-        graphics.drawString(uiFont, preset, x() + innerWidth() - uiFont.width(preset), panelY + 13, MUTED, false);
+        DashUIRenderer.drawString(graphics, uiFont, preset, x() + innerWidth() - DashUIRenderer.width(uiFont, preset), panelY + 13, MUTED, false);
         if (page == Page.SURFACE) {
             drawColorCaption(graphics, x(), accentCode.getMessage().getString(), DashAppearance.menuAccentTarget());
             drawColorCaption(graphics, rightColumn(), backgroundCode.getMessage().getString(), DashAppearance.menuBackground());
@@ -255,11 +255,11 @@ final class DashAppearanceScreen extends Screen {
             String selected = themes.isEmpty() ? text("Немає збережених тем", "Нет сохранённых тем", "No saved themes")
                     : themes.get(themeIndex);
             selected = DashHud.fit(uiFont, selected, innerWidth() - 76);
-            graphics.drawString(uiFont, selected, x() + (innerWidth() - uiFont.width(selected)) / 2,
+            DashUIRenderer.drawString(graphics, uiFont, selected, x() + (innerWidth() - DashUIRenderer.width(uiFont, selected)) / 2,
                     bodyY + (controlHeight - 8) / 2 + 2, TEXT, false);
         }
         if (!status.isEmpty()) {
-            graphics.drawString(uiFont, DashHud.fit(uiFont, status, innerWidth()), x(), bottom() - 37,
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, status, innerWidth()), x(), bottom() - 37,
                     invalid ? 0xFFFFB9AA : accent, false);
         }
         super.render(graphics, mouseX, mouseY, delta);
@@ -267,7 +267,7 @@ final class DashAppearanceScreen extends Screen {
 
     private void drawColorCaption(GuiGraphics graphics, int x, String label, int color) {
         DashShape.frame(graphics, x, bodyY, x + 8, bodyY + 8, 2, BORDER, color);
-        graphics.drawString(uiFont, DashHud.fit(uiFont, label, half - 12), x + 12, bodyY, TEXT, false);
+        DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, half - 12), x + 12, bodyY, TEXT, false);
     }
 
     @Override public boolean isPauseScreen() { return false; }
@@ -310,7 +310,7 @@ final class DashAppearanceScreen extends Screen {
             DashShape.frame(graphics, getX(), getY(), getX() + getWidth(), getY() + getHeight(),
                     Math.min(DashAppearance.cornerRadius(), 6), edge, fill);
             String shown = DashHud.fit(uiFont, getMessage().getString(), getWidth() - 6);
-            graphics.drawString(uiFont, shown, getX() + (getWidth() - uiFont.width(shown)) / 2,
+            DashUIRenderer.drawString(graphics, uiFont, shown, getX() + (getWidth() - DashUIRenderer.width(uiFont, shown)) / 2,
                     getY() + (getHeight() - 8) / 2, active ? textColor : MUTED, false);
         }
     }
@@ -340,9 +340,9 @@ final class DashAppearanceScreen extends Screen {
             int accent = DashAppearance.menuAccent();
             DashShape.frame(graphics, x, y, right, bottom, Math.min(DashAppearance.cornerRadius(), 5),
                     isHoveredOrFocused() ? accent : BORDER, CONTROL);
-            int rightLabel = right - 6 - uiFont.width(readout);
-            graphics.drawString(uiFont, DashHud.fit(uiFont, label, rightLabel - x - 9), x + 6, y + 2, TEXT, false);
-            graphics.drawString(uiFont, readout, rightLabel, y + 2, MUTED, false);
+            int rightLabel = right - 6 - DashUIRenderer.width(uiFont, readout);
+            DashUIRenderer.drawString(graphics, uiFont, DashHud.fit(uiFont, label, rightLabel - x - 9), x + 6, y + 2, TEXT, false);
+            DashUIRenderer.drawString(graphics, uiFont, readout, rightLabel, y + 2, MUTED, false);
             int start = x + 6, end = right - 6;
             int track = bottom - 4;
             int knob = start + (int) Math.round(Math.max(0, end - start - 1) * value);

@@ -74,13 +74,13 @@ final class StaffList {
         var font = DashTypography.font(client.font);
         int rows = Math.min(MAX_NAMES, visibleNames.size());
         DashHud.panel(graphics, x, y, x + 104, y + 13 + 10 * rows);
-        graphics.drawString(font, "STAFF · TAB", x + 6, y + 3, HudSettings.color(HudSettings.accent()), false);
+        DashUIRenderer.drawString(graphics, font, "STAFF · TAB", x + 6, y + 3, HudSettings.color(HudSettings.accent()), false);
         String count = Integer.toString(visibleNames.size());
-        graphics.drawString(font, count, x + 98 - font.width(count), y + 3,
+        DashUIRenderer.drawString(graphics, font, count, x + 98 - DashUIRenderer.width(font, count), y + 3,
                 HudSettings.color(HudSettings.secondary()), false);
         for (int index = 0; index < rows; index++) {
             Component name = NameProtect.mask(Component.literal(visibleNames.get(index)));
-            graphics.drawString(font, DashHud.fit(font, name.getString(), 92), x + 6, y + 13 + 10 * index,
+            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name.getString(), 92), x + 6, y + 13 + 10 * index,
                     HudSettings.color(DashHud.textColor()), false);
         }
         return y + 15 + 10 * rows;

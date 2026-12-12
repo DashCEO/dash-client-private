@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Properties;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import org.slf4j.Logger;
 
@@ -61,7 +62,7 @@ public final class DashHudLayout {
     }
 
     enum Widget {
-        WATERMARK("Логотип", "Логотип", "Watermark", 104, 20, .00F, .00F),
+        WATERMARK("Водяний знак", "Водяной знак", "Watermark", 200, 25, .50F, .00F),
         FPS("FPS", "FPS", "FPS", 104, 13, .00F, .08F),
         PING("Пінг", "Пинг", "Ping", 104, 13, 1.00F, .00F),
         COORDINATES("Координати", "Координаты", "Coordinates", 166, 13, .00F, .91F),
@@ -79,7 +80,8 @@ public final class DashHudLayout {
         SERVER_TPS("TPS сервера", "TPS сервера", "Server TPS", 104, 13, 1.00F, .07F),
         COOLDOWNS("Перезарядка", "Перезарядки", "Cooldowns", 104, 13, 1.00F, .30F),
         TOTEMS("Тотеми", "Тотемы", "Totems", 104, 13, .00F, .58F),
-        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F);
+        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F),
+        HELPER("FT Helper", "FT Helper", "FT Helper", 180, 55, .00F, .76F);
 
         final String uk;
         final String ru;
@@ -189,6 +191,7 @@ public final class DashHudLayout {
     }
 
     static void move(Widget widget, float x, float y, int width, int height) {
+        if (widget == Widget.WATERMARK) return;
         var entry = entry(widget);
         entry.x = normalize(x - MARGIN, width - displayedWidth(widget, width, height) - 2 * MARGIN);
         entry.y = normalize(y - MARGIN, height - displayedHeight(widget, width, height) - 2 * MARGIN);
@@ -205,6 +208,19 @@ public final class DashHudLayout {
 
     static boolean beginProjected(GuiGraphics graphics, Widget widget, float x, float y, int w, int h, float baseScale) {
         return place(graphics, widget, x, y, w, h, baseScale, 1, 0, 0);
+    }
+
+    static void beginWatermark(GuiGraphics graphics, int width, int height, float scale) {
+        RuntimeBounds bounds = bounds(Widget.WATERMARK);
+        bounds.width = width;
+        bounds.height = height;
+        bounds.scale = scale;
+        float displayed = displayedScale(entry(Widget.WATERMARK), bounds, graphics.guiWidth(), graphics.guiHeight());
+        graphics.pose().pushMatrix();
+        graphics.pose().translate(positionX(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()),
+                positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())).scale(displayed);
+        widgetOpacity = entry(Widget.WATERMARK).opacity;
+        widgetAccent = entry(Widget.WATERMARK).accent;
     }
 
     private static boolean place(GuiGraphics graphics, Widget widget, float fallbackX, float fallbackY,
@@ -247,6 +263,7 @@ public final class DashHudLayout {
     }
 
     static float positionX(Widget widget, int width, int height) {
+        if (widget == Widget.WATERMARK) return (width - displayedWidth(widget, width, height)) * .5F;
         float span = Math.max(0, width - 2 * MARGIN - displayedWidth(widget, width, height));
         float custom = entry(widget).x;
         float fallback = bounds(widget).x;
@@ -256,6 +273,9 @@ public final class DashHudLayout {
     }
 
     static float positionY(Widget widget, int width, int height) {
+        if (widget == Widget.WATERMARK) {
+            return (float) (35.0 / Math.max(1.0, Minecraft.getInstance().getWindow().getGuiScale()));
+        }
         float span = Math.max(0, height - 2 * MARGIN - displayedHeight(widget, width, height));
         float custom = entry(widget).y;
         float fallback = bounds(widget).y;
@@ -495,9 +515,9 @@ public final class DashHudLayout {
             } else {
                 var font = DashTypography.font(client.font);
                 DashHud.panel(graphics, 0, 0, width, METRIC_HEIGHT);
-                graphics.drawString(font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
+                DashUIRenderer.drawString(graphics, font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
                 String amount = DashHud.fit(font, value, width - 30);
-                graphics.drawString(font, amount, width - font.width(amount) - 6, 3,
+                DashUIRenderer.drawString(graphics, font, amount, width - DashUIRenderer.width(font, amount) - 6, 3,
                         HudSettings.textColor(DashHud.textColor()), false);
             }
         } finally {
@@ -517,11 +537,11 @@ public final class DashHudLayout {
             for (int i = 0; i < visibleActiveCount; i++) {
                 int top = 3 + i * spacing;
                 DashShape.fill(graphics, 5, top + 1, 7, top + 8, 1, HudSettings.color(HudSettings.accent()));
-                graphics.drawString(font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
+                DashUIRenderer.drawString(graphics, font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
                         top, HudSettings.textColor(DashHud.textColor()), false);
             }
             if (overflow > 0) {
-                graphics.drawString(font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
+                DashUIRenderer.drawString(graphics, font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
                         HudSettings.textColor(DashHud.mutedColor()), false);
             }
         } finally {
@@ -535,7 +555,11 @@ public final class DashHudLayout {
         int height = noticeCount * 24;
         float defaultScale = Math.min(HudSettings.scale(), graphics.guiWidth() / 408.0F);
         float x = (graphics.guiWidth() - width * defaultScale) * .5F;
-        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, 8, width, height, defaultScale)) return;
+        float y = enabled(Widget.WATERMARK)
+                ? positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())
+                    + displayedHeight(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()) + 6
+                : 8;
+        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, y, width, height, defaultScale)) return;
         try {
             var font = DashTypography.font(client.font);
             long now = System.nanoTime();
@@ -545,12 +569,15 @@ public final class DashHudLayout {
                 long age = now - notice.started();
                 float fade = Mth.clamp(Math.min(age / 180_000_000F, (NOTICE_DURATION - age) / 240_000_000F), 0, 1);
                 int top = i * 24 + Math.round((1 - fade) * 2);
-                DashShape.fill(graphics, 0, top, width, top + 22, 5, faded(background, fade));
+                int topShade = faded(ARGB.srgbLerp(.14F, background, HudSettings.accent()), fade);
+                int bottomShade = faded(background, fade);
+                Dash2DRenderer.gradient(graphics, 0, top, width, 22, 5, topShade, bottomShade, bottomShade, bottomShade);
+                Dash2DRenderer.glow(graphics, 3, top + 5, 2, 12, 1, 6, faded(HudSettings.accent(), fade * .45F));
                 DashShape.fill(graphics, 3, top + 5, 5, top + 17, 1, faded(HudSettings.accent(), fade));
                 if (fade > .02F) {
-                    graphics.drawString(font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
+                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
                             HudSettings.textColor(withFade(DashHud.textColor(), fade)), false);
-                    graphics.drawString(font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
+                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
                             HudSettings.textColor(withFade(DashHud.mutedColor(), fade)), false);
                 }
             }

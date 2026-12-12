@@ -290,7 +290,7 @@ public final class DashTelemetry {
         int bottom = y + 12 + COOLDOWNS.size() * 10;
         DashHud.panel(graphics, x, y, x + WIDTH, bottom);
         int titleColor = HudSettings.isObsidian() ? DashHud.textColor() : DashHud.mutedColor();
-        graphics.drawString(font, title, x + 6, y + 3, HudSettings.textColor(titleColor), false);
+        DashUIRenderer.drawString(graphics, font, title, x + 6, y + 3, HudSettings.textColor(titleColor), false);
         int rowY = y + 12;
         for (Cooldown cooldown : COOLDOWNS) {
             drawRow(graphics, font, x + 6, x + WIDTH - 6, rowY,
@@ -341,10 +341,10 @@ public final class DashTelemetry {
     private static void drawRow(
             GuiGraphics graphics, Font font, int x, int right, int y, String label, String value, int valueColor) {
         value = DashHud.fit(font, value, (right - x) * 2 / 3);
-        int valueX = right - font.width(value);
-        graphics.drawString(font, DashHud.fit(font, label, valueX - x - 4), x, y,
+        int valueX = right - DashUIRenderer.width(font, value);
+        DashUIRenderer.drawString(graphics, font, DashHud.fit(font, label, valueX - x - 4), x, y,
                 HudSettings.textColor(DashHud.mutedColor()), false);
-        graphics.drawString(font, value, valueX, y, HudSettings.textColor(DashHud.valueColor(valueColor)), false);
+        DashUIRenderer.drawString(graphics, font, value, valueX, y, HudSettings.textColor(DashHud.valueColor(valueColor)), false);
     }
 
     private record RadarDot(int dx, int dz, double distanceSquared, boolean player, boolean friend) {

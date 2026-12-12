@@ -14,6 +14,7 @@ import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+import net.minecraft.network.protocol.game.ClientboundCooldownPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
@@ -28,6 +29,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
+
+    @Inject(method = "handleItemCooldown", at = @At("TAIL"))
+    private void dashObserveHelperCooldown(ClientboundCooldownPacket packet, CallbackInfo ci) {
+        com.dash.client.client.helper.FTHelper.onServerCooldown(packet.cooldownGroup(), packet.duration());
+    }
 
     @Inject(method = "handleContainerContent", at = @At("TAIL"))
     private void dashAuctionContents(ClientboundContainerSetContentPacket packet, CallbackInfo ci) {

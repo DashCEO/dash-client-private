@@ -1,0 +1,23 @@
+{
+  "baseline": "dash-seven-module-port/src/client/java",
+  "existingChanged": [
+    "com\\dash\\client\\client\\DashClientClient.java",
+    "com\\dash\\client\\client\\DashDashboardScreen.java",
+    "com\\dash\\client\\client\\DashHudLayout.java",
+    "com\\dash\\client\\client\\DashModuleBindings.java",
+    "com\\dash\\client\\client\\DashModuleSettings.java",
+    "com\\dash\\client\\client\\DashProfiles.java",
+    "com\\dash\\client\\client\\mixin\\ClientPacketListenerMixin.java"
+  ],
+  "newJava": [
+    "com\\dash\\client\\client\\HelperHUD.java",
+    "com\\dash\\client\\client\\helper\\CooldownTracker.java",
+    "com\\dash\\client\\client\\helper\\FTHelper.java",
+    "com\\dash\\client\\client\\helper\\HelperConfig.java",
+    "com\\dash\\client\\client\\helper\\ItemData.java",
+    "com\\dash\\client\\client\\helper\\ItemDetector.java",
+    "com\\dash\\client\\client\\helper\\ItemRegistry.java",
+    "com\\dash\\client\\client\\helper\\RadiusVisualizer.java"
+  ],
+  "unchanged": 204
+}

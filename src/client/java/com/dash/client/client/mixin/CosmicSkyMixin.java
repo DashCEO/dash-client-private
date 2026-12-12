@@ -1,6 +1,6 @@
 package com.dash.client.client.mixin;
 
-import com.dash.client.client.CosmicSky;
+import com.dash.client.client.Atmosphere;
 import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SkyRenderer;
@@ -15,6 +15,6 @@ abstract class CosmicSkyMixin {
     @Inject(method = "extractRenderState", at = @At("RETURN"))
     private void dash$cosmicSky(ClientLevel level, float partialTick, Camera camera,
                                SkyRenderState state, CallbackInfo ci) {
-        CosmicSky.apply(level, state);
+        Atmosphere.applySky(level, state);
     }
 }

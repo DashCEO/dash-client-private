@@ -1,0 +1,15 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-msvc-release",
+      "displayName": "Windows x64 static CRT Release",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-msvc",
+      "cacheVariables": {"BUILD_TESTING": "ON"}
+    }
+  ],
+  "buildPresets": [{"name": "release", "configurePreset": "windows-msvc-release", "configuration": "Release"}],
+  "testPresets": [{"name": "release", "configurePreset": "windows-msvc-release", "configuration": "Release", "output": {"outputOnFailure": true}}]
+}

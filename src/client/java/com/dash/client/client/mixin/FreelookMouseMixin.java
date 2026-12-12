@@ -22,6 +22,7 @@ abstract class FreelookMouseMixin {
     @Inject(method = "handleAccumulatedMovement()V", at = @At("HEAD"))
     private void dash$updateFreelook(CallbackInfo ci) {
         Freelook.isActive(Minecraft.getInstance());
+        DashClientClient.updateAimFrame(Minecraft.getInstance());
     }
 
     @WrapOperation(method = "turnPlayer(D)V", at = @At(value = "INVOKE",
@@ -32,6 +33,7 @@ abstract class FreelookMouseMixin {
             DashClientClient.cancelAimInput();
             return;
         }
+        if (DashClientClient.applyAuraMouseInput(client, yaw, pitch)) return;
         boolean physicalMovement = accumulatedDX != 0.0 || accumulatedDY != 0.0;
         AimAssist.Input corrected = DashClientClient.correctAimInput(client, player, yaw, pitch, physicalMovement);
         if (corrected != null) {

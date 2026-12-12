@@ -1,0 +1,1000 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <dwmapi.h>
+#include <commdlg.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include "dash/Core.h"
+#include "dash/Platform.h"
+#include "dash/ReleaseTrust.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <iomanip>
+#include <memory>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace {
+using namespace dash;
+namespace fs = std::filesystem;
+constexpr UINT WM_PROGRESS = WM_APP + 1;
+constexpr UINT WM_RESULT = WM_APP + 2;
+constexpr int ID_PRIMARY = 101;
+constexpr int ID_SETTINGS = 102;
+constexpr int ID_CLEANUP = 103;
+constexpr int ID_MINIMIZE = 104;
+constexpr int ID_CLOSE = 105;
+constexpr int ID_PATH = 201;
+constexpr int ID_PATH_PICK = 202;
+constexpr int ID_LAUNCHER = 203;
+constexpr int ID_LAUNCHER_PICK = 204;
+constexpr int ID_INSTANCE_LIST = 205;
+constexpr int ID_SETTINGS_SAVE = 206;
+constexpr int ID_SETTINGS_CANCEL = 207;
+constexpr int ID_VERIFY = 208;
+constexpr int ID_ROLLBACK = 209;
+constexpr int ID_LOGS = 210;
+
+template <typename T> class ComPtr {
+public:
+    ~ComPtr() { reset(); }
+    T* get() const noexcept { return pointer_; }
+    T** put() noexcept { reset(); return &pointer_; }
+    T* operator->() const noexcept { return pointer_; }
+    explicit operator bool() const noexcept { return pointer_ != nullptr; }
+    void reset() noexcept { if (pointer_) pointer_->Release(); pointer_ = nullptr; }
+private:
+    T* pointer_ = nullptr;
+};
+
+enum class State { Detecting, Missing, Found, GameRunning, Checking, Downloading, Verifying, Ready, Error };
+enum class Job { Scan, Check, Download, Install, Verify, Launch, Rollback, CleanupPreview, Cleanup };
+
+struct WorkerResult {
+    Job job = Job::Scan;
+    std::wstring error;
+    Settings settings;
+    std::vector<MinecraftInstance> instances;
+    MinecraftInstance selected;
+    std::vector<MinecraftProcess> processes;
+    std::vector<JavaRuntime> runtimes;
+    std::optional<Release> release;
+    fs::path cachedJar;
+    std::optional<InstalledRuntime> installed;
+    std::optional<CleanupPlan> cleanup;
+    std::optional<CleanupResult> cleaned;
+    std::wstring updateWarning;
+};
+
+std::wstring formatBytes(std::uint64_t bytes) {
+    std::wostringstream stream;
+    if (bytes < 1024) stream << bytes << L" Б";
+    else if (bytes < 1024 * 1024) stream << std::fixed << std::setprecision(1) << static_cast<double>(bytes) / 1024 << L" КБ";
+    else stream << std::fixed << std::setprecision(1) << static_cast<double>(bytes) / (1024 * 1024) << L" МБ";
+    return stream.str();
+}
+
+std::wstring windowText(HWND window) {
+    int count = GetWindowTextLengthW(window);
+    std::wstring value(static_cast<std::size_t>(count + 1), L'\0');
+    GetWindowTextW(window, value.data(), count + 1);
+    value.resize(static_cast<std::size_t>(count));
+    return value;
+}
+
+std::wstring chooseDirectory(HWND parent) {
+    BROWSEINFOW info{};
+    info.hwndOwner = parent;
+    info.lpszTitle = L"Виберіть директорію Minecraft Fabric instance";
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&info);
+    if (!item) return {};
+    wchar_t value[MAX_PATH]{};
+    bool ok = SHGetPathFromIDListW(item, value);
+    CoTaskMemFree(item);
+    return ok ? value : L"";
+}
+
+std::wstring chooseLauncher(HWND parent) {
+    std::vector<wchar_t> name(32768, L'\0');
+    OPENFILENAMEW info{};
+    info.lStructSize = sizeof(info);
+    info.hwndOwner = parent;
+    info.lpstrFile = name.data();
+    info.nMaxFile = static_cast<DWORD>(name.size());
+    info.lpstrFilter = L"Windows executable (*.exe)\0*.exe\0";
+    info.lpstrTitle = L"Виберіть EXE вашого Minecraft-лаунчера";
+    info.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&info) ? name.data() : L"";
+}
+
+struct SettingsDialog {
+    HWND window = nullptr;
+    HWND parent = nullptr;
+    HWND instancePath = nullptr;
+    HWND launcherPath = nullptr;
+    HWND list = nullptr;
+    HFONT font = nullptr;
+    HBRUSH background = nullptr;
+    Settings settings;
+    const std::vector<MinecraftInstance>* instances = nullptr;
+    bool accepted = false;
+
+    int scaled(int value) const { return MulDiv(value, static_cast<int>(GetDpiForWindow(window)), 96); }
+
+    HWND add(const wchar_t* kind, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
+        HWND child = CreateWindowExW(0, kind, text, WS_CHILD | WS_VISIBLE | style,
+            scaled(x), scaled(y), scaled(w), scaled(h), window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        return child;
+    }
+
+    void createControls() {
+        font = CreateFontW(-scaled(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        background = CreateSolidBrush(RGB(22, 26, 25));
+        add(L"STATIC", L"Інсталяція Minecraft", 0, 24, 20, 560, 25, 0);
+        list = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 24, 53, 560, 180, ID_INSTANCE_LIST);
+        for (const auto& item : *instances) {
+            auto label = item.source + L" — " + item.directory.wstring();
+            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        instancePath = add(L"EDIT", settings.instanceDir.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 94, 448, 31, ID_PATH);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 94, 102, 31, ID_PATH_PICK);
+        add(L"STATIC", L"Minecraft Launcher / TLauncher / Legacy Launcher", 0, 24, 151, 560, 25, 0);
+        launcherPath = add(L"EDIT", settings.launcherPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 183, 448, 31, ID_LAUNCHER);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 183, 102, 31, ID_LAUNCHER_PICK);
+        add(L"STATIC", L"Після встановлення виберіть цей Fabric-профіль у вашому лаунчері.\nСумісність Java визначається за вимогами гри та Runtime.", 0, 24, 235, 560, 56, 0);
+        add(L"BUTTON", L"Перевірити файли", WS_TABSTOP, 24, 310, 174, 32, ID_VERIFY);
+        add(L"BUTTON", L"Попередня версія", WS_TABSTOP, 210, 310, 174, 32, ID_ROLLBACK);
+        add(L"BUTTON", L"Журнал", WS_TABSTOP, 396, 310, 188, 32, ID_LOGS);
+        add(L"BUTTON", L"Зберегти", WS_TABSTOP | BS_DEFPUSHBUTTON, 340, 373, 118, 34, ID_SETTINGS_SAVE);
+        add(L"BUTTON", L"Скасувати", WS_TABSTOP, 468, 373, 116, 34, ID_SETTINGS_CANCEL);
+        for (std::size_t i = 0; i < instances->size(); ++i) {
+            if ((*instances)[i].directory == settings.instanceDir) SendMessageW(list, CB_SETCURSEL, i, 0);
+        }
+    }
+
+    static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+        auto self = reinterpret_cast<SettingsDialog*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            self = static_cast<SettingsDialog*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+            self->window = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (!self) return DefWindowProcW(hwnd, msg, wparam, lparam);
+        switch (msg) {
+        case WM_CREATE: self->createControls(); return 0;
+        case WM_ERASEBKGND: {
+            RECT area{}; GetClientRect(hwnd, &area);
+            FillRect(reinterpret_cast<HDC>(wparam), &area, self->background);
+            return 1;
+        }
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX: {
+            HDC dc = reinterpret_cast<HDC>(wparam);
+            SetTextColor(dc, RGB(228, 234, 230));
+            SetBkColor(dc, RGB(22, 26, 25));
+            return reinterpret_cast<LRESULT>(self->background);
+        }
+        case WM_COMMAND:
+            if (LOWORD(wparam) == ID_PATH_PICK) {
+                auto value = chooseDirectory(hwnd);
+                if (!value.empty()) SetWindowTextW(self->instancePath, value.c_str());
+            } else if (LOWORD(wparam) == ID_LAUNCHER_PICK) {
+                auto value = chooseLauncher(hwnd);
+                if (!value.empty()) SetWindowTextW(self->launcherPath, value.c_str());
+            } else if (LOWORD(wparam) == ID_INSTANCE_LIST && HIWORD(wparam) == CBN_SELCHANGE) {
+                LRESULT index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
+                if (index >= 0 && static_cast<std::size_t>(index) < self->instances->size())
+                    SetWindowTextW(self->instancePath, (*self->instances)[index].directory.c_str());
+            } else if (LOWORD(wparam) == ID_SETTINGS_SAVE) {
+                auto selected = inspectMinecraftInstance(windowText(self->instancePath));
+                if (!selected.recognized) {
+                    MessageBoxW(hwnd, L"Вибрана директорія не схожа на Minecraft instance. Виберіть папку з versions, mods або options.txt.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    return 0;
+                }
+                auto launcher = fs::path(windowText(self->launcherPath));
+                std::error_code error;
+                if (!launcher.empty() && (!fs::is_regular_file(launcher, error) || launcher.extension() != L".exe")) {
+                    MessageBoxW(hwnd, L"Виберіть наявний EXE Minecraft-лаунчера або залиште поле порожнім.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    return 0;
+                }
+                self->settings.instanceDir = selected.directory;
+                self->settings.launcherPath = launcher;
+                self->accepted = true;
+                DestroyWindow(hwnd);
+            } else if (LOWORD(wparam) == ID_SETTINGS_CANCEL || LOWORD(wparam) == IDCANCEL) {
+                DestroyWindow(hwnd);
+            } else if (LOWORD(wparam) == ID_VERIFY || LOWORD(wparam) == ID_ROLLBACK || LOWORD(wparam) == ID_LOGS) {
+                PostMessageW(self->parent, WM_COMMAND, LOWORD(wparam), 0);
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_CLOSE: DestroyWindow(hwnd); return 0;
+        case WM_DESTROY:
+            if (self->font) DeleteObject(self->font);
+            if (self->background) DeleteObject(self->background);
+            self->window = nullptr;
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    static bool show(HWND parent, Settings& settings, const std::vector<MinecraftInstance>& instances) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = procedure;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"DashClientSettings";
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&wc);
+        SettingsDialog dialog;
+        dialog.parent = parent;
+        dialog.settings = settings;
+        dialog.instances = &instances;
+        RECT parentRect{};
+        GetWindowRect(parent, &parentRect);
+        HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Налаштування DashClient",
+            WS_POPUP | WS_CAPTION | WS_SYSMENU, parentRect.left + 30, parentRect.top + 30,
+            MulDiv(626, GetDpiForWindow(parent), 96), MulDiv(464, GetDpiForWindow(parent), 96),
+            parent, nullptr, wc.hInstance, &dialog);
+        if (!window) return false;
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
+        EnableWindow(parent, FALSE);
+        ShowWindow(window, SW_SHOW);
+        MSG message{};
+        while (dialog.window && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessageW(window, &message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        EnableWindow(parent, TRUE);
+        SetForegroundWindow(parent);
+        if (dialog.accepted) settings = dialog.settings;
+        return dialog.accepted;
+    }
+};
+
+struct CleanupDialog {
+    HWND window = nullptr;
+    HWND parent = nullptr;
+    HWND list = nullptr;
+    HFONT font = nullptr;
+    HBRUSH background = nullptr;
+    const CleanupPlan* plan = nullptr;
+    bool accepted = false;
+
+    int scaled(int value) const { return MulDiv(value, static_cast<int>(GetDpiForWindow(window)), 96); }
+
+    void createControls() {
+        background = CreateSolidBrush(RGB(22, 26, 25));
+        font = CreateFontW(-scaled(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        auto child = [&](const wchar_t* kind, const wchar_t* label, DWORD style, int x, int y, int w, int h, int id) {
+            HWND handle = CreateWindowExW(0, kind, label, WS_CHILD | WS_VISIBLE | style,
+                scaled(x), scaled(y), scaled(w), scaled(h),
+                window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+            SendMessageW(handle, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            return handle;
+        };
+        child(L"STATIC", L"Тимчасові файли DashClient", 0, 20, 15, 790, 26, 0);
+        list = child(WC_LISTVIEWW, L"", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL, 20, 53, 790, 303, 1);
+        ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+        ListView_SetBkColor(list, RGB(18, 23, 21));
+        ListView_SetTextBkColor(list, RGB(18, 23, 21));
+        ListView_SetTextColor(list, RGB(228, 234, 230));
+        const wchar_t* headers[] = {L"Повний шлях", L"Категорія", L"Розмір, байтів"};
+        int widths[] = {505, 155, 125};
+        for (int i = 0; i < 3; ++i) {
+            LVCOLUMNW column{};
+            column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+            column.fmt = i == 2 ? LVCFMT_RIGHT : LVCFMT_LEFT;
+            column.cx = scaled(widths[i]);
+            column.pszText = const_cast<LPWSTR>(headers[i]);
+            ListView_InsertColumn(list, i, &column);
+        }
+        int index = 0;
+        for (const auto& entry : plan->entries) {
+            auto path = entry.path.wstring();
+            auto category = entry.category == "download" ? std::wstring(L"Завантаження")
+                : entry.category == "staging" ? std::wstring(L"Встановлення") : std::wstring(L"Тимчасові");
+            auto size = std::to_wstring(entry.bytes);
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = index;
+            item.pszText = path.data();
+            ListView_InsertItem(list, &item);
+            ListView_SetItemText(list, index, 1, category.data());
+            ListView_SetItemText(list, index, 2, size.data());
+            ++index;
+        }
+        auto summary = L"Файлів: " + std::to_wstring(plan->entries.size()) + L"   •   Разом: "
+            + std::to_wstring(plan->totalBytes) + L" байтів (" + formatBytes(plan->totalBytes) + L")";
+        if (plan->entries.empty()) summary += L"\nТимчасових файлів для очищення немає.";
+        child(L"STATIC", summary.c_str(), 0, 20, 368, 790, 44, 0);
+        HWND clean = child(L"BUTTON", L"Очистити", WS_TABSTOP, 558, 429, 120, 34, IDYES);
+        child(L"BUTTON", L"Скасувати", WS_TABSTOP | BS_DEFPUSHBUTTON, 690, 429, 120, 34, IDCANCEL);
+        EnableWindow(clean, !plan->entries.empty());
+    }
+
+    static LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto self = reinterpret_cast<CleanupDialog*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            self = static_cast<CleanupDialog*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+            self->window = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+        switch (msg) {
+        case WM_CREATE: self->createControls(); return 0;
+        case WM_ERASEBKGND: {
+            RECT area{}; GetClientRect(hwnd, &area);
+            FillRect(reinterpret_cast<HDC>(wp), &area, self->background);
+            return 1;
+        }
+        case WM_CTLCOLORSTATIC: {
+            auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, RGB(228, 234, 230));
+            SetBkColor(dc, RGB(22, 26, 25));
+            return reinterpret_cast<LRESULT>(self->background);
+        }
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDYES && !self->plan->entries.empty()) {
+                self->accepted = true;
+                DestroyWindow(hwnd);
+            } else if (LOWORD(wp) == IDCANCEL) DestroyWindow(hwnd);
+            return 0;
+        case WM_CLOSE: DestroyWindow(hwnd); return 0;
+        case WM_DESTROY:
+            if (self->font) DeleteObject(self->font);
+            if (self->background) DeleteObject(self->background);
+            self->window = nullptr;
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    static bool show(HWND parent, const CleanupPlan& plan) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = procedure;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"DashCleanupPreview";
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&wc);
+        CleanupDialog dialog;
+        dialog.parent = parent;
+        dialog.plan = &plan;
+        RECT parentRect{};
+        GetWindowRect(parent, &parentRect);
+        HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Очистка DashClient",
+            WS_POPUP | WS_CAPTION | WS_SYSMENU, parentRect.left, parentRect.top + 20,
+            MulDiv(850, GetDpiForWindow(parent), 96), MulDiv(510, GetDpiForWindow(parent), 96),
+            parent, nullptr, wc.hInstance, &dialog);
+        if (!window) return false;
+        EnableWindow(parent, FALSE);
+        ShowWindow(window, SW_SHOW);
+        MSG message{};
+        while (dialog.window && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessageW(window, &message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        EnableWindow(parent, TRUE);
+        SetForegroundWindow(parent);
+        return dialog.accepted;
+    }
+};
+
+class Application {
+public:
+    explicit Application(HINSTANCE instance, fs::path dataRoot) : instance_(instance), paths_(AppPaths::under(dataRoot)) {}
+    ~Application() { cancelled_.store(true); if (worker_.joinable()) worker_.join(); if (buttonFont_) DeleteObject(buttonFont_); }
+
+    int run(int show) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = procedure;
+        wc.hInstance = instance_;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(1));
+        if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = wc.hIcon;
+        wc.lpszClassName = L"DashClientLoaderWindow";
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+        UINT dpi = GetDpiForSystem();
+        int width = MulDiv(820, dpi, 96), height = MulDiv(588, dpi, 96);
+        window_ = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"DashClient Loader",
+            WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+            nullptr, nullptr, instance_, this);
+        if (!window_) return 1;
+        ShowWindow(window_, show);
+        UpdateWindow(window_);
+        start(Job::Scan);
+        MSG message{};
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessageW(window_, &message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        return static_cast<int>(message.wParam);
+    }
+
+private:
+    HINSTANCE instance_;
+    HWND window_ = nullptr;
+    HWND primary_ = nullptr, settingsButton_ = nullptr, cleanupButton_ = nullptr, minButton_ = nullptr, closeButton_ = nullptr;
+    HFONT buttonFont_ = nullptr;
+    AppPaths paths_;
+    Settings settings_;
+    MinecraftInstance selected_;
+    std::vector<MinecraftInstance> instances_;
+    std::vector<JavaRuntime> runtimes_;
+    std::vector<MinecraftProcess> processes_;
+    std::optional<Release> release_;
+    fs::path cachedJar_;
+    std::optional<InstalledRuntime> installed_;
+    State state_ = State::Detecting;
+    std::wstring detail_ = L"Знаходимо Minecraft та перевіряємо середовище.";
+    OperationProgress progress_;
+    std::atomic<bool> cancelled_{false};
+    std::thread worker_;
+    bool busy_ = false, closing_ = false;
+    float dpi_ = 96;
+    float animation_ = 0;
+    ComPtr<ID2D1Factory> factory_;
+    ComPtr<IDWriteFactory> textFactory_;
+    ComPtr<ID2D1HwndRenderTarget> target_;
+    ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<IDWriteTextFormat> normal_, small_, heading_;
+
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+        auto self = reinterpret_cast<Application*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            self = static_cast<Application*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+            self->window_ = window;
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (!self) return DefWindowProcW(window, message, wparam, lparam);
+        try {
+            return self->dispatch(message, wparam, lparam);
+        } catch (const std::exception& error) {
+            auto detail = fromUtf8(error.what());
+            MessageBoxW(window, detail.c_str(), L"DashClient Loader", MB_OK | MB_ICONERROR);
+            return 0;
+        }
+    }
+
+    int pixels(float value) const { return static_cast<int>(value * dpi_ / 96); }
+    float width() const { RECT r{}; GetClientRect(window_, &r); return (r.right - r.left) * 96.0f / dpi_; }
+    float height() const { RECT r{}; GetClientRect(window_, &r); return (r.bottom - r.top) * 96.0f / dpi_; }
+
+    HWND button(const wchar_t* label, int id) {
+        HWND value = CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 1, 1, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance_, nullptr);
+        SendMessageW(value, WM_SETFONT, reinterpret_cast<WPARAM>(buttonFont_), TRUE);
+        return value;
+    }
+
+    void createControls() {
+        dpi_ = static_cast<float>(GetDpiForWindow(window_));
+        buttonFont_ = CreateFontW(-pixels(14), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        settingsButton_ = button(L"Налаштування", ID_SETTINGS);
+        minButton_ = button(L"—", ID_MINIMIZE);
+        closeButton_ = button(L"×", ID_CLOSE);
+        cleanupButton_ = button(L"Очистка", ID_CLEANUP);
+        primary_ = button(L"Перевірка…", ID_PRIMARY);
+        layout();
+        SetTimer(window_, 1, 33, nullptr);
+    }
+
+    void layout() {
+        float w = width(), h = height();
+        MoveWindow(settingsButton_, pixels(w - 220), pixels(18), pixels(116), pixels(32), TRUE);
+        MoveWindow(minButton_, pixels(w - 92), pixels(18), pixels(32), pixels(32), TRUE);
+        MoveWindow(closeButton_, pixels(w - 54), pixels(18), pixels(32), pixels(32), TRUE);
+        MoveWindow(cleanupButton_, pixels(28), pixels(h - 74), pixels(122), pixels(42), TRUE);
+        MoveWindow(primary_, pixels(w - 304), pixels(h - 76), pixels(276), pixels(46), TRUE);
+    }
+
+    void makeGraphics() {
+        if (!factory_) {
+            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.put()))) throw CoreError("Direct2D initialization failed");
+            if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                    reinterpret_cast<IUnknown**>(textFactory_.put())))) throw CoreError("DirectWrite initialization failed");
+            if (FAILED(textFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 15, L"uk-UA", normal_.put()))
+                || FAILED(textFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 12, L"uk-UA", small_.put()))
+                || FAILED(textFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 25, L"uk-UA", heading_.put()))) throw CoreError("Text initialization failed");
+        }
+        if (!target_) {
+            RECT rectangle{};
+            GetClientRect(window_, &rectangle);
+            auto properties = D2D1::RenderTargetProperties();
+            properties.dpiX = dpi_;
+            properties.dpiY = dpi_;
+            if (FAILED(factory_->CreateHwndRenderTarget(properties, D2D1::HwndRenderTargetProperties(window_,
+                    D2D1::SizeU(rectangle.right, rectangle.bottom)), target_.put()))) throw CoreError("Cannot create the render target");
+            if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), brush_.put()))) throw CoreError("Cannot create the UI brush");
+        }
+    }
+
+    void text(const std::wstring& value, IDWriteTextFormat* format, D2D1_RECT_F rect, D2D1_COLOR_F color, bool center = false) {
+        format->SetTextAlignment(center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
+        brush_->SetColor(color);
+        target_->DrawTextW(value.c_str(), static_cast<UINT32>(value.size()), format, rect, brush_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    std::wstring stateTitle() const {
+        switch (state_) {
+        case State::Detecting: return L"Перевірка установки";
+        case State::Missing: return L"Minecraft не знайдено";
+        case State::Found: return L"Minecraft знайдено";
+        case State::GameRunning: return L"Minecraft запущено";
+        case State::Checking: return L"Перевірка установки";
+        case State::Downloading: return L"Завантаження DashClient";
+        case State::Verifying: return L"Перевірка Runtime";
+        case State::Ready: return L"DashClient готовий";
+        case State::Error: return L"Помилка запуску";
+        }
+        return L"DashClient";
+    }
+
+    void paint() {
+        PAINTSTRUCT paint{};
+        BeginPaint(window_, &paint);
+        try {
+            makeGraphics();
+            target_->BeginDraw();
+            target_->Clear(D2D1::ColorF(0.047f, 0.063f, 0.059f));
+            auto w = width(), h = height();
+            brush_->SetColor(D2D1::ColorF(0.14f, 0.19f, 0.17f));
+            target_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - .5f, h - .5f), 14, 14), brush_.get());
+            brush_->SetColor(D2D1::ColorF(0.11f, 0.15f, 0.13f));
+            target_->DrawLine(D2D1::Point2F(22, 68), D2D1::Point2F(w - 22, 68), brush_.get());
+            text(L"DashClient", normal_.get(), D2D1::RectF(54, 24, 270, 48), D2D1::ColorF(.90f, .95f, .92f));
+            text(L"LOADER", small_.get(), D2D1::RectF(143, 27, 280, 48), D2D1::ColorF(.40f, .52f, .46f));
+            brush_->SetColor(D2D1::ColorF(.36f, .80f, .58f));
+            target_->DrawLine(D2D1::Point2F(28, 28), D2D1::Point2F(43, 28), brush_.get(), 3);
+            target_->DrawLine(D2D1::Point2F(43, 28), D2D1::Point2F(43, 41), brush_.get(), 3);
+            target_->DrawLine(D2D1::Point2F(43, 41), D2D1::Point2F(28, 41), brush_.get(), 3);
+            float center = w / 2;
+            float top = 125;
+            brush_->SetColor(D2D1::ColorF(.09f, .14f, .12f));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(center - 66, top - 8, center + 66, top + 102), 24, 24), brush_.get());
+            brush_->SetColor(D2D1::ColorF(.32f, .65f, .49f));
+            target_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(center - 43, top + 12, center + 43, top + 68), 6, 6), brush_.get(), 2);
+            target_->DrawLine(D2D1::Point2F(center, top + 69), D2D1::Point2F(center, top + 84), brush_.get(), 2);
+            target_->DrawLine(D2D1::Point2F(center - 21, top + 84), D2D1::Point2F(center + 21, top + 84), brush_.get(), 2);
+            brush_->SetColor(D2D1::ColorF(.18f, .38f, .26f));
+            target_->FillRectangle(D2D1::RectF(center - 14, top + 29, center + 14, top + 52), brush_.get());
+            brush_->SetColor(D2D1::ColorF(.35f, .71f, .43f));
+            target_->FillRectangle(D2D1::RectF(center - 14, top + 27, center + 14, top + 34), brush_.get());
+            text(stateTitle(), heading_.get(), D2D1::RectF(40, 251, w - 40, 292),
+                state_ == State::Error ? D2D1::ColorF(.92f, .55f, .49f) : D2D1::ColorF(.92f, .96f, .93f), true);
+            text(detail_, normal_.get(), D2D1::RectF(90, 306, w - 90, 382), D2D1::ColorF(.57f, .66f, .61f), true);
+            std::wstring installation = selected_.directory.empty() ? L"Виберіть Minecraft Fabric instance у налаштуваннях" : selected_.directory.wstring();
+            text(installation, small_.get(), D2D1::RectF(38, h - 154, w - 38, h - 126), D2D1::ColorF(.37f, .48f, .42f), true);
+            if (!runtimes_.empty()) {
+                auto java = std::find_if(runtimes_.begin(), runtimes_.end(), [](const auto& value) { return value.compatible; });
+                std::wstring runtime = java == runtimes_.end() ? L"Java: сумісний runtime не знайдено" : java->description;
+                if (installed_ && installed_->verified) runtime += L"   ·   Dash " + fromUtf8(installed_->version);
+                text(runtime, small_.get(), D2D1::RectF(38, h - 126, w - 38, h - 102), D2D1::ColorF(.45f, .59f, .51f), true);
+            }
+            if (busy_) {
+                float left = 170, right = w - 170, y = h - 184;
+                brush_->SetColor(D2D1::ColorF(.11f, .19f, .15f));
+                target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, y, right, y + 4), 2, 2), brush_.get());
+                float amount = progress_.total ? std::clamp(static_cast<float>(progress_.completed) / progress_.total, 0.f, 1.f) : .22f;
+                float start = progress_.total ? left : left + (right - left) * .65f * animation_;
+                brush_->SetColor(D2D1::ColorF(.34f, .77f, .53f));
+                target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(start, y, std::min(right, start + (right - left) * amount), y + 4), 2, 2), brush_.get());
+            }
+            brush_->SetColor(D2D1::ColorF(.11f, .15f, .13f));
+            target_->DrawLine(D2D1::Point2F(22, h - 93), D2D1::Point2F(w - 22, h - 93), brush_.get());
+            if (target_->EndDraw() == D2DERR_RECREATE_TARGET) { brush_.reset(); target_.reset(); }
+        } catch (...) {
+            FillRect(paint.hdc, &paint.rcPaint, reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        }
+        EndPaint(window_, &paint);
+    }
+
+    void drawButton(DRAWITEMSTRUCT* item) {
+        RECT rectangle = item->rcItem;
+        bool enabled = (item->itemState & ODS_DISABLED) == 0;
+        bool pressed = (item->itemState & ODS_SELECTED) != 0;
+        bool primary = item->CtlID == ID_PRIMARY;
+        COLORREF background = primary ? (enabled ? RGB(52, 111, 77) : RGB(28, 45, 35)) : RGB(20, 29, 24);
+        if (pressed && enabled) background = RGB(38, 78, 53);
+        HBRUSH fill = CreateSolidBrush(background);
+        HPEN border = CreatePen(PS_SOLID, 1, primary && enabled ? RGB(86, 151, 109) : RGB(42, 58, 48));
+        HGDIOBJ oldBrush = SelectObject(item->hDC, fill), oldPen = SelectObject(item->hDC, border);
+        RoundRect(item->hDC, rectangle.left, rectangle.top, rectangle.right, rectangle.bottom, pixels(9), pixels(9));
+        SelectObject(item->hDC, oldBrush); SelectObject(item->hDC, oldPen);
+        DeleteObject(fill); DeleteObject(border);
+        SetBkMode(item->hDC, TRANSPARENT);
+        SetTextColor(item->hDC, enabled ? RGB(223, 234, 227) : RGB(98, 119, 105));
+        auto oldFont = SelectObject(item->hDC, buttonFont_);
+        auto label = windowText(item->hwndItem);
+        DrawTextW(item->hDC, label.c_str(), static_cast<int>(label.size()), &rectangle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(item->hDC, oldFont);
+        if (item->itemState & ODS_FOCUS) { InflateRect(&rectangle, -4, -4); DrawFocusRect(item->hDC, &rectangle); }
+    }
+
+    void controls() {
+        std::wstring label;
+        bool enabled = !busy_ && processes_.empty();
+        if (busy_) label = state_ == State::Downloading ? L"Завантаження…" : L"Перевірка…";
+        else if (!processes_.empty()) { label = L"Minecraft уже запущено"; enabled = false; }
+        else if (!selected_.recognized) label = L"Вибрати Minecraft";
+        else if (!selected_.hasFabric) label = L"Відкрити лаунчер";
+        else if (installed_ && installed_->verified) {
+            label = release_ && installed_->version != release_->version ? L"Оновити DashClient" : L"Запустити DashClient";
+        } else if (!release_) label = L"Перевірити оновлення";
+        else if (cachedJar_.empty()) label = L"Завантажити DashClient";
+        else label = L"Встановити DashClient";
+        SetWindowTextW(primary_, label.c_str());
+        EnableWindow(primary_, enabled);
+        EnableWindow(settingsButton_, !busy_);
+        EnableWindow(cleanupButton_, !busy_);
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+
+    void start(Job job, std::optional<CleanupPlan> cleanup = std::nullopt) {
+        if (busy_) return;
+        if (worker_.joinable()) worker_.join();
+        busy_ = true;
+        cancelled_.store(false);
+        progress_ = {};
+        state_ = job == Job::Download ? State::Downloading : (job == Job::Install || job == Job::Verify || job == Job::Launch ? State::Verifying : State::Checking);
+        detail_ = L"Зачекайте, триває перевірка.";
+        controls();
+        Settings settings = settings_;
+        auto latest = release_;
+        auto cached = cachedJar_;
+        auto currentInstances = instances_;
+        worker_ = std::thread([this, job, settings, latest, cached, cleanup, currentInstances]() {
+            auto result = std::make_unique<WorkerResult>();
+            result->job = job;
+            result->settings = settings;
+            try {
+                Core core(paths_, releaseTrustStore(), [this](const OperationProgress& progress) {
+                    auto pointer = std::make_unique<OperationProgress>(progress);
+                    if (PostMessageW(window_, WM_PROGRESS, 0, reinterpret_cast<LPARAM>(pointer.get()))) pointer.release();
+                }, [this] { return cancelled_.load(); });
+                if (job == Job::Scan) {
+                    result->settings = core.loadSettings();
+                    result->instances = findMinecraftInstances();
+                    if (result->settings.instanceDir.empty() && !result->instances.empty())
+                        result->settings.instanceDir = result->instances.front().directory;
+                    if (result->settings.launcherPath.empty()) {
+                        auto launchers = findMinecraftLaunchers();
+                        if (!launchers.empty()) result->settings.launcherPath = launchers.front();
+                    }
+                } else result->instances = currentInstances;
+                result->selected = inspectMinecraftInstance(result->settings.instanceDir);
+                result->processes = findRunningMinecraft();
+                if (job == Job::Scan || job == Job::Check) {
+                    int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
+                    result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
+                    if (result->selected.recognized) result->installed = core.verifyInstalled(result->selected.directory);
+                }
+                if (job == Job::Scan || job == Job::Check) {
+                    try {
+                        result->release = core.discoverLatest();
+                    } catch (const std::exception& error) {
+                        if (job == Job::Check || !result->installed || !result->installed->verified) throw;
+                        result->updateWarning = fromUtf8(error.what());
+                    }
+                }
+                if ((job == Job::Scan || job == Job::Check) && result->release) {
+                    int required = std::max(result->release->requirements.javaMin, result->selected.javaMajor);
+                    int maximum = result->release->requirements.javaMax;
+                    for (auto& java : result->runtimes)
+                        java.compatible = java.x64 && java.major >= required && (maximum <= 0 || java.major <= maximum);
+                }
+                if (job == Job::Download) {
+                    if (!latest) throw CoreError("Перевірте наявність оновлень.");
+                    result->cachedJar = core.fetchRuntime(*latest);
+                } else if (job == Job::Install) {
+                    if (!latest) throw CoreError("Спочатку перевірте реліз.");
+                    if (!result->processes.empty()) throw CoreError("Закрийте Minecraft перед встановленням.");
+                    if (!result->selected.recognized || !result->selected.hasFabric)
+                        throw CoreError("Виберіть Minecraft Fabric instance.");
+                    if (result->selected.minecraftVersion != latest->requirements.minecraft)
+                        throw CoreError("Версія Minecraft не відповідає вимогам Runtime.");
+                    if (!fabricVersionAtLeast(result->selected.fabricVersion, latest->requirements.fabricLoader))
+                        throw CoreError("Версія Fabric Loader не відповідає вимогам Runtime.");
+                    auto java = findJavaRuntimes(result->selected, std::max(latest->requirements.javaMin, result->selected.javaMajor),
+                        latest->requirements.javaMax, [this] { return cancelled_.load(); });
+                    result->runtimes = java;
+                    if (std::none_of(java.begin(), java.end(), [](const auto& value) { return value.compatible; }))
+                        throw CoreError("Сумісний Java x64 runtime не знайдено. Перевірте Java у вашому лаунчері.");
+                    result->cachedJar = cached.empty() ? core.fetchRuntime(*latest) : cached;
+                    result->installed = core.installRuntime(*latest, result->cachedJar, result->selected.directory, !findRunningMinecraft().empty());
+                } else if (job == Job::Verify || job == Job::Launch) {
+                    if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
+                    result->installed = core.verifyInstalled(result->selected.directory);
+                    if (job == Job::Launch && !result->installed->verified)
+                        throw CoreError("Runtime пошкоджено або не пройшов перевірку. Перевстановіть DashClient перед запуском.");
+                } else if (job == Job::Rollback) {
+                    if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
+                    result->installed = core.rollback(result->selected.directory, !findRunningMinecraft().empty());
+                } else if (job == Job::CleanupPreview) {
+                    result->cleanup = core.previewCleanup();
+                } else if (job == Job::Cleanup) {
+                    if (!cleanup) throw CoreError("План очищення відсутній.");
+                    result->cleaned = core.clean(*cleanup);
+                }
+            } catch (const std::exception& error) {
+                result->error = fromUtf8(error.what());
+            } catch (...) {
+                result->error = L"Непередбачена помилка. Перевірте журнал DashClient.";
+            }
+            if (PostMessageW(window_, WM_RESULT, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+        });
+    }
+
+    void cleanupPreview(const CleanupPlan& plan) {
+        if (!CleanupDialog::show(window_, plan)) return;
+        std::wstring message = L"Файлів: " + std::to_wstring(plan.entries.size()) + L"\nРазом: "
+            + std::to_wstring(plan.totalBytes) + L" байтів (" + formatBytes(plan.totalBytes) + L")";
+        TASKDIALOG_BUTTON buttons[]{{IDYES, L"Очистити"}, {IDCANCEL, L"Скасувати"}};
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof(config);
+        config.hwndParent = window_;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = L"Очистка DashClient";
+        config.pszMainInstruction = L"Очистити тимчасові файли DashClient?";
+        config.pszContent = message.c_str();
+        config.cButtons = 2;
+        config.pButtons = buttons;
+        config.nDefaultButton = IDCANCEL;
+        int chosen = IDCANCEL;
+        if (SUCCEEDED(TaskDialogIndirect(&config, &chosen, nullptr, nullptr)) && chosen == IDYES) start(Job::Cleanup, plan);
+    }
+
+    void completed(std::unique_ptr<WorkerResult> result) {
+        if (worker_.joinable()) worker_.join();
+        busy_ = false;
+        if (closing_) { DestroyWindow(window_); return; }
+        if (!result->error.empty()) {
+            if (result->installed) installed_ = result->installed;
+            state_ = State::Error;
+            detail_ = result->error;
+            if (detail_.size() > 400) detail_.resize(400);
+            controls();
+            return;
+        }
+        settings_ = result->settings;
+        if (result->job == Job::Scan) instances_ = result->instances;
+        selected_ = result->selected;
+        processes_ = result->processes;
+        if (result->job == Job::Scan || result->job == Job::Check || !result->runtimes.empty()) runtimes_ = result->runtimes;
+        if (result->release) { release_ = result->release; cachedJar_.clear(); }
+        if (!result->cachedJar.empty()) cachedJar_ = result->cachedJar;
+        if (result->installed) installed_ = result->installed;
+        refreshState();
+        if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити DashClient».";
+        if (result->job == Job::Check && release_) detail_ = L"Доступна версія " + fromUtf8(release_->version) + L". Маніфест релізу перевірено.";
+        if (!result->updateWarning.empty()) detail_ = L"Локальний Runtime перевірено. Перевірка нової версії зараз недоступна.";
+        if (result->job == Job::Cleanup) {
+            cachedJar_.clear();
+            auto text = L"Видалено " + std::to_wstring(result->cleaned->deletedFiles) + L" файл(ів), " + formatBytes(result->cleaned->deletedBytes) + L".";
+            if (!result->cleaned->skipped.empty()) text += L"\nПропущено: " + std::to_wstring(result->cleaned->skipped.size()) + L". Причини наведені в журналі.";
+            MessageBoxW(window_, text.c_str(), L"Очищення завершено", MB_OK | MB_ICONINFORMATION);
+        }
+        controls();
+        if (result->job == Job::Launch) openLauncher();
+        if (result->cleanup) cleanupPreview(*result->cleanup);
+    }
+
+    void refreshState() {
+        if (!processes_.empty()) {
+            state_ = State::GameRunning;
+            detail_ = L"Гра працює. Для встановлення або оновлення закрийте Minecraft.";
+        } else if (!selected_.recognized) {
+            state_ = State::Missing;
+            detail_ = L"Запустіть гру або виберіть директорію Minecraft у налаштуваннях.";
+        } else if (!selected_.hasFabric) {
+            state_ = State::Found;
+            detail_ = L"Fabric не знайдено. Встановіть сумісний Fabric Loader у вибраний профіль.";
+        } else if (installed_ && installed_->verified) {
+            state_ = State::Ready;
+            detail_ = L"DashClient встановлено. Відкрийте обраний Fabric-профіль у вашому лаунчері.";
+        } else {
+            state_ = State::Found;
+            detail_ = L"Fabric знайдено. Перевірте оновлення та встановіть DashClient.";
+        }
+    }
+
+    void openSettings() {
+        if (busy_) return;
+        auto updated = settings_;
+        if (!SettingsDialog::show(window_, updated, instances_)) return;
+        try {
+            Core(paths_, releaseTrustStore()).saveSettings(updated);
+            settings_ = updated;
+            selected_ = inspectMinecraftInstance(settings_.instanceDir);
+            installed_.reset();
+            release_.reset();
+            cachedJar_.clear();
+            start(Job::Verify);
+        } catch (const std::exception& error) {
+            state_ = State::Error;
+            detail_ = fromUtf8(error.what());
+            controls();
+        }
+    }
+
+    void openLauncher() {
+        processes_ = findRunningMinecraft();
+        if (!processes_.empty()) { refreshState(); controls(); return; }
+        std::wstring error;
+        if (!openMinecraftLauncher(settings_.launcherPath, error)) {
+            state_ = State::Error;
+            detail_ = error;
+        } else {
+            detail_ = L"У лаунчері виберіть Fabric instance " + selected_.directory.filename().wstring() + L" і натисніть «Грати».";
+        }
+        controls();
+    }
+
+    void primary() {
+        if (busy_) return;
+        processes_ = findRunningMinecraft();
+        if (!processes_.empty()) { refreshState(); controls(); return; }
+        if (!selected_.recognized) { openSettings(); return; }
+        if (!selected_.hasFabric || (installed_ && installed_->verified && (!release_ || installed_->version == release_->version))) {
+            if (settings_.launcherPath.empty()) {
+                openSettings();
+                return;
+            }
+            if (selected_.hasFabric) start(Job::Launch);
+            else openLauncher();
+            return;
+        }
+        if (!release_) start(Job::Check);
+        else if (cachedJar_.empty()) start(Job::Download);
+        else start(Job::Install);
+    }
+
+    LRESULT dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
+        switch (message) {
+        case WM_CREATE: createControls(); return 0;
+        case WM_PAINT: paint(); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_DRAWITEM: drawButton(reinterpret_cast<DRAWITEMSTRUCT*>(lparam)); return TRUE;
+        case WM_NCHITTEST: {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(window_, &point);
+            if (point.y < pixels(66) && point.x < pixels(width() - 228)) return HTCAPTION;
+            return HTCLIENT;
+        }
+        case WM_SIZE:
+            if (target_) target_->Resize(D2D1::SizeU(LOWORD(lparam), HIWORD(lparam)));
+            layout();
+            InvalidateRect(window_, nullptr, FALSE);
+            return 0;
+        case WM_DPICHANGED: {
+            dpi_ = static_cast<float>(HIWORD(wparam));
+            if (buttonFont_) DeleteObject(buttonFont_);
+            buttonFont_ = CreateFontW(-pixels(14), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+            if (target_) target_->SetDpi(dpi_, dpi_);
+            RECT* suggested = reinterpret_cast<RECT*>(lparam);
+            SetWindowPos(window_, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            layout();
+            return 0;
+        }
+        case WM_TIMER:
+            animation_ += .035f;
+            if (animation_ > 1) animation_ = 0;
+            if (busy_) InvalidateRect(window_, nullptr, FALSE);
+            else if (++idleTicks_ >= 45) {
+                idleTicks_ = 0;
+                auto running = findRunningMinecraft();
+                bool changed = running.empty() != processes_.empty();
+                processes_ = std::move(running);
+                if (changed) { refreshState(); controls(); }
+            }
+            return 0;
+        case WM_COMMAND:
+            switch (LOWORD(wparam)) {
+            case ID_PRIMARY: primary(); break;
+            case ID_SETTINGS: openSettings(); break;
+            case ID_CLEANUP: start(Job::CleanupPreview); break;
+            case ID_MINIMIZE: ShowWindow(window_, SW_MINIMIZE); break;
+            case ID_CLOSE: SendMessageW(window_, WM_CLOSE, 0, 0); break;
+            case ID_VERIFY: start(Job::Check); break;
+            case ID_ROLLBACK:
+                if (MessageBoxW(window_, L"Повернути попередню перевірену версію DashClient?", L"Відкат Runtime", MB_OKCANCEL | MB_ICONQUESTION) == IDOK)
+                    start(Job::Rollback);
+                break;
+            case ID_LOGS: showFolder(paths_.logs); break;
+            }
+            return 0;
+        case WM_PROGRESS: {
+            std::unique_ptr<OperationProgress> value(reinterpret_cast<OperationProgress*>(lparam));
+            progress_ = *value;
+            if (value->stage.find("download") != std::string::npos) state_ = State::Downloading;
+            else if (value->stage.find("verify") != std::string::npos || value->stage.find("install") != std::string::npos) state_ = State::Verifying;
+            if (!value->message.empty()) detail_ = fromUtf8(value->message);
+            controls();
+            return 0;
+        }
+        case WM_RESULT: completed(std::unique_ptr<WorkerResult>(reinterpret_cast<WorkerResult*>(lparam))); return 0;
+        case WM_CLOSE:
+            if (busy_) {
+                closing_ = true;
+                cancelled_.store(true);
+                detail_ = L"Завершуємо поточну операцію…";
+                controls();
+            } else DestroyWindow(window_);
+            return 0;
+        case WM_DESTROY:
+            KillTimer(window_, 1);
+            PostQuitMessage(0);
+            return 0;
+        }
+        return DefWindowProcW(window_, message, wparam, lparam);
+    }
+    int idleTicks_ = 0;
+};
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
+    InitCommonControlsEx(&common);
+    HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int result = 1;
+    try {
+        auto dataRoot = dash::localDataRoot();
+        int count = 0;
+        LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (args) {
+            for (int i = 1; i < count; ++i) {
+                if (std::wstring_view(args[i]) == L"--data-dir" && i + 1 < count) {
+                    fs::path path(args[++i]);
+                    if (!path.is_absolute() || path == path.root_path()) {
+                        LocalFree(args);
+                        throw std::runtime_error("The data directory must be an absolute, dedicated DashClient folder.");
+                    }
+                    dataRoot = path.lexically_normal();
+                }
+            }
+            LocalFree(args);
+        }
+        Application application(instance, dataRoot);
+        result = application.run(show);
+    } catch (const std::exception& error) {
+        auto message = dash::fromUtf8(error.what());
+        MessageBoxW(nullptr, message.c_str(), L"DashClient Loader", MB_OK | MB_ICONERROR);
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return result;
+}

@@ -8,6 +8,8 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.util.StringDecomposer;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -31,6 +33,17 @@ final class DashHud {
     private static UUID healthTarget;
     private static long healthTime;
     private static float displayedHealth;
+    private static final Identifier WATERMARK_LOGO = Identifier.fromNamespaceAndPath(
+            "dash-client", "textures/gui/watermark_logo.png");
+    private static long watermarkTime;
+    private static float watermarkFade;
+    private static String watermarkName = "";
+    private static String watermarkPing = "";
+    private static String watermarkFps = "";
+    private static int sampledWatermarkPing = Integer.MIN_VALUE;
+    private static int sampledWatermarkFps = Integer.MIN_VALUE;
+    private static int sampledWatermarkWidth = 180;
+    private static Font watermarkFont;
 
     private DashHud() {
     }
@@ -65,11 +78,75 @@ final class DashHud {
         int text = HudSettings.textColor(textColor());
         DashShape.fill(graphics, x + 6, y + 4, x + 18, y + 16, 3,
                 HudSettings.color(HudSettings.shade(.22F)));
-        graphics.fill(x + 9, y + 7, x + 15, y + 8, accent);
-        graphics.fill(x + 8, y + 10, x + 16, y + 11, text);
-        graphics.fill(x + 9, y + 13, x + 15, y + 14, secondary);
-        graphics.drawString(font, "DASH CLIENT", x + 23, y + 6, text, false);
+        DashDashboardIcons.draw(graphics, DashDashboardScreen.Icon.DASH, x + 7, y + 5, accent);
+        DashUIRenderer.drawString(graphics, font, "DASH CLIENT", x + 23, y + 6, text, false);
         DashShape.fill(graphics, x + 95, y + 8, x + 99, y + 12, 2, secondary);
+    }
+
+    static void drawWatermark(GuiGraphics graphics, Minecraft client) {
+        if (client.player == null || client.level == null || client.options.hideGui || SaveMode.isPaused()) {
+            watermarkFade = 0;
+            watermarkTime = 0;
+            return;
+        }
+        long now = System.nanoTime();
+        float target = DashHudLayout.enabled(DashHudLayout.Widget.WATERMARK) ? 1 : 0;
+        float elapsed = watermarkTime == 0 ? 0 : Math.min(.1F, (now - watermarkTime) * 1.0e-9F);
+        watermarkTime = now;
+        watermarkFade += (target - watermarkFade) * (1 - (float) Math.exp(-elapsed * 13));
+        if (watermarkFade < .005F) return;
+
+        Font font = DashTypography.font(client.font);
+        String name = NameProtect.isEnabled() ? "Dash Player" : client.getUser().getName();
+        var playerInfo = client.getConnection() == null ? null : client.getConnection().getPlayerInfo(client.player.getUUID());
+        int ping = HudSettings.watermarkPing() ? (playerInfo == null ? 0 : Math.max(0, playerInfo.getLatency())) : -1;
+        int fps = HudSettings.watermarkFps() ? Math.max(0, client.getFps()) : -1;
+        if (font != watermarkFont || !name.equals(watermarkName) || ping != sampledWatermarkPing || fps != sampledWatermarkFps) {
+            watermarkFont = font;
+            watermarkName = name;
+            sampledWatermarkPing = ping;
+            sampledWatermarkFps = fps;
+            watermarkPing = ping < 0 ? "" : ping + " ms";
+            watermarkFps = fps < 0 ? "" : fps + " FPS";
+            sampledWatermarkWidth = 58 + DashUIRenderer.width(font, name) + 14;
+            if (ping >= 0) sampledWatermarkWidth += 16 + DashUIRenderer.width(font, watermarkPing);
+            if (fps >= 0) sampledWatermarkWidth += 16 + DashUIRenderer.width(font, watermarkFps);
+            sampledWatermarkWidth = Math.max(260, sampledWatermarkWidth);
+        }
+        DashHudLayout.beginWatermark(graphics, sampledWatermarkWidth, 25, HudSettings.scale());
+        try {
+            int textColor = watermarkColor(0xFFF3F2FC);
+            Dash2DRenderer.glow(graphics, 0, 0, sampledWatermarkWidth, 25, 12, 5, watermarkColor(0x326B5DFF));
+            DashShape.frame(graphics, 0, 0, sampledWatermarkWidth, 25, 12,
+                    watermarkColor(0x526D83CB), watermarkColor(0xD3151728));
+            graphics.blit(RenderPipelines.GUI_TEXTURED, WATERMARK_LOGO, 8, 4, 0, 0, 18, 18,
+                    1254, 1254, 1254, 1254, watermarkColor(0xFFFFFFFF));
+            if (NameProtect.isEnabled()) {
+                DashShape.fill(graphics, 40, 8, 51, 19, 3, watermarkColor(0xFF464B75));
+                DashShape.fill(graphics, 43, 9, 48, 14, 2, watermarkColor(0xFFC7CEEC));
+                DashShape.fill(graphics, 41, 15, 50, 19, 2, watermarkColor(0xFF929DCA));
+            } else {
+                PlayerFaceRenderer.draw(graphics, client.player.getSkin(), 39, 6, 14, watermarkColor(0xFFFFFFFF));
+            }
+            DashUIRenderer.drawString(graphics, font, watermarkName, 58, 9, textColor, false);
+            int x = sampledWatermarkWidth - 14;
+            if (fps >= 0) {
+                x -= DashUIRenderer.width(font, watermarkFps);
+                DashUIRenderer.drawString(graphics, font, watermarkFps, x, 9, textColor, false);
+                x -= 16;
+            }
+            if (ping >= 0) {
+                x -= DashUIRenderer.width(font, watermarkPing);
+                DashUIRenderer.drawString(graphics, font, watermarkPing, x, 9, textColor, false);
+            }
+        } finally {
+            DashHudLayout.end(graphics);
+        }
+    }
+
+    private static int watermarkColor(int color) {
+        int tinted = HudSettings.color(color);
+        return Math.round((tinted >>> 24) * watermarkFade) << 24 | tinted & 0xFFFFFF;
     }
 
     static void drawMetric(GuiGraphics graphics, Font vanillaFont, int x, int y,
@@ -77,17 +154,17 @@ final class DashHud {
         Font font = DashTypography.font(vanillaFont);
         panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
         String compactValue = fit(font, value, (WIDTH - 12) * 2 / 3);
-        int valueX = x + WIDTH - 6 - font.width(compactValue);
-        graphics.drawString(font, fit(font, label, valueX - x - 10),
+        int valueX = x + WIDTH - 6 - DashUIRenderer.width(font, compactValue);
+        DashUIRenderer.drawString(graphics, font, fit(font, label, valueX - x - 10),
                 x + 6, y + 3, HudSettings.textColor(mutedColor()), false);
-        graphics.drawString(font, compactValue, valueX, y + 3,
+        DashUIRenderer.drawString(graphics, font, compactValue, valueX, y + 3,
                 HudSettings.textColor(valueColor(valueTint)), false);
     }
 
     static void drawKeys(GuiGraphics graphics, Minecraft client, int x, int y) {
         Font font = DashTypography.font(client.font);
         panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
-        graphics.drawString(font, text("Рух", "Движ.", "Move"), x + 6, y + 3,
+        DashUIRenderer.drawString(graphics, font, text("Рух", "Движ.", "Move"), x + 6, y + 3,
                 HudSettings.textColor(mutedColor()), false);
         drawKey(graphics, font, x + 44, y, "W", client.options.keyUp.isDown());
         drawKey(graphics, font, x + 58, y, "A", client.options.keyLeft.isDown());
@@ -98,7 +175,7 @@ final class DashHud {
     private static void drawKey(GuiGraphics graphics, Font font, int x, int y, String label, boolean pressed) {
         int surface = pressed && HudSettings.isObsidian() ? 0xFF174554 : HudSettings.shade(pressed ? .34F : .10F);
         DashShape.fill(graphics, x, y + 2, x + 12, y + 11, 3, HudSettings.color(surface));
-        graphics.drawString(font, label, x + (12 - font.width(label)) / 2, y + 3,
+        DashUIRenderer.drawString(graphics, font, label, x + (12 - DashUIRenderer.width(font, label)) / 2, y + 3,
                 HudSettings.textColor(pressed ? HudSettings.secondary() : mutedColor()), false);
     }
 
@@ -184,16 +261,16 @@ final class DashHud {
         } else {
             String initial = name.isBlank() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1));
             DashShape.fill(graphics, 6, 6, 28, 28, 4, HudSettings.color(HudSettings.shade(.20F)));
-            graphics.drawString(font, initial, 17 - font.width(initial) / 2, 13,
+            DashUIRenderer.drawString(graphics, font, initial, 17 - DashUIRenderer.width(font, initial) / 2, 13,
                     HudSettings.color(HudSettings.accent()), false);
         }
         float health = Math.max(0.0F, target.getHealth());
         int tenths = Math.round(health * 10);
         String amount = tenths % 10 == 0 ? Integer.toString(tenths / 10) : Float.toString(tenths / 10.0F);
         String hp = fit(font, amount + " HP", 60);
-        int hpX = TARGET_WIDTH - 7 - font.width(hp);
-        graphics.drawString(font, fit(font, name, hpX - 38), 34, 6, HudSettings.textColor(textColor()), false);
-        graphics.drawString(font, hp, hpX, 6, HudSettings.textColor(textColor()), false);
+        int hpX = TARGET_WIDTH - 7 - DashUIRenderer.width(font, hp);
+        DashUIRenderer.drawString(graphics, font, fit(font, name, hpX - 38), 34, 6, HudSettings.textColor(textColor()), false);
+        DashUIRenderer.drawString(graphics, font, hp, hpX, 6, HudSettings.textColor(textColor()), false);
 
         int gearX = 34;
         for (EquipmentSlot slot : TARGET_EQUIPMENT) {
@@ -210,10 +287,10 @@ final class DashHud {
             graphics.fill(6, TARGET_HEIGHT, TARGET_WIDTH - 6, TARGET_HEIGHT + 1, HudSettings.color(divider));
             drawSmallItem(graphics, target, activity, 7, TARGET_HEIGHT + 2);
             String label = usingItem ? text("Використовує", "Использует", "Using") : text("Щойно", "Недавно", "Recent");
-            int nameX = 23 + font.width(label);
+            int nameX = 23 + DashUIRenderer.width(font, label);
             String itemName = StringDecomposer.getPlainText(NameProtect.mask(activity.getHoverName()));
-            graphics.drawString(font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
-            graphics.drawString(font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
+            DashUIRenderer.drawString(graphics, font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
+            DashUIRenderer.drawString(graphics, font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
                     HudSettings.textColor(textColor()), false);
         }
     }
@@ -243,9 +320,20 @@ final class DashHud {
     }
 
     static String fit(Font font, String text, int width) {
-        if (font.width(text) <= width) return text;
-        int ellipsisWidth = font.width("…");
-        return width < ellipsisWidth ? "" : font.plainSubstrByWidth(text, width - ellipsisWidth) + "…";
+        if (DashUIRenderer.width(font, text) <= width) return text;
+        if (DashUIRenderer.width(font, "…") > width) return "";
+        int lower = 0;
+        int upper = text.codePointCount(0, text.length());
+        while (lower < upper) {
+            int count = (lower + upper + 1) >>> 1;
+            int end = text.offsetByCodePoints(0, count);
+            if (DashUIRenderer.width(font, text.substring(0, end) + "…") <= width) {
+                lower = count;
+            } else {
+                upper = count - 1;
+            }
+        }
+        return text.substring(0, text.offsetByCodePoints(0, lower)) + "…";
     }
 
     private static float smoothHealth(UUID target, float fraction) {

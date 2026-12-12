@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DashClient signed runtime manifest",
+  "type": "object",
+  "required": ["schema", "version", "sourceCommit", "releaseSequence", "publishedAt", "expiresAt", "requirements", "runtime", "dependencies"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": 1},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "sourceCommit": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "releaseSequence": {"type": "integer", "minimum": 1},
+    "publishedAt": {"type": "string", "format": "date-time"},
+    "expiresAt": {"type": "string", "format": "date-time"},
+    "requirements": {
+      "type": "object", "additionalProperties": false,
+      "required": ["minecraft", "fabricLoader", "javaMin", "javaMax", "architecture"],
+      "properties": {
+        "minecraft": {"const": "1.21.11"}, "fabricLoader": {"type": "string"},
+        "javaMin": {"type": "integer", "minimum": 21}, "javaMax": {"type": "integer", "minimum": 21},
+        "architecture": {"const": "x64"}
+      }
+    },
+    "runtime": {"$ref": "#/$defs/artifact"},
+    "dependencies": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/artifact"}}
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "file", "url", "size", "sha256"],
+      "properties": {
+        "role": {"enum": ["runtime", "fabric-api"]},
+        "file": {"type": "string", "pattern": "^[A-Za-z0-9._+-]+\\.jar$"},
+        "url": {"type": "string", "pattern": "^https://github\\.com/DashCEO/dash-client-private/releases/download/"},
+        "size": {"type": "integer", "minimum": 1, "maximum": 209715200},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "optional": {"type": "boolean"}
+      }
+    }
+  }
+}

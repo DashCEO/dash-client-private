@@ -450,7 +450,7 @@ class Store:
     def pending_deliveries(self, now=None):
         rows = self.db.execute(
             "SELECT user_id,chat_id,document_sent,repair_sent,instructions_sent FROM entitlements "
-            "WHERE (document_sent=0 OR repair_sent=0 OR instructions_sent=0) AND retry_at<=? "
+            "WHERE (document_sent=0 OR instructions_sent=0) AND retry_at<=? "
             "ORDER BY retry_at,user_id LIMIT 50",
             (self._now(now),),
         ).fetchall()

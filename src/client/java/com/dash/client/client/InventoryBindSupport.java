@@ -97,7 +97,8 @@ final class InventoryBindSupport {
                 && client.gameMode != null && client.getConnection() != null && client.screen == null
                 && client.getOverlay() == null && !client.isPaused() && !SaveMode.isPaused()
                 && client.isWindowActive() && player.containerMenu == player.inventoryMenu
-                && player.inventoryMenu.getCarried().isEmpty() && !AutoBuy.isEnabled() && !AutoSell.isEnabled();
+                && player.inventoryMenu.getCarried().isEmpty() && !AutoBuy.isEnabled() && !AutoSell.isEnabled()
+                && !WardenModule.isRunning();
     }
 
     static boolean busy(Minecraft client) {
@@ -105,7 +106,7 @@ final class InventoryBindSupport {
     }
 
     static boolean reservationActive(Minecraft client) {
-        return SwapBind.serializing(client)
+        return WardenModule.isRunning() || SwapBind.serializing(client)
                 || reservedPlayer != null && reservedPlayer == client.player && System.nanoTime() < reserveUntil;
     }
 

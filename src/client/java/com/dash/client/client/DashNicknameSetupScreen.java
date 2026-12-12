@@ -92,7 +92,7 @@ final class DashNicknameSetupScreen extends Screen {
         input.setHint(label);
 
         int saveWidth = (contentWidth - 6) * 2 / 3;
-        Button save = addRenderableWidget(Button.builder(Component.literal(text(
+        Button save = addRenderableWidget(DashButton.create(Component.literal(text(
                         "Зберегти й перезапустити", "Сохранить и перезапустить", "Save and restart")),
                         button -> saveNickname())
                 .bounds(contentX, top + 80, saveWidth, 20).build());
@@ -106,7 +106,7 @@ final class DashNicknameSetupScreen extends Screen {
         String dismissLabel = parent == null
                 ? text("Вийти", "Выйти", "Quit")
                 : text("Скасувати", "Отмена", "Cancel");
-        addRenderableWidget(Button.builder(Component.literal(dismissLabel), button -> onClose())
+        addRenderableWidget(DashButton.create(Component.literal(dismissLabel), button -> onClose())
                 .bounds(contentX + saveWidth + 6, top + 80, contentWidth - saveWidth - 6, 20).build());
         setInitialFocus(input);
     }
@@ -145,11 +145,11 @@ final class DashNicknameSetupScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         DashAppearance.drawPanel(graphics, left, top, left + panelWidth, top + PANEL_HEIGHT,
                 DashAppearance.background(), true);
-        graphics.drawCenteredString(font, title, width / 2, top + 12, 0xFFFFFFFF);
+        DashUIRenderer.drawCenteredString(graphics, font, title.getString(), width / 2, top + 12, 0xFFFFFFFF);
         String status = saveFailed
                 ? text("Не вдалося зберегти нік", "Не удалось сохранить ник", "Could not save the nickname")
                 : text("3–16 символів · A–Z, 0–9, _", "3–16 символов · A–Z, 0–9, _", "3–16 characters · A–Z, 0–9, _");
-        graphics.drawCenteredString(font, status, width / 2, top + 63, saveFailed ? 0xFFFF9292 : 0xFFA6B8CE);
+        DashUIRenderer.drawCenteredString(graphics, font, status, width / 2, top + 63, saveFailed ? 0xFFFF9292 : 0xFFA6B8CE);
         super.render(graphics, mouseX, mouseY, delta);
     }
 

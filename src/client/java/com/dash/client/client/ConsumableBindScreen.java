@@ -63,7 +63,7 @@ final class ConsumableBindScreen extends InventoryBindSettingsScreen {
     }
 
     @Override protected void drawRuleLabels(GuiGraphics graphics) {
-        graphics.drawString(font, delayLabel(), left + 12, top + 109, 0xFFD6CEE5, false);
+        DashUIRenderer.drawString(graphics, font, delayLabel(), left + 12, top + 109, 0xFFD6CEE5, false);
     }
 
     @Override protected void ruleSelected() { delayDraft = null; }
