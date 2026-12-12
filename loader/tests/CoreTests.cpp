@@ -1,0 +1,241 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+#include "dash/Core.h"
+#include "dash/ReleaseTrust.h"
+#include <nlohmann/json.hpp>
+#include <miniz.h>
+#include <array>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using Json = nlohmann::json;
+namespace fs = std::filesystem;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+void rejects(const std::function<void()>& operation, const char* message) {
+    bool rejected = false;
+    try { operation(); } catch (const std::exception&) { rejected = true; }
+    require(rejected, message);
+}
+void write(const fs::path& file, const std::string& text) {
+    fs::create_directories(file.parent_path());
+    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    output << text;
+    require(output.good(), "test fixture write failed");
+}
+std::string hex(const unsigned char* data, std::size_t count) {
+    constexpr char chars[] = "0123456789abcdef";
+    std::string out;
+    for (std::size_t i = 0; i < count; ++i) { out += chars[data[i] >> 4]; out += chars[data[i] & 15]; }
+    return out;
+}
+std::vector<unsigned char> unhex(const std::string& data) {
+    std::vector<unsigned char> out;
+    for (std::size_t i = 0; i < data.size(); i += 2) out.push_back(static_cast<unsigned char>(std::stoul(data.substr(i, 2), nullptr, 16)));
+    return out;
+}
+class Signer {
+public:
+    Signer() {
+        require(BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) >= 0, "CNG unavailable");
+        require(BCryptGenerateKeyPair(algorithm_, &key_, 256, 0) >= 0, "keypair generation failed");
+        require(BCryptFinalizeKeyPair(key_, 0) >= 0, "keypair finalization failed");
+        DWORD bytes = 0;
+        require(BCryptExportKey(key_, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &bytes, 0) >= 0, "key export failed");
+        std::vector<unsigned char> blob(bytes);
+        require(BCryptExportKey(key_, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob.data(), bytes, &bytes, 0) >= 0, "public key export failed");
+        trust = {{"test-key", hex(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), 64)}};
+    }
+    ~Signer() { if (key_) BCryptDestroyKey(key_); if (algorithm_) BCryptCloseAlgorithmProvider(algorithm_, 0); }
+    std::string signature(const std::string& manifest) const {
+        auto digest = unhex(dash::Core::sha256Bytes(manifest));
+        std::array<unsigned char, 64> raw{};
+        DWORD bytes = 0;
+        require(BCryptSignHash(key_, nullptr, digest.data(), static_cast<ULONG>(digest.size()), raw.data(),
+            static_cast<ULONG>(raw.size()), &bytes, 0) >= 0 && bytes == raw.size(), "signing failed");
+        DWORD length = 0;
+        require(CryptBinaryToStringA(raw.data(), static_cast<DWORD>(raw.size()), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &length), "base64 failed");
+        std::string encoded(length, '\0');
+        require(CryptBinaryToStringA(raw.data(), static_cast<DWORD>(raw.size()), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, encoded.data(), &length), "base64 failed");
+        while (!encoded.empty() && encoded.back() == '\0') encoded.pop_back();
+        return Json{{"schema", 1}, {"keyId", "test-key"}, {"algorithm", "ECDSA-P256-SHA256"}, {"signature", encoded}}.dump();
+    }
+    dash::TrustStore trust;
+private:
+    BCRYPT_ALG_HANDLE algorithm_ = nullptr;
+    BCRYPT_KEY_HANDLE key_ = nullptr;
+};
+
+void jar(const fs::path& file, const std::string& version, const std::string& mod = "dash-client") {
+    fs::create_directories(file.parent_path());
+    mz_zip_archive archive{};
+    auto path = file.string();
+    require(mz_zip_writer_init_file(&archive, path.c_str(), 0) != 0, "cannot create test jar");
+    std::string metadata = Json{{"schemaVersion", 1}, {"id", mod}, {"version", version},
+        {"depends", {{"minecraft", "1.21.11"}, {"fabricloader", ">=0.19.5"}, {"java", ">=21"}}}}.dump();
+    bool added = mz_zip_writer_add_mem(&archive, "fabric.mod.json", metadata.data(), metadata.size(), MZ_BEST_SPEED) != 0;
+    bool finalized = added && mz_zip_writer_finalize_archive(&archive);
+    mz_zip_writer_end(&archive);
+    require(finalized, "cannot finalize test jar");
+}
+
+Json manifest(const fs::path& jarPath, const std::string& version, int sequence) {
+    return Json{
+        {"schema", 1}, {"version", version}, {"releaseSequence", sequence},
+        {"publishedAt", "2026-12-12T00:00:00Z"}, {"expiresAt", "2099-12-31T23:59:59Z"},
+        {"sourceCommit", std::string(40, 'a')},
+        {"requirements", {{"minecraft", "1.21.11"}, {"fabricLoader", "0.19.5"}, {"javaMin", 21}, {"javaMax", 25}, {"architecture", "x64"}}},
+        {"runtime", {{"role", "runtime"}, {"file", "dash-client-" + version + ".jar"},
+            {"url", "https://github.com/DashCEO/dash-client-private/releases/download/v" + version + "/dash-client-" + version + ".jar"},
+            {"size", fs::file_size(jarPath)}, {"sha256", dash::Core::sha256File(jarPath)}}},
+        {"dependencies", Json::array()}
+    };
+}
+
+int run() {
+    std::array<unsigned char, 8> bytes{};
+    require(BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0, "RNG failed");
+    fs::path temporary = fs::temp_directory_path() / ("dash-core-tests-" + hex(bytes.data(), bytes.size()));
+    fs::create_directories(temporary);
+    Signer signer;
+    dash::Core core(dash::AppPaths::under(temporary / "data"), signer.trust);
+    auto one = temporary / "fixtures" / "dash-client-1.0.33.jar";
+    auto two = temporary / "fixtures" / "dash-client-1.0.34.jar";
+    jar(one, "1.0.33"); jar(two, "1.0.34");
+    auto first = manifest(one, "1.0.33", 1033);
+    auto second = manifest(two, "1.0.34", 1034);
+    auto release = core.verifyRelease(first.dump(), signer.signature(first.dump()));
+    require(release.version == "1.0.33", "signed release was not read");
+    require(dash::Core::sha256Bytes("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA256 vector failed");
+    auto invalidSignature = signer.signature(first.dump());
+    rejects([&] { core.verifyRelease(first.dump() + " ", invalidSignature); }, "modified manifest accepted");
+    auto unknown = Json::parse(invalidSignature); unknown["keyId"] = "unknown";
+    rejects([&] { core.verifyRelease(first.dump(), unknown.dump()); }, "unknown key accepted");
+    auto invalid = first;
+    invalid["expiresAt"] = "2000-01-01T00:00:00Z";
+    rejects([&] { core.verifyRelease(invalid.dump(), signer.signature(invalid.dump())); }, "expired manifest accepted");
+    invalid = first; invalid["runtime"]["url"] = "http://github.com/file.jar";
+    rejects([&] { core.verifyRelease(invalid.dump(), signer.signature(invalid.dump())); }, "HTTP artifact accepted");
+    invalid = first; invalid["runtime"]["file"] = "../another.jar";
+    rejects([&] { core.verifyRelease(invalid.dump(), signer.signature(invalid.dump())); }, "traversal artifact accepted");
+    invalid = first; invalid["runtime"]["size"] = -1;
+    rejects([&] { core.verifyRelease(invalid.dump(), signer.signature(invalid.dump())); }, "negative size accepted");
+    std::string duplicate = first.dump();
+    duplicate.insert(1, "\"schema\":1,");
+    rejects([&] { core.verifyRelease(duplicate, signer.signature(duplicate)); }, "duplicate JSON key accepted");
+    require(dash::Core::inspectJar(one, "dash-client", "1.0.33") == "1.0.33", "JAR version check failed");
+    rejects([&] { dash::Core::inspectJar(one, "another-mod"); }, "wrong module ID accepted");
+    rejects([&] { dash::Core::inspectJar(one, "dash-client", "1.0.34"); }, "wrong module version accepted");
+
+    fs::path instance = temporary / "instance";
+    fs::create_directories(instance / "mods");
+    write(instance / "mods" / "third-party.jar", "unrelated bytes");
+    auto unrelatedHash = dash::Core::sha256File(instance / "mods" / "third-party.jar");
+    rejects([&] { core.installRuntime(release, one, instance, true); }, "live game install accepted");
+    auto installed = core.installRuntime(release, one, instance, false);
+    require(installed.verified && installed.version == "1.0.33", "initial install failed");
+    auto repeated = core.installRuntime(release, one, instance, false);
+    require(repeated.verified, "idempotent install failed");
+    auto release2 = core.verifyRelease(second.dump(), signer.signature(second.dump()));
+    auto updated = core.installRuntime(release2, two, instance, false);
+    require(updated.verified && updated.version == "1.0.34" && updated.canRollback, "update failed");
+    auto recordPath = fs::directory_iterator(core.paths().root / "installations")->path();
+    Json interrupted;
+    {
+        std::ifstream stored(recordPath);
+        stored >> interrupted;
+    }
+    interrupted["pending"] = Json{{"operation", "simulated-rollback-interruption"},
+        {"recovery", interrupted.at("previous").at("recovery")}, {"new", interrupted.at("current")},
+        {"recoveryState", interrupted.at("previous").at("state")}, {"clearPrevious", true}};
+    write(recordPath, interrupted.dump());
+    rejects([&] { core.verifyInstalled(instance); }, "interrupted transaction was reported as ready");
+    auto repairedInterruption = core.installRuntime(release2, two, instance, false);
+    require(repairedInterruption.verified && repairedInterruption.version == "1.0.34", "interrupted transaction repair failed");
+    auto restored = core.rollback(instance, false);
+    require(restored.verified && restored.version == "1.0.33", "rollback failed");
+    require(dash::Core::sha256File(instance / "mods" / "third-party.jar") == unrelatedHash, "third party file changed");
+    write(instance / "mods" / "dash-client.jar", "corrupt artifact");
+    rejects([&] { core.verifyInstalled(instance); }, "corrupt runtime accepted");
+    installed = core.installRuntime(release, one, instance, false);
+    require(installed.verified, "repair failed");
+    dash::Settings settings{instance, {}, "uk"};
+    core.saveSettings(settings);
+    require(core.loadSettings().instanceDir == instance, "settings did not persist");
+
+    const auto paths = core.paths();
+    auto partial = paths.downloads / "abandoned.part";
+    auto active = paths.downloads / "active.part";
+    auto changed = paths.downloads / "changed.part";
+    write(partial, "remove me");
+    write(active, "still active");
+    write(changed, "old bytes");
+    write(paths.logs / "important.log", "keep log");
+    write(paths.staging / "settings.json", "keep settings");
+    write(paths.staging / "runtime.jar", "keep runtime");
+    Json owned = {{"schema", 1}, {"files", {
+        {"downloads/abandoned.part", {{"id", "one"}, {"category", "download"}}},
+        {"downloads/active.part", {{"id", "two"}, {"category", "download"}}},
+        {"downloads/changed.part", {{"id", "three"}, {"category", "download"}}},
+        {"logs/important.log", {{"id", "forged"}, {"category", "download"}}},
+        {"staging/settings.json", {{"id", "forged"}, {"category", "staging"}}},
+        {"staging/runtime.jar", {{"id", "forged"}, {"category", "staging"}}},
+        {"../outside.part", {{"id", "forged"}, {"category", "download"}}}
+    }}};
+    write(paths.root / "temporary-ownership.json", owned.dump());
+    HANDLE activeHandle = CreateFileW(active.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(activeHandle != INVALID_HANDLE_VALUE, "active-file fixture failed");
+    auto plan = core.previewCleanup();
+    require(plan.entries.size() == 2, "cleanup preview included protected or active files");
+    write(changed, "new bytes");
+    auto cleaned = core.clean(plan);
+    CloseHandle(activeHandle);
+    require(cleaned.deletedFiles == 1 && !fs::exists(partial) && fs::exists(changed), "cleanup identity recheck failed");
+    require(fs::exists(active) && fs::exists(paths.logs / "important.log") && fs::exists(paths.staging / "settings.json")
+        && fs::exists(paths.staging / "runtime.jar") && fs::exists(instance / "mods" / "dash-client.jar"), "cleanup removed a protected file");
+    require(core.verifyInstalled(instance).verified, "cleanup damaged installed runtime");
+    write(paths.root / "trusted-release-state.json", Json{{"schema", 1}, {"sequence", 9999},
+        {"version", "9.9.9"}, {"manifestSha256", std::string(64, 'a')}}.dump());
+    rejects([&] { core.installRuntime(release, one, instance, false); }, "older signed release bypassed anti-replay state");
+
+    std::cout << "PASS core crypto, strict manifests, JAR identity, install/idempotency/update/rollback/repair/interrupted recovery, settings, cleanup ownership/identity/active files, anti-replay\n";
+    std::cout << "Fixture directory: " << temporary.string() << "\n";
+    // Preserve test output for audit. Only the test runner owns this temporary directory.
+    return 0;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 4 && std::string(argv[1]) == "--verify-release") {
+            auto read = [](const fs::path& path) {
+                std::ifstream input(path, std::ios::binary);
+                require(input.good(), "cannot read real release metadata");
+                return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            };
+            auto testData = fs::temp_directory_path() / ("dash-release-check-" + std::to_string(GetCurrentProcessId()));
+            dash::Core core(dash::AppPaths::under(testData), dash::releaseTrustStore());
+            auto release = core.verifyRelease(read(fs::path(argv[2])), read(fs::path(argv[3])));
+            std::cout << "PASS actual release signature " << release.version << " " << release.runtime.sha256 << "\n";
+            return 0;
+        }
+        return run();
+    }
+    catch (const std::exception& error) {
+        std::cerr << "FAIL " << error.what() << "\n";
+        return 1;
+    }
+}

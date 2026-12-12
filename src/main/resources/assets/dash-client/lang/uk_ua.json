@@ -19,5 +19,11 @@
   "key.dash-client.consumable-bind.7": "Витратники за клавішею 7",
   "key.dash-client.consumable-bind.8": "Витратники за клавішею 8",
   "key.dash-client.marks": "Поставити крижану мітку",
-  "key.dash-client.aim-assist": "Перемкнути допомогу з прицілом"
+  "key.dash-client.aim-assist": "Перемкнути допомогу з прицілом",
+  "key.dash-client.module.trap_preview": "Прогноз трапок",
+  "key.dash-client.module.tnt_timer": "Таймер TNT",
+  "key.dash-client.module.jump_circles": "Кола стрибка",
+  "key.dash-client.module.motion_blur": "Розмиття руху",
+  "key.dash-client.module.shield_breaker": "Руйнування щита",
+  "key.dash-client.module.no_jump_delay": "Без затримки стрибка"
 }

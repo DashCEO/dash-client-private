@@ -59,7 +59,11 @@
     "NameProtectTooltipMixin",
     "NoFireEntityRendererMixin",
     "NoFireScreenEffectMixin",
-    "PlayerEspMixin"
+    "PlayerEspMixin",
+    "PortVisualEffectsMixin",
+    "JumpCirclePlayerMixin",
+    "JumpCooldownAccessor",
+    "ShieldBreakerInputMixin"
   ],
   "injectors": {
     "defaultRequire": 1

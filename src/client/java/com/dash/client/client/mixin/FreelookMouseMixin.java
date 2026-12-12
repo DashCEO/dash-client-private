@@ -22,6 +22,7 @@ abstract class FreelookMouseMixin {
     @Inject(method = "handleAccumulatedMovement()V", at = @At("HEAD"))
     private void dash$updateFreelook(CallbackInfo ci) {
         Freelook.isActive(Minecraft.getInstance());
+        DashClientClient.updateAimFrame(Minecraft.getInstance());
     }
 
     @WrapOperation(method = "turnPlayer(D)V", at = @At(value = "INVOKE",

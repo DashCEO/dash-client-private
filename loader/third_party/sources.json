@@ -1,0 +1,62 @@
+[
+  {
+    "file": "nlohmann/json.hpp",
+    "source": "https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp",
+    "sha256": "9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6"
+  },
+  {
+    "file": "nlohmann/LICENSE.MIT",
+    "source": "https://raw.githubusercontent.com/nlohmann/json/v3.11.3/LICENSE.MIT",
+    "sha256": "86b998c792894ccb911a1cb7994f7a9652894e7a094c0b5e45be2f553f45cf14"
+  },
+  {
+    "file": "miniz/miniz.h",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.h",
+    "sha256": "8033197e77c9567de66425939ab6164405e54aa3c60acf9312905d32c8cddc03"
+  },
+  {
+    "file": "miniz/miniz.c",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz.c",
+    "sha256": "d8b837863cc6536a270751893a9778c4241467d8906719ae6cb787a62fa797bc"
+  },
+  {
+    "file": "miniz/miniz_common.h",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_common.h",
+    "sha256": "8b60e76e726dfcf41a338c3a4c54c70038041a21e6314aa54fd3b7f729ea3412"
+  },
+  {
+    "file": "miniz/miniz_tdef.h",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.h",
+    "sha256": "12b09b189c27aa7d0b0ebe0be2f3021a3bab26fe7b19e9b3b6f5c4df7c21e9df"
+  },
+  {
+    "file": "miniz/miniz_tdef.c",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tdef.c",
+    "sha256": "69a1d22a01e698286a7d2a8df90884aa33b4f073e080749e1fce76c5117a5a29"
+  },
+  {
+    "file": "miniz/miniz_tinfl.h",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.h",
+    "sha256": "040aad2d9ca23c487652c150277d950be12e72c5453ae1f7c6713ed2efd16b4e"
+  },
+  {
+    "file": "miniz/miniz_tinfl.c",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_tinfl.c",
+    "sha256": "9b7edc1fab708166e10f5e90a618a91c95a91496c4692e38160fdae810c1149a"
+  },
+  {
+    "file": "miniz/miniz_zip.h",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.h",
+    "sha256": "c9343f0d251d92f3730d5fe684d4af67aa0bed25d2d1d39d5fd4746a3c63f796"
+  },
+  {
+    "file": "miniz/miniz_zip.c",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/miniz_zip.c",
+    "sha256": "7179062fdaa868d18e86ae9391fe47316ef4632c5a24fe3d3ce73d6535c7dd5c"
+  },
+  {
+    "file": "miniz/LICENSE",
+    "source": "https://raw.githubusercontent.com/richgel999/miniz/3.0.2/LICENSE",
+    "sha256": "0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3"
+  }
+]

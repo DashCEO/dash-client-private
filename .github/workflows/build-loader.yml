@@ -1,0 +1,28 @@
+name: Native Loader
+on:
+  push:
+    paths: ['loader/**', '.github/workflows/build-loader.yml']
+  pull_request:
+    paths: ['loader/**', '.github/workflows/build-loader.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release-build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure static CRT build
+        working-directory: loader
+        run: cmake --preset windows-msvc-release
+      - name: Compile
+        working-directory: loader
+        run: cmake --build --preset release
+      - name: Core safety and integrity tests
+        working-directory: loader
+        run: ctest --preset release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DashClientLoader-windows-x64
+          path: loader/build-msvc/Release/DashClientLoader.exe
+          if-no-files-found: error

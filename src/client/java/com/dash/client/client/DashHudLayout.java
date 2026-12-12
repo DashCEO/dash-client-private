@@ -80,7 +80,8 @@ public final class DashHudLayout {
         SERVER_TPS("TPS сервера", "TPS сервера", "Server TPS", 104, 13, 1.00F, .07F),
         COOLDOWNS("Перезарядка", "Перезарядки", "Cooldowns", 104, 13, 1.00F, .30F),
         TOTEMS("Тотеми", "Тотемы", "Totems", 104, 13, .00F, .58F),
-        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F);
+        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F),
+        HELPER("FT Helper", "FT Helper", "FT Helper", 180, 55, .00F, .76F);
 
         final String uk;
         final String ru;

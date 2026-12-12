@@ -215,6 +215,11 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Zoom", Zoom::reset);
         PauseManager.step("Target HUD", TargetActivity::reset);
         PauseManager.step("Target ESP", TargetEsp::clear);
+        PauseManager.step("FT Helper", com.dash.client.client.helper.FTHelper::pause);
+        PauseManager.step("TNT Timer", TntTimer::reset);
+        PauseManager.step("Jump Circles", JumpCircles::reset);
+        PauseManager.step("Motion Blur", MotionBlur::reset);
+        PauseManager.step("Shield Breaker", ShieldBreaker::reset);
         PauseManager.step("Playlist", Playlist::pauseForDash);
         PauseManager.step("Dance", Dance::stop);
         PauseManager.step("Velocity", Velocity::disable);
@@ -297,6 +302,7 @@ public class DashClientClient implements ClientModInitializer {
                             default -> "Player";
                         };
                         case COSMETICS -> "Cosmetics";
+                        case FT_HELPER -> "FT Helper";
                         default -> "Client";
                     };
                     choices.add(new DashboardModule(id, category, module::displayName, module.enabledState(),
@@ -328,6 +334,7 @@ public class DashClientClient implements ClientModInitializer {
             case COOLDOWNS -> cooldownHudEnabled;
             case TOTEMS -> totemCounterEnabled;
             case HIT_FEEDBACK -> HudSettings.hitFeedback();
+            case HELPER -> com.dash.client.client.helper.HelperConfig.get().hud();
             default -> true;
         };
     }
@@ -353,6 +360,7 @@ public class DashClientClient implements ClientModInitializer {
             case HIT_FEEDBACK -> {
                 if (HudSettings.hitFeedback() != enabled) HudSettings.toggleHitFeedback();
             }
+            case HELPER -> com.dash.client.client.helper.HelperConfig.set("hud", enabled);
             default -> {}
         }
     }
@@ -382,6 +390,14 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     static AimAssist.Settings profileAimSettings() { return AIM_ASSIST.settings(); }
+    static AimAssist.Options aimOptions() { return AIM_ASSIST.options(); }
+    static boolean updateAimOptions(AimAssist.Options options) { return AIM_ASSIST.updateOptions(options); }
+    static void captureAimOptions(java.util.Properties profile) { AIM_ASSIST.capture(profile); }
+    static boolean applyAimOptions(java.util.Properties profile) { return AIM_ASSIST.apply(profile); }
+    public static void updateAimFrame(Minecraft client) {
+        if (!WardenModule.isRunning() && !Freelook.isActive(client)) AIM_ASSIST.frame(client);
+    }
+
 
     static AimAssist.TrackingOptions aimTrackingOptions() { return AIM_ASSIST.trackingOptions(); }
 
@@ -406,6 +422,12 @@ public class DashClientClient implements ClientModInitializer {
         Dance.load();
         ClientTickEvents.END_CLIENT_TICK.register(Dance::tick);
         TargetEsp.load();
+        com.dash.client.client.helper.FTHelper.register();
+        TntTimer.register();
+        JumpCircles.register();
+        MotionBlur.register();
+        ShieldBreaker.register();
+        NoJumpDelay.register();
         Wings.register();
         DashAppearance.load();
         DashNicknameSetupScreen.register();
@@ -588,10 +610,8 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(TerrainVisuals::refresh);
         WorldRenderEvents.BEFORE_ENTITIES.register(context -> DashSkyRenderer.renderCloudShadows());
         WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
-        WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-            Minecraft client = Minecraft.getInstance();
-            TargetEsp.render(context, client, TargetEsp.isEnabled() ? getAimedTarget(client) : null);
-        });
+        registerModuleTick(client -> TargetEsp.tick(client, TargetEsp.aimTrackingEnabled() ? getAimedTarget(client) : null));
+        WorldRenderEvents.AFTER_ENTITIES.register(context -> TargetEsp.render(context, Minecraft.getInstance()));
         WorldRenderEvents.AFTER_ENTITIES.register(ChinaHat::render);
         registerModuleTick(AutoChunkReload::tick);
         WorldRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !XRay.isRendering());
@@ -673,6 +693,7 @@ public class DashClientClient implements ClientModInitializer {
 
     private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
         Dance.renderHud(graphics);
+        HelperHUD.render(graphics, client);
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
         LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
@@ -1433,8 +1454,8 @@ public class DashClientClient implements ClientModInitializer {
         private static final int NAV_LEFT = 10;
         private static final int NAV_RIGHT = 101;
         private static final int NAV_TOP = 66;
-        private static final int NAV_STEP = 29;
-        private static final int NAV_HEIGHT = 24;
+        private static final int NAV_STEP = 24;
+        private static final int NAV_HEIGHT = 21;
         private static final int CONTENT_LEFT = 119;
         private static final int CONTENT_BOTTOM = PANEL_HEIGHT - 23;
         private static final int SEARCH_Y = 17;
@@ -2247,6 +2268,7 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new AimAssistScreen(client.screen, AIM_ASSIST));
                     }),
+                    new Module("Shield Breaker", "Руйнування щита", "Разрушение щита", ShieldBreaker::isEnabled, ShieldBreaker::toggle),
                     Module.combat("Auto Armor", "Автоброня", "Автоброня", CombatSuiteSettings.Feature.AUTO_ARMOR),
                     Module.combat("Auto GApple", "Автояблуко", "Автояблоко", CombatSuiteSettings.Feature.AUTO_GAPPLE),
                     Module.combat("Auto Potion", "Автозілля", "Автозелья", CombatSuiteSettings.Feature.AUTO_POTION),
@@ -2255,6 +2277,8 @@ public class DashClientClient implements ClientModInitializer {
                     Module.combat("Tape Mouse", "Повтор кліку", "Повтор клика", CombatSuiteSettings.Feature.TAPE_MOUSE),
                     Module.combat("Auto Explosion", "Кристали в одиночній грі", "Кристаллы в одиночной игре", CombatSuiteSettings.Feature.AUTO_EXPLOSION)),
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
+                    new Module("Jump Circles", "Кола стрибка", "Круги прыжка", JumpCircles::isEnabled, JumpCircles::toggle),
+                    new Module("Motion Blur", "Розмиття руху", "Размытие движения", MotionBlur::isEnabled, MotionBlur::toggle),
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",
                             HudSettings::autoChunkReload, HudSettings::toggleAutoChunkReload),
                     new Module("Atmosphere", "Атмосфера", "Атмосфера", Atmosphere::isEnabled, Atmosphere::toggle, () -> {
@@ -2296,6 +2320,7 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Hit Feedback", "Останній удар", "Последний удар", HudSettings::hitFeedback, HudSettings::toggleHitFeedback)),
             MOVEMENT("Рух", "Движение", "Movement",
                     "Рух і керування камерою", "Движение и управление камерой", "Movement and camera controls",
+                    new Module("No Jump Delay", "Без затримки стрибка", "Без задержки прыжка", NoJumpDelay::isEnabled, NoJumpDelay::toggle),
                     new Module("Sprint", "Спринт", "Спринт", () -> sprintEnabled, () -> sprintEnabled = !sprintEnabled),
                     new Module("Packet Fly", "Packet Fly", "Packet Fly", () -> packetFlyEnabled, () -> packetFlyEnabled = !packetFlyEnabled),
                     new Module("Velocity", "Відкидання", "Отбрасывание", Velocity::isEnabled, Velocity::toggle),
@@ -2348,6 +2373,11 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new MarksScreen(client.screen));
                     })),
+            FT_HELPER("FT Helper", "FT Helper", "FT Helper",
+                    "Предмети, перезарядки, 3D-зони й TNT", "Предметы, перезарядки, 3D-зоны и TNT", "Items, cooldowns, 3D zones and TNT",
+                    new Module("FTHelper", "FT Helper", "FT Helper", com.dash.client.client.helper.FTHelper::isEnabled,
+                            com.dash.client.client.helper.FTHelper::toggle),
+                    new Module("TNT Timer", "Таймер TNT", "Таймер TNT", TntTimer::isEnabled, TntTimer::toggle)),
             INFO("Інфо", "Инфо", "Info", "Віджети мережі й світу", "Виджеты сети и мира", "Network and world widgets",
                     new Module("Ping", "Пінг", "Пинг", () -> pingHudEnabled, () -> pingHudEnabled = !pingHudEnabled),
                     new Module("Server TPS", "TPS сервера", "TPS сервера", () -> tpsHudEnabled, () -> tpsHudEnabled = !tpsHudEnabled),

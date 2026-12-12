@@ -3,6 +3,7 @@ package com.dash.client.client;
 import static com.dash.client.client.DashLanguage.text;
 
 import com.dash.client.client.CombatSuiteSettings.Option;
+import com.dash.client.client.TargetEsp.Settings;
 import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashCombatSettings;
@@ -11,6 +12,7 @@ import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -81,8 +83,30 @@ final class DashModuleSettings {
     static List<Control> controls(DashClientClient.DashboardModule module) {
         ArrayList<Control> result = new ArrayList<>();
         switch (module.id()) {
+            case "FTHelper" -> helper(result);
             case "Trigger Bot" -> trigger(result);
             case "Aim Assist" -> aim(result);
+            case "Jump Circles" -> jumpCircles(result);
+            case "Motion Blur" -> motionBlur(result);
+            case "TNT Timer" -> result.add(slider("tnt.scale", text("Масштаб плашки", "Масштаб плашки", "Label scale"), "",
+                    TntTimer::scale, v -> TntTimer.setScale(v.doubleValue()), .1, 1, .1));
+            case "Shield Breaker" -> {
+                result.add(toggle("shield.players", text("Лише гравці", "Только игроки", "Players only"), "",
+                        () -> ShieldBreaker.settings().onlyPlayers(), v -> {
+                            var s = ShieldBreaker.settings();
+                            return ShieldBreaker.update(new ShieldBreaker.Settings(v, s.holdMs(), s.range()));
+                        }));
+                result.add(slider("shield.hold", text("Утримання сокири (мс)", "Удержание топора (мс)", "Axe hold (ms)"), "",
+                        () -> ShieldBreaker.settings().holdMs(), v -> {
+                            var s = ShieldBreaker.settings();
+                            return ShieldBreaker.update(new ShieldBreaker.Settings(s.onlyPlayers(), v.intValue(), s.range()));
+                        }, 200, 1000, 10));
+                result.add(slider("shield.range", text("Дальність виявлення", "Дальность обнаружения", "Detection range"), "",
+                        () -> ShieldBreaker.settings().range(), v -> {
+                            var s = ShieldBreaker.settings();
+                            return ShieldBreaker.update(new ShieldBreaker.Settings(s.onlyPlayers(), s.holdMs(), v.doubleValue()));
+                        }, 2, 6, .1));
+            }
             case "KillAura (Crits)" -> combat(result);
             case "Auto Armor" -> result.add(combatSuiteToggle("armor.stationary",
                     text("Лише стоячи", "Только стоя", "Only while stationary"), "", Option.ARMOR_STATIONARY));
@@ -161,17 +185,7 @@ final class DashModuleSettings {
                     text("Частка отриманого відкидання", "Доля полученного отбрасывания", "Fraction of received knockback"),
                     () -> Velocity.force(), v -> { Velocity.setForce(v.floatValue()); return true; }, 0, 1, .01));
             case "Atmosphere" -> atmosphere(result);
-            case "Target ESP" -> {
-                result.add(choice("target.style", text("Стиль", "Стиль", "Style"), "",
-                        () -> TargetEsp.style().ordinal(), v -> {
-                            TargetEsp.configure(TargetEsp.Style.values()[v], TargetEsp.size(), TargetEsp.opacity());
-                            TargetEsp.save(); return true;
-                        }, List.of("Crystal", "Cube", "Circle")));
-                result.add(slider("target.size", text("Розмір", "Размер", "Size"), "",
-                        TargetEsp::size, v -> { TargetEsp.configure(TargetEsp.style(), v.intValue(), TargetEsp.opacity()); TargetEsp.save(); return true; }, 70, 145, 1));
-                result.add(slider("target.opacity", text("Прозорість", "Прозрачность", "Opacity"), "",
-                        TargetEsp::opacity, v -> { TargetEsp.configure(TargetEsp.style(), TargetEsp.size(), v.intValue()); TargetEsp.save(); return true; }, 20, 100, 1));
-            }
+            case "Target ESP" -> result.addAll(targetEspControls());
             case "Marks" -> {
                 result.add(new Control("marks.color", Kind.COLOR, text("Колір", "Цвет", "Color"), "",
                         () -> Marks.color() | 0xFF000000,
@@ -190,6 +204,209 @@ final class DashModuleSettings {
         return List.copyOf(result);
     }
 
+    private static void jumpCircles(List<Control> result) {
+        result.add(choice("jump.mode", text("Режим", "Режим", "Mode"), "",
+                () -> JumpCircles.settings().mode().ordinal(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(JumpCircles.Mode.values()[v], s.durationMs(),
+                            s.radius(), s.waveStrength(), s.waveRadius(), s.waveDurationMs(), s.distortion(), s.color()));
+                }, Arrays.stream(JumpCircles.Mode.values()).map(JumpCircles.Mode::label).toList()));
+        result.add(slider("jump.duration", text("Тривалість (мс)", "Длительность (мс)", "Duration (ms)"), "",
+                () -> JumpCircles.settings().durationMs(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), v.intValue(), s.radius(),
+                            s.waveStrength(), s.waveRadius(), s.waveDurationMs(), s.distortion(), s.color()));
+                }, 200, 3000, 10));
+        result.add(slider("jump.radius", text("Радіус", "Радиус", "Radius"), "",
+                () -> JumpCircles.settings().radius(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), v.doubleValue(),
+                            s.waveStrength(), s.waveRadius(), s.waveDurationMs(), s.distortion(), s.color()));
+                }, 0, 5, .1));
+        result.add(slider("jump.waveStrength", text("Сила хвилі", "Сила волны", "Wave strength"), "",
+                () -> JumpCircles.settings().waveStrength(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), s.radius(),
+                            v.doubleValue(), s.waveRadius(), s.waveDurationMs(), s.distortion(), s.color()));
+                }, 0, 2, .05));
+        result.add(slider("jump.waveRadius", text("Радіус хвилі", "Радиус волны", "Wave radius"), "",
+                () -> JumpCircles.settings().waveRadius(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), s.radius(),
+                            s.waveStrength(), v.doubleValue(), s.waveDurationMs(), s.distortion(), s.color()));
+                }, .5, 10, .1));
+        result.add(slider("jump.waveDuration", text("Тривалість хвилі (мс)", "Длительность волны (мс)", "Wave duration (ms)"), "",
+                () -> JumpCircles.settings().waveDurationMs(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), s.radius(),
+                            s.waveStrength(), s.waveRadius(), v.intValue(), s.distortion(), s.color()));
+                }, 150, 2500, 10));
+        result.add(slider("jump.distortion", text("Спотворення", "Искажение", "Distortion"), "",
+                () -> JumpCircles.settings().distortion(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), s.radius(),
+                            s.waveStrength(), s.waveRadius(), s.waveDurationMs(), v.doubleValue(), s.color()));
+                }, 0, 3, .05));
+        result.add(new Control("jump.color", Kind.COLOR, text("Колір", "Цвет", "Color"), "",
+                () -> JumpCircles.settings().color(), v -> {
+                    var s = JumpCircles.settings();
+                    return JumpCircles.update(new JumpCircles.Settings(s.mode(), s.durationMs(), s.radius(),
+                            s.waveStrength(), s.waveRadius(), s.waveDurationMs(), s.distortion(), ((Number) v).intValue()));
+                }, List.of(), 0, 0, 0));
+    }
+
+    private static void motionBlur(List<Control> result) {
+        result.add(slider("motion.strength", text("Інтенсивність", "Интенсивность", "Strength"), "",
+                () -> MotionBlur.settings().strength(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(v.doubleValue(), s.samples(), s.depth(),
+                            s.centered(), s.thirdPerson(), s.refreshCompensation()));
+                }, 0, 3, .05));
+        result.add(slider("motion.samples", text("Кількість семплів", "Количество семплов", "Samples"), "",
+                () -> MotionBlur.settings().samples(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(s.strength(), v.intValue(), s.depth(),
+                            s.centered(), s.thirdPerson(), s.refreshCompensation()));
+                }, 4, 128, 1));
+        result.add(toggle("motion.depth", text("Ураховувати глибину", "Учитывать глубину", "Use depth"), "",
+                () -> MotionBlur.settings().depth(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(s.strength(), s.samples(), v,
+                            s.centered(), s.thirdPerson(), s.refreshCompensation()));
+                }));
+        result.add(toggle("motion.centered", text("Центрувати", "Центрировать", "Centered"), "",
+                () -> MotionBlur.settings().centered(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(s.strength(), s.samples(), s.depth(),
+                            v, s.thirdPerson(), s.refreshCompensation()));
+                }));
+        result.add(toggle("motion.thirdPerson", text("У третьої особі", "От третьего лица", "Third person"), "",
+                () -> MotionBlur.settings().thirdPerson(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(s.strength(), s.samples(), s.depth(),
+                            s.centered(), v, s.refreshCompensation()));
+                }));
+        result.add(toggle("motion.refresh", text("Компенсація FPS", "Компенсация FPS", "Refresh compensation"), "",
+                () -> MotionBlur.settings().refreshCompensation(), v -> {
+                    var s = MotionBlur.settings();
+                    return MotionBlur.update(new MotionBlur.Settings(s.strength(), s.samples(), s.depth(),
+                            s.centered(), s.thirdPerson(), v));
+                }));
+    }
+    static List<Control> targetEspControls() {
+        var styles = TargetEsp.Style.values();
+        var triggers = TargetEsp.Trigger.values();
+        return List.of(
+                choice("target.style", text("Стиль", "Стиль", "Style"), "",
+                        () -> TargetEsp.settings().style().ordinal(), v -> {
+                            var s = TargetEsp.settings();
+                            return TargetEsp.update(new Settings(styles[v], s.trigger(), s.size(), s.opacity(), s.color(),
+                                    s.speed(), s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()));
+                        }, Arrays.stream(styles).map(TargetEsp.Style::label).toList()),
+                choice("target.trigger", text("Показувати", "Показывать", "Show on"), "",
+                        () -> TargetEsp.settings().trigger().ordinal(), v -> {
+                            var s = TargetEsp.settings();
+                            return TargetEsp.update(new Settings(s.style(), triggers[v], s.size(), s.opacity(), s.color(),
+                                    s.speed(), s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()));
+                        }, Arrays.stream(triggers).map(TargetEsp.Trigger::label).toList()),
+                new Control("target.color", Kind.COLOR, text("Колір", "Цвет", "Color"), "",
+                        () -> TargetEsp.settings().color() | 0xFF000000, v -> {
+                            var s = TargetEsp.settings();
+                            return TargetEsp.update(new Settings(s.style(), s.trigger(), s.size(), s.opacity(), (int) v & 0xFFFFFF,
+                                    s.speed(), s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()));
+                        }, List.of(), 0, 0, 0),
+                targetSlider("target.size", text("Розмір (%)", "Размер (%)", "Size (%)"), Settings::size,
+                        (s, v) -> new Settings(s.style(), s.trigger(), v.intValue(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()), 70, 145, 1),
+                targetSlider("target.opacity", text("Непрозорість (%)", "Непрозрачность (%)", "Opacity (%)"), Settings::opacity,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), v.intValue(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()), 20, 100, 1),
+                targetSlider("target.speed", text("Швидкість", "Скорость", "Speed"), Settings::speed,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), v.doubleValue(),
+                                s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()), .1, 2, .1),
+                targetSlider("target.hold", text("Тривалість після удару (с)", "Длительность после удара (с)", "Hold after hit (s)"), Settings::holdSeconds,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                v.doubleValue(), s.thickness(), s.radius(), s.density(), s.tail(), s.glow()), .3, 10, .1),
+                targetSlider("target.thickness", text("Товщина", "Толщина", "Thickness"), Settings::thickness,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), v.doubleValue(), s.radius(), s.density(), s.tail(), s.glow()), .04, .4, .01),
+                targetSlider("target.radius", text("Радіус", "Радиус", "Radius"), Settings::radius,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), v.doubleValue(), s.density(), s.tail(), s.glow()), .4, 1.6, .05),
+                targetSlider("target.density", text("Щільність", "Плотность", "Density"), Settings::density,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), s.radius(), v.intValue(), s.tail(), s.glow()), 30, 220, 2),
+                targetSlider("target.tail", text("Довжина шлейфа", "Длина шлейфа", "Trail length"), Settings::tail,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), s.radius(), s.density(), v.intValue(), s.glow()), 0, 12, 1),
+                targetSlider("target.glow", text("Світіння", "Свечение", "Glow"), Settings::glow,
+                        (s, v) -> new Settings(s.style(), s.trigger(), s.size(), s.opacity(), s.color(), s.speed(),
+                                s.holdSeconds(), s.thickness(), s.radius(), s.density(), s.tail(), v.doubleValue()), .2, 3, .05)
+        );
+    }
+
+    private static void helper(List<Control> result) {
+        result.add(helperText("mode", text("Режим сервера (як у реєстрі)", "Режим сервера (как в реестре)", "Server mode (registry name)")));
+        result.add(helperToggle("detector", text("Розпізнавання предметів", "Распознавание предметов", "Item recognition")));
+        result.add(helperToggle("cooldowns", text("Підтверджені перезарядки", "Подтверждённые перезарядки", "Confirmed cooldowns")));
+        result.add(helperToggle("radius", text("3D-зони", "3D-зоны", "3D zones")));
+        result.add(helperToggle("showTrap", text("Зона трапки", "Зона трапки", "Trap zone")));
+        result.add(helperToggle("showSlab", text("Зона пласта", "Зона пласта", "Slab zone")));
+        result.add(helperSlider("opacity", text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), 0, .8, .01));
+        result.add(helperSlider("thickness", text("Товщина контуру", "Толщина контура", "Outline thickness"), .5, 5, .1));
+        result.add(helperSlider("renderDistance", text("Дальність зон", "Дальность зон", "Zone render distance"), 4, 128, 1));
+        result.add(new Control("helper.color", Kind.COLOR, text("Колір зони", "Цвет зоны", "Zone color"), "",
+                () -> com.dash.client.client.helper.HelperConfig.value("color"),
+                v -> com.dash.client.client.helper.HelperConfig.set("color", v), List.of(), 0, 0, 0));
+        result.add(helperToggle("hud", "HUD"));
+        result.add(helperToggle("names", text("Назви предметів", "Названия предметов", "Item names")));
+        result.add(helperToggle("times", text("Час перезарядки", "Время перезарядки", "Cooldown time")));
+        result.add(helperToggle("ready", text("Статус готовності", "Статус готовности", "Ready status")));
+        result.add(helperSlider("hudScale", text("Масштаб HUD", "Масштаб HUD", "HUD scale"), .5, 2, .05));
+        result.add(helperSlider("hudOpacity", text("Непрозорість HUD", "Непрозрачность HUD", "HUD opacity"), .2, 1, .05));
+        result.add(helperToggle("diagnostics", text("Діагностика власних предметів", "Диагностика своих предметов", "Own-item diagnostics")));
+        for (String item : List.of("trap", "slab")) {
+            String name = item.equals("trap") ? text("Трапка", "Трапка", "Trap") : text("Пласт", "Пласт", "Slab");
+            result.add(helperText(item + ".source", name + " · " + text("джерело перевірених даних", "источник проверенных данных", "verified data source")));
+            result.add(choice("helper." + item + ".anchor", name + " · " + text("центр зони", "центр зоны", "zone center"),
+                    text("Без перевірених параметрів зона не відображається", "Без проверенных параметров зона не отображается", "Unknown geometry is never guessed"),
+                    () -> ((Number) com.dash.client.client.helper.HelperConfig.value(item + ".anchor")).intValue(),
+                    v -> com.dash.client.client.helper.HelperConfig.set(item + ".anchor", com.dash.client.client.helper.HelperConfig.Anchor.values()[v].name()),
+                    List.of(text("Невідомо", "Неизвестно", "Unknown"), text("Гравець", "Игрок", "Player"), text("Вибраний блок", "Выбранный блок", "Target block"))));
+            result.add(choice("helper." + item + ".shape", name + " · " + text("форма", "форма", "shape"), "",
+                    () -> ((Number) com.dash.client.client.helper.HelperConfig.value(item + ".shape")).intValue(),
+                    v -> com.dash.client.client.helper.HelperConfig.set(item + ".shape", com.dash.client.client.helper.HelperConfig.Shape.values()[v].name()),
+                    List.of(text("Коло", "Круг", "Circle"), text("Область", "Область", "Box"))));
+            result.add(helperSlider(item + ".radius", name + " · " + text("радіус", "радиус", "radius"), 0, 64, .5));
+            result.add(helperSlider(item + ".width", name + " · " + text("ширина", "ширина", "width"), 0, 64, .5));
+            result.add(helperSlider(item + ".depth", name + " · " + text("глибина", "глубина", "depth"), 0, 64, .5));
+            result.add(helperSlider(item + ".height", name + " · " + text("висота", "высота", "height"), 0, 32, .5));
+            result.add(helperSlider(item + ".cooldownSeconds", name + " · " + text("перевірений cooldown (с)", "проверенный cooldown (с)", "verified cooldown (s)"), 0, 3600, .5));
+            result.add(helperText(item + ".confirmationMessage", name + " · " + text("повідомлення активації", "сообщение активации", "activation confirmation")));
+        }
+    }
+
+    private static Control helperToggle(String field, String label) {
+        return toggle("helper." + field, label, "", () -> Boolean.TRUE.equals(com.dash.client.client.helper.HelperConfig.value(field)),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v));
+    }
+
+    private static Control helperSlider(String field, String label, double min, double max, double step) {
+        return slider("helper." + field, label, "", () -> (Number) com.dash.client.client.helper.HelperConfig.value(field),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v), min, max, step);
+    }
+
+    private static Control helperText(String field, String label) {
+        return new Control("helper." + field, Kind.TEXT, label, "", () -> com.dash.client.client.helper.HelperConfig.value(field),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v), List.of(), 0, 0, 0);
+    }
+
+    private static Control targetSlider(String id, String label, Function<Settings, Number> read,
+                                        BiFunction<Settings, Number, Settings> change, double min, double max, double step) {
+        return slider(id, label, "", () -> read.apply(TargetEsp.settings()),
+                v -> TargetEsp.update(change.apply(TargetEsp.settings(), v)), min, max, step);
+    }
+
     static String description(DashClientClient.DashboardModule module) {
         return switch (module.id()) {
             case "Trigger Bot" -> text("Удар по цілі та керована доводка", "Удар по цели и управляемая доводка", "Target timing and configurable aim correction");
@@ -206,6 +423,15 @@ final class DashModuleSettings {
             case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
             case "Atmosphere" -> text("Гроза, космос та захід сонця", "Гроза, космос и закат", "Storm, cosmic sky and sunset moods");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
+            case "FTHelper" -> text("Розпізнавання предметів, підтверджені перезарядки та 3D-зони з перевірених даних.",
+                    "Распознавание предметов, подтверждённые перезарядки и 3D-зоны по проверенным данным.",
+                    "Item recognition, confirmed cooldowns and 3D zones from verified data.");
+            case "Trap Preview" -> text("Показує місце трапки. Зелений контур означає, що нова клітка оточила гравця.",
+                    "Показывает место ловушки. Зелёный контур означает, что новая клетка окружила игрока.",
+                    "Preview the trap location. A green outline means the new cage surrounded a player.");
+            case "TNT Timer" -> text("Секунди до вибуху над підпаленим TNT.",
+                    "Секунды до взрыва над подожжённым TNT.",
+                    "Show seconds until detonation above primed TNT.");
             case "Marks" -> text("Мітки світу з відстанню до них", "Метки мира с расстоянием до них", "World markers and distance indicators");
             case "AutoSwap" -> text("Вибір аксесуарів для лівої руки", "Выбор аксессуаров для левой руки", "Choose defensive and offensive offhand accessories");
             case "Swap Bind" -> text("Пари предметів і клавіші заміни", "Пары предметов и клавиши замены", "Item pairs and dedicated swap bindings");
@@ -306,72 +532,96 @@ final class DashModuleSettings {
                 s.weaponOnly()));
     }
 
-    private static void aim(List<Control> out) {
-        out.add(choice("aim.mode", text("Режим", "Режим", "Mode"), "", () -> DashClientClient.profileAimSettings().mode().ordinal(),
-                v -> updateAim("mode", v), List.of("Smart", "Aura", text("Супровід", "Сопровождение", "Tracking"))));
-        out.add(slider("aim.strength", text("Сила доводки", "Сила доводки", "Strength"), "",
-                () -> DashClientClient.profileAimSettings().strength(), v -> updateAim("strength", v), 0, 1, .01));
-        out.add(slider("aim.smooth", text("Плавність", "Плавность", "Smoothness"), "",
-                () -> DashClientClient.profileAimSettings().smoothness(), v -> updateAim("smooth", v), 0, 1, .01));
-        out.add(slider("aim.range", text("Дальність", "Дальность", "Range"), "",
-                () -> DashClientClient.profileAimSettings().radius(), v -> updateAim("radius", v), AimAssist.MIN_RADIUS, AimAssist.MAX_RADIUS, .1));
-        out.add(slider("aim.duration", text("Час доводки, мс", "Время доводки, мс", "Correction time, ms"), "",
-                () -> DashClientClient.profileAimSettings().durationMs(), v -> updateAim("duration", v), AimAssist.MIN_DURATION_MS, AimAssist.MAX_DURATION_MS, 1));
-        out.add(slider("aim.speed", text("Швидкість Aura", "Скорость Aura", "Aura turn speed"), "",
-                () -> DashClientClient.profileAimSettings().auraTurnSpeed(), v -> updateAim("speed", v), AimAssist.MIN_AURA_TURN_SPEED, AimAssist.MAX_AURA_TURN_SPEED, 1));
-        out.add(choice("aim.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
-                () -> DashClientClient.profileAimSettings().auraPriority().ordinal(), v -> updateAim("priority", v),
-                List.of(text("Найближча", "Ближайшая", "Nearest"), text("Біля прицілу", "У прицела", "Crosshair"), text("Найменше HP", "Меньше всего HP", "Lowest HP"))));
-        out.add(toggle("aim.crits", text("Час критичного удару", "Время критического удара", "Critical timing"), "",
-                () -> DashClientClient.profileAimSettings().auraCritTiming(), v -> updateAim("crits", v)));
-        out.add(slider("aim.trackingFov", text("Кут супроводу", "Угол сопровождения", "Tracking FOV"), "",
-                () -> DashClientClient.aimTrackingOptions().fovDegrees(), v -> updateTracking("fov", v), 20, 360, 1));
-        out.add(slider("aim.holdAfterHit", text("Утримання після удару (с)", "Удержание после удара (с)", "Hold after a hit (s)"), "",
-                () -> DashClientClient.aimTrackingOptions().holdSeconds(), v -> updateTracking("hold", v), 0, 30, 1));
-        out.add(toggle("aim.onlyLastHit", text("Лише остання ціль", "Только последняя цель", "Only the last hit target"), "",
-                () -> DashClientClient.aimTrackingOptions().onlyLastHit(), v -> updateTracking("last", v)));
-        out.add(toggle("aim.trackingWeapon", text("Супровід зі зброєю", "Сопровождение с оружием", "Track with a weapon"), "",
-                () -> DashClientClient.aimTrackingOptions().weaponOnly(), v -> updateTracking("weapon", v)));
-        out.add(toggle("aim.trackingHorizontal", text("Лише горизонтально", "Только горизонтально", "Horizontal only"), "",
-                () -> DashClientClient.aimTrackingOptions().horizontalOnly(), v -> updateTracking("horizontal", v)));
-        out.add(new Control("aim.trackingTargets", Kind.MULTISELECT,
-                text("Цілі супроводу", "Цели сопровождения", "Tracking targets"), "",
-                () -> DashClientClient.aimTrackingOptions().targetsMask(), v -> updateTracking("targets", v),
-                List.of(text("Гравці", "Игроки", "Players"), text("Моби", "Мобы", "Mobs"),
-                        text("Невидимі", "Невидимые", "Invisible"), text("У броні", "В броне", "Armored"),
-                        text("Без броні", "Без брони", "Unarmored"), text("Лише незерит", "Только незерит", "Netherite only")),
-                0, 0, 0));
-        out.add(toggle("aim.trackingCrossbow", text("Супровід з арбалетом", "Сопровождение с арбалетом", "Charged crossbow tracking"), "",
-                () -> DashClientClient.aimTrackingOptions().crossbowAim(), v -> updateTracking("crossbow", v)));
-        out.add(slider("aim.trackingCrossbowRange", text("Дальність арбалета", "Дальность арбалета", "Crossbow range"), "",
-                () -> DashClientClient.aimTrackingOptions().crossbowRange(), v -> updateTracking("crossbowRange", v), 1, 100, .5));
+    static List<Control> aimControls() {
+        var controls = new ArrayList<Control>();
+        aim(controls);
+        return List.copyOf(controls);
     }
 
-    private static boolean updateTracking(String field, Object value) {
-        var options = DashClientClient.aimTrackingOptions();
-        return DashClientClient.applyAimTrackingOptions(new AimAssist.TrackingOptions(
-                field.equals("fov") ? ((Number) value).intValue() : options.fovDegrees(),
-                field.equals("hold") ? ((Number) value).intValue() : options.holdSeconds(),
-                field.equals("last") ? (Boolean) value : options.onlyLastHit(),
-                field.equals("weapon") ? (Boolean) value : options.weaponOnly(),
-                field.equals("horizontal") ? (Boolean) value : options.horizontalOnly(),
-                field.equals("targets") ? ((Number) value).intValue() : options.targetsMask(),
-                field.equals("crossbow") ? (Boolean) value : options.crossbowAim(),
-                field.equals("crossbowRange") ? ((Number) value).floatValue() : options.crossbowRange()));
+    private static void aim(List<Control> out) {
+        out.add(choice("aim.rotation", text("Ротація", "Ротация", "Rotation"), "",
+                () -> DashClientClient.aimOptions().rotation().ordinal(), v -> updateAim("rotation", v), List.of("Free", "Legit")));
+        out.add(choice("aim.priority", text("Пріоритет", "Приоритет", "Priority"), "",
+                () -> DashClientClient.aimOptions().priority().ordinal(), v -> updateAim("priority", v),
+                List.of(text("Відстань", "Дистанция", "Nearest"), text("Приціл", "Прицел", "Crosshair"), text("Здоров’я", "Здоровье", "Lowest health"))));
+        out.add(slider("aim.range", text("Дальність", "Дальность", "Range"), "",
+                () -> DashClientClient.aimOptions().range(), v -> updateAim("range", v), 1, 6, .1));
+        out.add(slider("aim.fov", text("Кут огляду", "Угол обзора", "FOV"), "",
+                () -> DashClientClient.aimOptions().fov(), v -> updateAim("fov", v), 20, 360, 1));
+        out.add(slider("aim.hold", text("Утримання цілі (с)", "Удержание цели (с)", "Target hold (s)"), "",
+                () -> DashClientClient.aimOptions().holdSeconds(), v -> updateAim("hold", v), 0, 30, 1));
+        out.add(toggle("aim.last", text("Лише остання атакована ціль", "Только последняя атакованная цель", "Only last attacked target"), "",
+                () -> DashClientClient.aimOptions().onlyLastHit(), v -> updateAim("last", v)));
+        out.add(toggle("aim.crossbow", text("Прицілювання арбалетом", "Прицеливание арбалетом", "Crossbow aim"), "",
+                () -> DashClientClient.aimOptions().crossbowAim(), v -> updateAim("crossbow", v)));
+        out.add(slider("aim.crossbowRange", text("Дальність арбалета", "Дальность арбалета", "Crossbow range"), "",
+                () -> DashClientClient.aimOptions().crossbowRange(), v -> updateAim("crossbowRange", v), 1, 100, 1));
+        out.add(new Control("aim.targets", Kind.MULTISELECT, text("Цілі", "Цели", "Targets"), "",
+                () -> DashClientClient.aimOptions().targets(), v -> updateAim("targets", v),
+                List.of(text("Лише гравці", "Только игроки", "Players only"), text("Невидимі", "Невидимые", "Invisible"),
+                        text("Лише в броні", "Только в броне", "Armored only"), text("Лише незерит", "Только незерит", "Netherite only"),
+                        text("Без броні", "Без брони", "Unarmored")), 0, 0, 0));
+        out.add(new Control("aim.conditions", Kind.MULTISELECT, text("Умови", "Условия", "Conditions"), "",
+                () -> DashClientClient.aimOptions().conditions(), v -> updateAim("conditions", v),
+                List.of(text("Лише зі зброєю", "Только с оружием", "Weapon only"),
+                        text("Пауза в інвентарі", "Пауза в инвентаре", "Skip inventory"),
+                        text("Пауза під час їжі", "Пауза во время еды", "Skip eating"),
+                        text("Ураховувати стіни", "Учитывать стены", "Check walls"),
+                        text("Лише горизонтально", "Только горизонтально", "Horizontal only"),
+                        text("Вимикати при зміні світу", "Отключать при смене мира", "Disable on world change")), 0, 0, 0));
+        out.add(slider("aim.free.speed", text("Free · швидкість", "Free · скорость", "Free · speed"), "",
+                () -> DashClientClient.aimOptions().free().speed(), v -> updateAim("free.speed", v), 5, 20, .5));
+        out.add(slider("aim.free.correction", text("Free · сила доводки", "Free · сила доводки", "Free · correction"), "",
+                () -> DashClientClient.aimOptions().free().correction(), v -> updateAim("free.correction", v), .1, 1, .05));
+        out.add(slider("aim.free.lowerFreedom", text("Free · свобода знизу", "Free · свобода снизу", "Free · lower freedom"), "",
+                () -> DashClientClient.aimOptions().free().lowerFreedom(), v -> updateAim("free.lowerFreedom", v), -1, 1, .05));
+        out.add(slider("aim.free.slowdownAngle", text("Free · кут уповільнення", "Free · угол замедления", "Free · slowdown angle"), "",
+                () -> DashClientClient.aimOptions().free().slowdownAngle(), v -> updateAim("free.slowdownAngle", v), 1, 20, .5));
+        out.add(new Control("aim.free.behaviors", Kind.MULTISELECT, text("Поведінка Free", "Поведение Free", "Free behavior"), "",
+                () -> DashClientClient.aimOptions().free().behaviors(), v -> updateAim("free.behaviors", v),
+                List.of(text("Плавний вхід", "Плавный вход", "Smooth entry"),
+                        text("Чутливість миші", "Чувствительность мыши", "Mouse sensitivity"),
+                        text("Уповільнення біля цілі", "Замедление у цели", "Near slowdown"),
+                        text("Рух точки прицілу", "Движение точки прицела", "Aim noise")), 0, 0, 0));
+        out.add(slider("aim.legit.speed", text("Legit · швидкість", "Legit · скорость", "Legit · speed"), "",
+                () -> DashClientClient.aimOptions().legit().speed(), v -> updateAim("legit.speed", v), .1, 3, .05));
+        out.add(slider("aim.legit.smoothing", text("Legit · плавність", "Legit · плавность", "Legit · smoothing"), "",
+                () -> DashClientClient.aimOptions().legit().smoothing(), v -> updateAim("legit.smoothing", v), .2, 3, .05));
+        out.add(slider("aim.legit.maxLerp", text("Legit · максимум інтерполяції", "Legit · максимум интерполяции", "Legit · maximum interpolation"), "",
+                () -> DashClientClient.aimOptions().legit().maxLerp(), v -> updateAim("legit.maxLerp", v), .2, 2.5, .05));
+        out.add(slider("aim.legit.minLerp", text("Legit · мінімум інтерполяції", "Legit · минимум интерполяции", "Legit · minimum interpolation"), "",
+                () -> DashClientClient.aimOptions().legit().minLerp(), v -> updateAim("legit.minLerp", v), .01, .5, .01));
+        out.add(toggle("aim.legit.randomize", text("Legit · випадковість", "Legit · случайность", "Legit · randomize"), "",
+                () -> DashClientClient.aimOptions().legit().randomize(), v -> updateAim("legit.randomize", v)));
     }
 
     private static boolean updateAim(String field, Object value) {
-        var s = DashClientClient.profileAimSettings();
-        DashClientClient.applyProfileAim(new AimAssist.Settings(
-                field.equals("strength") ? ((Number) value).floatValue() : s.strength(),
-                field.equals("smooth") ? ((Number) value).floatValue() : s.smoothness(),
-                field.equals("radius") ? ((Number) value).floatValue() : s.radius(),
-                field.equals("duration") ? ((Number) value).intValue() : s.durationMs(),
-                field.equals("mode") ? AimAssist.Mode.values()[((Number) value).intValue()] : s.mode(),
-                field.equals("speed") ? ((Number) value).intValue() : s.auraTurnSpeed(),
-                field.equals("priority") ? AimAssist.Priority.values()[((Number) value).intValue()] : s.auraPriority(),
-                field.equals("crits") ? (Boolean) value : s.auraCritTiming()));
-        return true;
+        var s = DashClientClient.aimOptions();
+        var f = s.free();
+        var l = s.legit();
+        var free = new AimAssist.FreeOptions(
+                field.equals("free.speed") ? ((Number) value).doubleValue() : f.speed(),
+                field.equals("free.correction") ? ((Number) value).doubleValue() : f.correction(),
+                field.equals("free.lowerFreedom") ? ((Number) value).doubleValue() : f.lowerFreedom(),
+                field.equals("free.behaviors") ? ((Number) value).intValue() : f.behaviors(),
+                field.equals("free.slowdownAngle") ? ((Number) value).doubleValue() : f.slowdownAngle());
+        var legit = new AimAssist.LegitOptions(
+                field.equals("legit.speed") ? ((Number) value).doubleValue() : l.speed(),
+                field.equals("legit.smoothing") ? ((Number) value).doubleValue() : l.smoothing(),
+                field.equals("legit.maxLerp") ? ((Number) value).doubleValue() : l.maxLerp(),
+                field.equals("legit.minLerp") ? ((Number) value).doubleValue() : l.minLerp(),
+                field.equals("legit.randomize") ? (Boolean) value : l.randomize());
+        return DashClientClient.updateAimOptions(new AimAssist.Options(
+                field.equals("rotation") ? AimAssist.Rotation.values()[((Number) value).intValue()] : s.rotation(),
+                field.equals("priority") ? AimAssist.Priority.values()[((Number) value).intValue()] : s.priority(),
+                field.equals("range") ? ((Number) value).doubleValue() : s.range(),
+                field.equals("fov") ? ((Number) value).doubleValue() : s.fov(),
+                field.equals("hold") ? ((Number) value).intValue() : s.holdSeconds(),
+                field.equals("last") ? (Boolean) value : s.onlyLastHit(),
+                field.equals("crossbow") ? (Boolean) value : s.crossbowAim(),
+                field.equals("crossbowRange") ? ((Number) value).doubleValue() : s.crossbowRange(),
+                field.equals("targets") ? ((Number) value).intValue() : s.targets(),
+                field.equals("conditions") ? ((Number) value).intValue() : s.conditions(), free, legit));
     }
 
     private static void combat(List<Control> out) {

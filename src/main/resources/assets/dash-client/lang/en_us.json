@@ -19,5 +19,11 @@
   "key.dash-client.consumable-bind.7": "Consumable Bind 7",
   "key.dash-client.consumable-bind.8": "Consumable Bind 8",
   "key.dash-client.marks": "Place Ice Mark",
-  "key.dash-client.aim-assist": "Toggle Aim Assist"
+  "key.dash-client.aim-assist": "Toggle Aim Assist",
+  "key.dash-client.module.trap_preview": "Trap Preview",
+  "key.dash-client.module.tnt_timer": "TNT Timer",
+  "key.dash-client.module.jump_circles": "Jump Circles",
+  "key.dash-client.module.motion_blur": "Motion Blur",
+  "key.dash-client.module.shield_breaker": "Shield Breaker",
+  "key.dash-client.module.no_jump_delay": "No Jump Delay"
 }

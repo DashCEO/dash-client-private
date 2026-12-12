@@ -224,13 +224,15 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         }
         int top = wide ? 108 : 61;
         int step = wide ? 32 : 26;
-        int available = wide ? 500 : panelHeight - 115;
-        int visible = Math.max(1, available / step);
+        int visible = wide ? NAV.length : Math.max(1, (panelHeight - 115) / step);
         navOffset = wide ? 0 : Mth.clamp(navOffset, 0, Math.max(0, NAV.length - visible));
+        int settingsStart = Nav.CONFIGS.ordinal();
+        int settingsFooter = Nav.SETTINGS.ordinal();
         for (int i = navOffset; i < Math.min(NAV.length, navOffset + visible); i++) {
-            int y = wide && i >= 7 ? (i < 10 ? 384 + (i - 7) * 32 : 548 + (i - 10) * 32)
+            int y = wide && i >= settingsStart
+                    ? (i < settingsFooter ? 384 + (i - settingsStart) * step : 548 + (i - settingsFooter) * step)
                     : top + (i - navOffset) * step;
-            if (wide && i == 7) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
+            if (wide && i == settingsStart) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
             Nav nav = NAV[i];
             boolean selectedNav = nav == category;
             int rowHeight = wide ? 27 : 25;
@@ -241,7 +243,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             icon(g, nav.icon, r.x + 15, y + 8, 13, wide || selectedNav ? TEXT : MUTED);
             if (wide) {
                 heading(g, nav.label(), r.x + 40, y + 9, TEXT, railWidth - 60);
-                if (i < 7 && selectedNav) pill(g, Integer.toString(results.size()), r.right() - 27, y + 7);
+                if (i < settingsStart && selectedNav) pill(g, Integer.toString(results.size()), r.right() - 27, y + 7);
             } else if (hover) tooltip = nav.label();
             hit(Action.NAVIGATE, i, r.x + 7, y, r.right() - 7, y + rowHeight);
         }
@@ -1066,14 +1068,16 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private static boolean inside(double x, double y, int left, int top, int right, int bottom) { return x >= left && x < right && y >= top && y < bottom; }
     private static Icon moduleIcon(String category) {
         return switch (category) { case "Combat" -> Icon.COMBAT; case "Movement" -> Icon.MOVE; case "Player", "Utility" -> Icon.PLAYER;
-            case "Render" -> Icon.RENDER; case "Visual", "Cosmetics" -> Icon.VISUAL; default -> Icon.CLIENT; };
+            case "Render" -> Icon.RENDER; case "Visual", "Cosmetics" -> Icon.VISUAL; case "FT Helper" -> Icon.PIN;
+            default -> Icon.CLIENT; };
     }
     enum Icon { DASH, GRID, COMBAT, MOVE, PLAYER, RENDER, VISUAL, CLIENT, CONFIG, FRIEND, PIN, SLIDERS, SEARCH, STAR, LANGUAGE, PALETTE, FULL, PREVIEW, ELEMENTS, PAUSE }
     private enum Nav {
         ALL("All", "Усе", "Все", Icon.GRID), COMBAT("Combat", "Бій", "Бой", Icon.COMBAT),
         MOVEMENT("Movement", "Рух", "Движение", Icon.MOVE), PLAYER("Player", "Гравець", "Игрок", Icon.PLAYER),
         RENDER("Render", "Рендер", "Рендер", Icon.RENDER), VISUAL("Visual", "Візуал", "Визуал", Icon.VISUAL),
-        CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT), CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
+        CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT), FT_HELPER("FT Helper", "FT Helper", "FT Helper", Icon.PIN),
+        CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
         FRIENDS("Friends", "Друзі", "Друзья", Icon.FRIEND), WAYPOINTS("Waypoints", "Мітки", "Метки", Icon.PIN),
         SETTINGS("Settings", "Налаштування", "Настройки", Icon.SLIDERS), SEARCH("Search", "Пошук", "Поиск", Icon.SEARCH);
         final String key, uk, ru; final Icon icon;

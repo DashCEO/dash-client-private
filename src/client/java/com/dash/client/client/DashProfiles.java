@@ -204,6 +204,13 @@ final class DashProfiles {
         profile.setProperty("aim.auraTurnSpeed", Integer.toString(aim.auraTurnSpeed()));
         profile.setProperty("aim.auraPriority", aim.auraPriority().name());
         profile.setProperty("aim.auraCritTiming", Boolean.toString(aim.auraCritTiming()));
+        DashClientClient.captureAimOptions(profile);
+        JumpCircles.capture(profile);
+        MotionBlur.capture(profile);
+        TargetEsp.capture(profile);
+        TntTimer.capture(profile);
+        ShieldBreaker.capture(profile);
+        profile.setProperty("helper.config", com.dash.client.client.helper.HelperConfig.encoded());
         profile.setProperty("velocity.force", Float.toString(Velocity.force()));
         HudSettings.Profile hud = HudSettings.profile();
         profile.setProperty("hud.scale", Float.toString(hud.scale()));
@@ -229,6 +236,8 @@ final class DashProfiles {
         if (!VERSION.equals(profile.getProperty("format"))) {
             throw new IllegalArgumentException("Unsupported profile format");
         }
+        var helper = profile.containsKey("helper.config")
+                ? com.dash.client.client.helper.HelperConfig.decode(profile.getProperty("helper.config")) : null;
         float speed = readFloat(profile, "aim.speed", 0.0F, 1.0F);
         float smoothness = readFloat(profile, "aim.smoothness", 0.0F, 1.0F);
         float aimRadius = profile.containsKey("aim.radius")
@@ -265,6 +274,9 @@ final class DashProfiles {
         Map<String, Boolean> modules = new LinkedHashMap<>();
         for (String label : DashClientClient.profileModules().keySet()) {
             String key = "module." + label;
+            if (label.equals("FTHelper") && !profile.containsKey(key) && profile.containsKey("module.Trap Preview")) {
+                key = "module.Trap Preview";
+            }
             if (profile.containsKey(key)) modules.put(label, readBoolean(profile, key));
         }
         Map<KeyMapping, InputConstants.Key> bindings = new LinkedHashMap<>();
@@ -278,11 +290,16 @@ final class DashProfiles {
         }
 
         DashClientClient.applyProfileAim(aim);
+        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !MotionBlur.apply(profile)
+                || !TargetEsp.apply(profile) || !TntTimer.apply(profile) || !ShieldBreaker.apply(profile)) {
+            throw new IllegalArgumentException("Could not apply ported module settings");
+        }
         HudSettings.applyProfile(hud);
         Velocity.setForce(force);
         DashClientClient.applyProfileModules(modules);
         DashAppearance.applyProfile(profile);
         DashHudLayout.apply(profile);
+        if (helper != null) com.dash.client.client.helper.HelperConfig.apply(helper);
         if (!bindings.isEmpty()) {
             bindings.forEach((mapping, key) -> {
                 mapping.setDown(false);

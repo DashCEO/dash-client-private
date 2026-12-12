@@ -38,7 +38,8 @@ final class DashModuleBindings {
                 continue;
             }
 
-            String name = "key.dash-client.module." + id.toLowerCase(Locale.ROOT)
+            String persistedId = id.equals("FTHelper") ? "Trap Preview" : id;
+            String name = "key.dash-client.module." + persistedId.toLowerCase(Locale.ROOT)
                     .replaceAll("[^a-z0-9]+", "_").replaceAll("^_|_$", "");
             KeyMapping key = KeyMapping.get(name);
             if (key == null) {

@@ -19,5 +19,11 @@
   "key.dash-client.consumable-bind.7": "Расходники по клавише 7",
   "key.dash-client.consumable-bind.8": "Расходники по клавише 8",
   "key.dash-client.marks": "Поставить ледяную метку",
-  "key.dash-client.aim-assist": "Переключить помощь с прицелом"
+  "key.dash-client.aim-assist": "Переключить помощь с прицелом",
+  "key.dash-client.module.trap_preview": "Прогноз ловушек",
+  "key.dash-client.module.tnt_timer": "Таймер TNT",
+  "key.dash-client.module.jump_circles": "Круги прыжка",
+  "key.dash-client.module.motion_blur": "Размытие движения",
+  "key.dash-client.module.shield_breaker": "Разрушение щита",
+  "key.dash-client.module.no_jump_delay": "Без задержки прыжка"
 }

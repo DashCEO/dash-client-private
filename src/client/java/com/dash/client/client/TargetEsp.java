@@ -5,7 +5,6 @@ import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.loader.api.FabricLoader;
@@ -14,12 +13,131 @@ import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import org.joml.Matrix4f;
+import org.slf4j.Logger;
 
 final class TargetEsp {
-    enum Style { CRYSTAL, CUBE, CIRCLE }
+    enum Style {
+        CRYSTAL("Кристал", "Кристалл", "Crystal"),
+        CUBE("Куб", "Куб", "Cube"),
+        CIRCLE("Коло", "Круг", "Circle"),
+        RING("Кільце", "Кольцо", "Ring"),
+        TRIANGLE("Трикутник", "Треугольник", "Triangle"),
+        LIGHTNING("Блискавки", "Молнии", "Lightning"),
+        HELIX("Спіраль", "Спираль", "Helix"),
+        ORBIT("Орбіти", "Орбиты", "Orbit"),
+        EMBERS("Іскри", "Искры", "Embers"),
+        RUNES("Руни", "Руны", "Runes"),
+        PULSE("Імпульс", "Импульс", "Pulse");
 
+        private final String ukrainian;
+        private final String russian;
+        private final String english;
+
+        Style(String ukrainian, String russian, String english) {
+            this.ukrainian = ukrainian;
+            this.russian = russian;
+            this.english = english;
+        }
+
+        String label() { return DashLanguage.text(ukrainian, russian, english); }
+
+        boolean isClassic() { return this == CRYSTAL || this == CUBE || this == CIRCLE; }
+    }
+
+    enum Trigger {
+        ATTACK_ONLY, AIM_OR_ATTACK;
+
+        String label() {
+            return switch (this) {
+                case ATTACK_ONLY -> DashLanguage.text("Після удару", "После удара", "On attack");
+                case AIM_OR_ATTACK -> DashLanguage.text("Наведення або удар", "Наведение или удар", "Aim or attack");
+            };
+        }
+    }
+
+    record Settings(Style style, Trigger trigger, int size, int opacity, int color, double speed,
+                    double holdSeconds, double thickness, double radius, int density, int tail, double glow) {
+        Settings {
+            size = Mth.clamp(size, 70, 145);
+            opacity = Mth.clamp(opacity, 20, 100);
+            color |= 0xFF000000;
+            speed = bounded(speed, .1, 2, .7);
+            holdSeconds = bounded(holdSeconds, .3, 10, 2.3);
+            thickness = bounded(thickness, .04, .4, .17);
+            radius = bounded(radius, .4, 1.6, .7);
+            density = Mth.clamp(density, 30, 220);
+            tail = Mth.clamp(tail, 0, 12);
+            glow = bounded(glow, .2, 3, 1);
+        }
+
+        private static double bounded(double value, double min, double max, double fallback) {
+            return Double.isFinite(value) ? Mth.clamp(value, min, max) : fallback;
+        }
+
+        static Settings defaults() {
+            return new Settings(Style.RING, Trigger.ATTACK_ONLY, 100, 90, 0xFFEF4444, .7, 2.3, .17, .7, 220, 6, 1);
+        }
+
+        static Settings read(Properties values, boolean existing) {
+            Settings defaults = defaults();
+            return new Settings(enumValue(values, "style", existing ? Style.CIRCLE : defaults.style),
+                    enumValue(values, "trigger", existing ? Trigger.AIM_OR_ATTACK : defaults.trigger),
+                    integer(values, "size", defaults.size), integer(values, "opacity", defaults.opacity),
+                    integer(values, "color", defaults.color), decimal(values, "speed", defaults.speed),
+                    decimal(values, "holdSeconds", defaults.holdSeconds), decimal(values, "thickness", defaults.thickness),
+                    decimal(values, "radius", defaults.radius), integer(values, "density", defaults.density),
+                    integer(values, "tail", defaults.tail), decimal(values, "glow", defaults.glow));
+        }
+
+        void write(Properties values) {
+            values.setProperty("style", style.name());
+            values.setProperty("trigger", trigger.name());
+            values.setProperty("size", Integer.toString(size));
+            values.setProperty("opacity", Integer.toString(opacity));
+            values.setProperty("color", Integer.toString(color));
+            values.setProperty("speed", Double.toString(speed));
+            values.setProperty("holdSeconds", Double.toString(holdSeconds));
+            values.setProperty("thickness", Double.toString(thickness));
+            values.setProperty("radius", Double.toString(radius));
+            values.setProperty("density", Integer.toString(density));
+            values.setProperty("tail", Integer.toString(tail));
+            values.setProperty("glow", Double.toString(glow));
+        }
+
+        private static int integer(Properties values, String key, int fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Integer.parseInt(value);
+            } catch (NumberFormatException error) {
+                return fallback;
+            }
+        }
+
+        private static double decimal(Properties values, String key, double fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Double.parseDouble(value);
+            } catch (NumberFormatException error) {
+                return fallback;
+            }
+        }
+
+        private static <T extends Enum<T>> T enumValue(Properties values, String key, T fallback) {
+            String value = values.getProperty(key);
+            if (value == null) return fallback;
+            try {
+                return Enum.valueOf(fallback.getDeclaringClass(), value);
+            } catch (IllegalArgumentException error) {
+                return fallback;
+            }
+        }
+    }
+
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final long REVOLUTION = 2_500_000_000L;
-    private static final long ATTACK_HOLD = 1_750_000_000L;
+    private static final float VANISH_THRESHOLD = .03F;
     private static final int SEGMENTS = 48;
     private static final float[] COS = new float[SEGMENTS];
     private static final float[] SIN = new float[SEGMENTS];
@@ -31,17 +149,14 @@ final class TargetEsp {
     private static final int[] CUBE_Z = {-1, -1, 1, 1, -1, -1, 1, 1};
     private static final float[] GEM_X = {1, 0, -1, 0};
     private static final float[] GEM_Z = {0, 1, 0, -1};
+    private static final Track current = new Track();
+    private static final Track outgoing = new Track();
 
     private static boolean enabled;
-    private static Style style = Style.CIRCLE;
-    private static int size = 100;
-    private static int opacity = 90;
+    private static Settings settings = Settings.defaults();
     private static boolean dirty;
     private static LivingEntity attacked;
-    private static LivingEntity displayed;
     private static long attackedAt;
-    private static long lastFrame;
-    private static float visibility;
 
     static {
         for (int i = 0; i < SEGMENTS; i++) {
@@ -53,10 +168,26 @@ final class TargetEsp {
 
     private TargetEsp() {}
 
+    static void capture(Properties profile) {
+        var values = new Properties();
+        settings.write(values);
+        for (String key : values.stringPropertyNames()) profile.setProperty("targetEsp." + key, values.getProperty(key));
+    }
+
+    static boolean apply(Properties profile) {
+        if (!profile.containsKey("targetEsp.style")) return true;
+        var values = new Properties();
+        for (String key : profile.stringPropertyNames()) {
+            if (key.startsWith("targetEsp.")) values.setProperty(key.substring("targetEsp.".length()), profile.getProperty(key));
+        }
+        return update(Settings.read(values, true));
+    }
+
     static boolean isEnabled() { return enabled; }
-    static Style style() { return style; }
-    static int size() { return size; }
-    static int opacity() { return opacity; }
+
+    static Settings settings() { return settings; }
+
+    static boolean aimTrackingEnabled() { return enabled && settings.trigger == Trigger.AIM_OR_ATTACK; }
 
     static void toggle() {
         enabled = !enabled;
@@ -65,56 +196,45 @@ final class TargetEsp {
         save();
     }
 
-    static void configure(Style next, int sizePercent, int opacityPercent) {
-        style = next;
-        size = Mth.clamp(sizePercent, 70, 145);
-        opacity = Mth.clamp(opacityPercent, 20, 100);
+    static boolean update(Settings next) {
+        if (SaveMode.isPaused()) return false;
+        if (settings.equals(next)) return true;
+        Settings old = settings;
+        boolean alreadyDirty = dirty;
+        settings = next;
         dirty = true;
+        save();
+        if (!dirty) {
+            if (old.trigger != next.trigger) clear();
+            return true;
+        }
+        settings = old;
+        dirty = alreadyDirty;
+        return false;
     }
 
     static void load() {
-        Path config = config();
-        if (!Files.isRegularFile(config)) return;
-        try (var input = Files.newBufferedReader(config)) {
-            var properties = new Properties();
-            properties.load(input);
-            enabled = Boolean.parseBoolean(properties.getProperty("enabled", "false"));
-            style = Style.valueOf(properties.getProperty("style", Style.CIRCLE.name()));
-            size = Mth.clamp(Integer.parseInt(properties.getProperty("size", "100")), 70, 145);
-            opacity = Mth.clamp(Integer.parseInt(properties.getProperty("opacity", "90")), 20, 100);
+        Path file = config();
+        try {
+            Properties values = InventoryBindSupport.load(file);
+            enabled = Boolean.parseBoolean(values.getProperty("enabled", "false"));
+            settings = Settings.read(values, Files.isRegularFile(file));
+            dirty = false;
         } catch (IOException | IllegalArgumentException error) {
-            LogUtils.getLogger().warn("Could not read Dash TargetESP settings", error);
+            LOGGER.warn("Could not read Dash Target ESP settings", error);
         }
     }
 
     static void save() {
         if (!dirty) return;
-        Path file = config();
-        Path temporary = null;
+        var values = new Properties();
+        values.setProperty("enabled", Boolean.toString(enabled));
+        settings.write(values);
         try {
-            Files.createDirectories(file.getParent());
-            temporary = Files.createTempFile(file.getParent(), "dash-target-esp-", ".tmp");
-            var properties = new Properties();
-            properties.setProperty("style", style.name());
-            properties.setProperty("enabled", Boolean.toString(enabled));
-            properties.setProperty("size", Integer.toString(size));
-            properties.setProperty("opacity", Integer.toString(opacity));
-            try (var output = Files.newBufferedWriter(temporary)) {
-                properties.store(output, "Dash Client TargetESP");
-            }
-            try {
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            }
+            InventoryBindSupport.save(config(), values, "Dash Client Target ESP");
             dirty = false;
         } catch (IOException error) {
-            LogUtils.getLogger().warn("Could not save Dash TargetESP settings", error);
-        } finally {
-            if (temporary != null) {
-                try { Files.deleteIfExists(temporary); }
-                catch (IOException error) { LogUtils.getLogger().debug("Could not remove TargetESP staging file", error); }
-            }
+            LOGGER.warn("Could not save Dash Target ESP settings", error);
         }
     }
 
@@ -130,68 +250,134 @@ final class TargetEsp {
     }
 
     static void clear() {
-        attacked = displayed = null;
-        visibility = 0;
-        lastFrame = 0;
+        attacked = null;
+        current.reset(null);
+        outgoing.reset(null);
     }
 
-    static void render(WorldRenderContext context, Minecraft client, LivingEntity aimed) {
-        if (SaveMode.isPaused() || !enabled || client.player == null || client.level == null
-                || client.options.hideGui || context.consumers() == null) {
-            if (displayed != null || attacked != null) clear();
+    static void tick(Minecraft client, LivingEntity aimed) {
+        if (!enabled || SaveMode.isPaused() || client.player == null || client.level == null) {
+            clear();
             return;
         }
 
-        long now = System.nanoTime();
-        if (now - attackedAt > ATTACK_HOLD || !eligible(client, attacked)) attacked = null;
-        LivingEntity active = eligible(client, aimed) ? aimed : attacked;
-        if (!eligible(client, displayed)) {
-            displayed = null;
-            visibility = 0;
+        if (!eligible(client, attacked) || System.nanoTime() - attackedAt >= settings.holdSeconds * 1_000_000_000) {
+            attacked = null;
         }
-        if (active != null && displayed != active) displayed = active;
-        if (displayed == null) return;
-        float delta = lastFrame == 0 ? .016F : Mth.clamp((now - lastFrame) * 1.0E-9F, 0, .12F);
-        lastFrame = now;
-        visibility = Mth.clamp(visibility + delta * (active == null ? -4.8F : 7.5F), 0, 1);
-        if (visibility <= 0) {
-            displayed = null;
+        LivingEntity target = eligible(client, aimed) ? aimed : attacked;
+        if (target != null && target != current.entity) {
+            if (current.entity != null && current.opacity > VANISH_THRESHOLD) {
+                outgoing.copy(current);
+            }
+            if (outgoing.entity == target) outgoing.reset(null);
+            current.reset(target);
+        }
+        current.tick(client, target != null, .25F);
+        outgoing.tick(client, false, .30F);
+    }
+
+    private static boolean eligible(Minecraft client, LivingEntity target) {
+        return target != null && target != client.player && target.isAlive() && !target.isRemoved()
+                && target.level() == client.level;
+    }
+
+    private static final class Track {
+        private LivingEntity entity;
+        private float opacity;
+        private float previousOpacity;
+        private float phase;
+        private float previousPhase;
+        private boolean appearing;
+        private boolean visible;
+
+        void reset(LivingEntity next) {
+            entity = next;
+            opacity = previousOpacity = phase = previousPhase = 0;
+            appearing = visible = false;
+        }
+
+        void copy(Track other) {
+            entity = other.entity;
+            opacity = previousOpacity = other.opacity;
+            phase = previousPhase = other.phase;
+            appearing = false;
+            visible = other.visible;
+        }
+
+        void tick(Minecraft client, boolean active, float fade) {
+            if (entity == null) return;
+            if (entity.level() != client.level || entity.isRemoved()) {
+                reset(null);
+                return;
+            }
+            appearing = active;
+            visible = client.player.hasLineOfSight(entity);
+            previousOpacity = opacity;
+            previousPhase = phase;
+            opacity = active ? Mth.lerp(.15F, opacity, 1F) : Mth.lerp(fade, opacity, 0F);
+            if (opacity > VANISH_THRESHOLD) phase += (float) settings.speed;
+            if (!active && opacity <= VANISH_THRESHOLD) reset(null);
+        }
+    }
+
+    static void render(WorldRenderContext context, Minecraft client) {
+        if (SaveMode.isPaused() || !enabled || client.player == null || client.level == null
+                || client.options.hideGui || context.consumers() == null
+                || (!current.visible && !outgoing.visible)) {
             return;
         }
         var camera = client.gameRenderer.getMainCamera();
         if (!camera.isInitialized()) return;
 
-        var position = camera.position();
-        var box = displayed.getBoundingBox();
+        var glow = settings.style.isClassic() ? null : new TargetEspGlow(context, camera);
+        long now = System.nanoTime();
+        renderTrack(context, client, glow, outgoing, now);
+        renderTrack(context, client, glow, current, now);
+    }
+
+    private static void renderTrack(WorldRenderContext context, Minecraft client, TargetEspGlow glow, Track track, long now) {
+        LivingEntity entity = track.entity;
+        if (!track.visible || entity == null || entity.isRemoved() || entity.level() != client.level) return;
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(
-                !client.level.tickRateManager().isEntityFrozen(displayed));
-        float x = (float) ((box.minX + box.maxX) * .5 + Mth.lerp(partial, displayed.xOld, displayed.getX())
-                - displayed.getX() - position.x);
-        float y = (float) (box.minY + box.getYsize() * .48 + Mth.lerp(partial, displayed.yOld, displayed.getY())
-                - displayed.getY() - position.y);
-        float z = (float) ((box.minZ + box.maxZ) * .5 + Mth.lerp(partial, displayed.zOld, displayed.getZ())
-                - displayed.getZ() - position.z);
-        if (x * x + y * y + z * z < .04F) return;
+                !client.level.tickRateManager().isEntityFrozen(entity));
+        float opacity = Mth.lerp(partial, track.previousOpacity, track.opacity);
+        if (opacity <= VANISH_THRESHOLD) return;
+        float smooth = opacity * opacity * (3 - 2 * opacity);
+        float alpha = smooth * settings.opacity * .01F;
+        var camera = client.gameRenderer.getMainCamera().position();
+        var box = entity.getBoundingBox();
+        float x = (float) ((box.minX + box.maxX) * .5 + Mth.lerp(partial, entity.xOld, entity.getX()) - entity.getX() - camera.x);
+        float y = (float) (box.minY + Mth.lerp(partial, entity.yOld, entity.getY()) - entity.getY() - camera.y);
+        float z = (float) ((box.minZ + box.maxZ) * .5 + Mth.lerp(partial, entity.zOld, entity.getZ()) - entity.getZ() - camera.z);
+        float width = (float) Math.max(box.getXsize(), box.getZsize());
+        float height = (float) box.getYsize();
+        float scale = settings.size * .01F;
+        float centerY = y + height * .48F;
+        if (x * x + centerY * centerY + z * z < .04F) return;
+
+        if (glow != null) {
+            glow.anchor(x, y, z, settings.color, alpha, (float) settings.glow);
+            glow.reveal(smooth, track.appearing);
+            float t = Mth.lerp(partial, track.previousPhase, track.phase) * .04F;
+            TargetEspEffects.render(settings.style, glow, t, width * (float) settings.radius * scale, height,
+                    (float) settings.thickness * scale, settings.density, settings.tail);
+            return;
+        }
 
         float phase = (float) (Math.floorMod(now, REVOLUTION) * (Math.TAU / REVOLUTION));
-        float radius = (float) (Math.max(box.getXsize(), box.getZsize()) * .5 + .23) * size / 100F;
-        float height = Math.max(.24F, (float) box.getYsize() * .42F) * size / 100F;
-        float smooth = visibility * visibility * (3 - 2 * visibility);
+        float radius = (width * .5F + .23F) * scale;
+        float legacyHeight = Math.max(.24F, height * .42F) * scale;
         boolean electric = Atmosphere.isLighting(client.level);
         float surge = electric ? Atmosphere.flash(now) : 0;
         int pulse = electric ? (int) Atmosphere.pulseIndex(now) : 0;
-        var mesh = new Mesh(context.consumers().getBuffer(RenderTypes.debugQuads()), x, y, z,
-                phase, smooth * opacity * .01F, electric, surge, pulse, now);
-        switch (style) {
-            case CRYSTAL -> crystals(mesh, radius, height, phase);
-            case CUBE -> cube(mesh, radius, height);
-            case CIRCLE -> circle(mesh, radius, height, phase);
+        var mesh = new Mesh(context.consumers().getBuffer(RenderTypes.debugQuads()), x, centerY, z,
+                phase, alpha, electric, surge, pulse, now);
+        switch (settings.style) {
+            case CRYSTAL -> crystals(mesh, radius, legacyHeight, phase);
+            case CUBE -> cube(mesh, radius, legacyHeight);
+            case CIRCLE -> circle(mesh, radius, legacyHeight, phase);
+            default -> throw new IllegalStateException("Unexpected classic Target ESP style");
         }
-    }
-
-    private static boolean eligible(Minecraft client, LivingEntity target) {
-        return target != null && target != client.player && target.isAlive() && !target.isRemoved()
-                && target.level() == client.level && client.player.distanceToSqr(target) <= 36;
     }
 
     private static void crystals(Mesh mesh, float radius, float height, float phase) {

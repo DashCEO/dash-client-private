@@ -41,3 +41,22 @@ replay_*.log
 
 /RuntimeRepair.exe
 /telegram-shop/delivery/RuntimeRepair.exe
+
+# Native build outputs and publisher-only secrets
+/loader/build*/
+/loader/out/
+*.pdb
+*.ilk
+*.dpapi
+*.pfx
+*.key
+/.local-secrets/
+/validation/helper/classes/
+/validation/helper/*.args
+/validation/helper/classpath.txt
+/validation/helper-client/run/
+/validation/helper-client/*.log
+/validation/helper-client/classes/
+/validation/helper-client/screenshots/
+/validation/helper-client/threads.txt
+/validation/helper-client/result.txt
