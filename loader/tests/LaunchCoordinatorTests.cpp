@@ -1,0 +1,253 @@
+#include "dash/LaunchCoordinator.h"
+#include "dash/ReleaseTrust.h"
+#include <windows.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+#include <nlohmann/json.hpp>
+#include <miniz.h>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+
+namespace {
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void write(const fs::path& file, const std::string& value) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << value;
+    require(out.good(), "cannot create coordinator fixture");
+}
+std::string read(const fs::path& path, std::uint64_t maximum = 262144) {
+    require(fs::is_regular_file(path) && fs::file_size(path) <= maximum, "missing or oversized signed release metadata");
+    std::ifstream in(path, std::ios::binary);
+    require(in.good(), "cannot read signed release metadata");
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+std::string hex(const unsigned char* value, std::size_t count) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) { result += digits[value[i] >> 4]; result += digits[value[i] & 15]; }
+    return result;
+}
+class Signer {
+public:
+    Signer() {
+        require(BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) >= 0, "CNG unavailable");
+        require(BCryptGenerateKeyPair(algorithm_, &key_, 256, 0) >= 0 && BCryptFinalizeKeyPair(key_, 0) >= 0, "cannot create coordinator test key");
+        DWORD size = 0;
+        require(BCryptExportKey(key_, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &size, 0) >= 0, "cannot inspect test public key");
+        std::vector<unsigned char> blob(size);
+        require(BCryptExportKey(key_, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob.data(), size, &size, 0) >= 0, "cannot export test public key");
+        trust = {{"coordinator-fixture", hex(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), 64)}};
+    }
+    ~Signer() { if (key_) BCryptDestroyKey(key_); if (algorithm_) BCryptCloseAlgorithmProvider(algorithm_, 0); }
+    std::string sign(const std::string& manifest) {
+        auto hash = dash::Core::sha256Bytes(manifest);
+        std::array<unsigned char, 32> digest{};
+        for (std::size_t i = 0; i < digest.size(); ++i) digest[i] = static_cast<unsigned char>(std::stoul(hash.substr(i * 2, 2), nullptr, 16));
+        std::array<unsigned char, 64> signature{};
+        DWORD length = 0;
+        require(BCryptSignHash(key_, nullptr, digest.data(), static_cast<ULONG>(digest.size()), signature.data(), static_cast<ULONG>(signature.size()), &length, 0) >= 0
+            && length == signature.size(), "cannot sign coordinator fixture");
+        DWORD chars = 0;
+        require(CryptBinaryToStringA(signature.data(), length, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &chars), "cannot encode test signature");
+        std::string encoded(chars, '\0');
+        require(CryptBinaryToStringA(signature.data(), length, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, encoded.data(), &chars), "cannot encode test signature");
+        while (!encoded.empty() && encoded.back() == '\0') encoded.pop_back();
+        return Json{{"schema", 1}, {"keyId", "coordinator-fixture"}, {"algorithm", "ECDSA-P256-SHA256"}, {"signature", encoded}}.dump();
+    }
+    dash::TrustStore trust;
+private:
+    BCRYPT_ALG_HANDLE algorithm_ = nullptr;
+    BCRYPT_KEY_HANDLE key_ = nullptr;
+};
+void fixtureJar(const fs::path& file) {
+    fs::create_directories(file.parent_path());
+    mz_zip_archive archive{};
+    require(mz_zip_writer_init_file(&archive, file.string().c_str(), 0) != 0, "cannot create coordinator fixture JAR");
+    const std::string metadata = R"({"schemaVersion":1,"id":"dash-client","version":"1.0.34","depends":{"minecraft":"1.21.11","fabricloader":">=0.19.5","java":">=21"}})";
+    bool added = mz_zip_writer_add_mem(&archive, "fabric.mod.json", metadata.data(), metadata.size(), MZ_BEST_SPEED) != 0;
+    bool finalized = added && mz_zip_writer_finalize_archive(&archive);
+    mz_zip_writer_end(&archive);
+    require(finalized, "cannot finish coordinator fixture JAR");
+}
+dash::Release fixtureRelease(dash::Core& core, Signer& signer, const fs::path& jar) {
+    std::string body = Json{{"schema", 1}, {"version", "1.0.34"}, {"releaseSequence", 1034},
+        {"publishedAt", "2026-12-12T00:00:00Z"}, {"expiresAt", "2099-12-31T23:59:59Z"}, {"sourceCommit", std::string(40, 'a')},
+        {"requirements", {{"minecraft", "1.21.11"}, {"fabricLoader", "0.19.5"}, {"javaMin", 21}, {"javaMax", 25}, {"architecture", "x64"}}},
+        {"runtime", {{"role", "runtime"}, {"file", "dash-client-1.0.34.jar"},
+            {"url", "https://github.com/DashCEO/dash-client-private/releases/download/v1.0.34/dash-client-1.0.34.jar"},
+            {"size", fs::file_size(jar)}, {"sha256", dash::Core::sha256File(jar)}}}, {"dependencies", Json::array()}}.dump();
+    return core.verifyRelease(body, signer.sign(body));
+}
+void seedVerifiedCache(dash::Core& core, const dash::Release& release, const fs::path& artifacts, bool runtimeRequired) {
+    auto noLinks = [](const fs::path& path) {
+        fs::path current;
+        for (const auto& part : fs::absolute(path).lexically_normal()) {
+            current /= part;
+            DWORD attributes = GetFileAttributesW(current.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES) {
+                DWORD error = GetLastError();
+                require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND, "cannot inspect isolated cache path");
+            } else require(!(attributes & FILE_ATTRIBUTE_REPARSE_POINT), "isolated cache cannot use reparse links");
+        }
+    };
+    std::vector<dash::Artifact> files{release.runtime};
+    files.insert(files.end(), release.dependencies.begin(), release.dependencies.end());
+    for (const auto& file : files) {
+        auto source = artifacts / dash::fromUtf8(file.file);
+        if (!fs::exists(source)) {
+            if (file.role == "runtime" && runtimeRequired) throw std::runtime_error("signed runtime JAR is absent from --artifacts folder");
+            continue; // Core uses the signed HTTPS URL for uncached dependencies.
+        }
+        require(fs::is_regular_file(source) && fs::file_size(source) == file.size && dash::Core::sha256File(source) == file.sha256,
+            "local artifact differs from the signed manifest");
+        if (file.role == "runtime") dash::Core::inspectJar(source, "dash-client", release.version);
+        auto destination = core.paths().cache / dash::fromUtf8(file.sha256) / dash::fromUtf8(file.file);
+        noLinks(destination);
+        fs::create_directories(destination.parent_path());
+        noLinks(destination);
+        if (fs::exists(destination)) require(fs::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "existing cache entry differs from signed artifact");
+        else fs::copy_file(source, destination);
+        require(fs::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "copied cache entry differs from signed artifact");
+    }
+}
+dash::Settings profile(const fs::path& root, const std::string& minecraft = "1.21.11", const std::string& fabric = "0.19.5", int java = 21) {
+    auto id = "fabric-loader-" + fabric + "-" + minecraft;
+    write(root / "versions" / minecraft / (minecraft + ".json"), Json{{"id", minecraft}, {"javaVersion", {{"majorVersion", java}}}}.dump());
+    write(root / "versions" / id / (id + ".json"), Json{{"id", id}, {"inheritsFrom", minecraft}, {"mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient"}}.dump());
+    dash::Settings settings;
+    settings.instanceDir = root;
+    settings.metadataRoot = root;
+    settings.versionId = id;
+    settings.launcherPath = root / "intentionally-missing-launcher.exe";
+    return settings;
+}
+void blocked(dash::Core& core, const dash::Settings& settings, const dash::Release& release, const std::string& expected, bool expectedProvider,
+    const std::string& forbiddenStage = "downloading") {
+    bool called = false;
+    std::set<std::string> stages;
+    std::string reason;
+    try {
+        dash::prepareAndLaunch(core, settings, [&](const dash::OperationProgress& p) { stages.insert(p.stage); }, {}, [&] { called = true; return release; }, std::chrono::milliseconds(100));
+    } catch (const std::exception& error) { reason = error.what(); }
+    require(!reason.empty(), "invalid launch preparation was accepted");
+    require(expected.empty() || reason.find(expected) != std::string::npos, "launch preparation failed for an unexpected reason");
+    require(called == expectedProvider, "release provider called at the wrong validation stage");
+    require(!stages.contains(forbiddenStage) && !stages.contains("launching") && !stages.contains("running"), "invalid prerequisites reached installation or launch");
+    require(!fs::exists(settings.instanceDir / L"mods/dash-client.jar") && !fs::exists(settings.instanceDir / L".dash-loader/launch-session.json"), "invalid preparation wrote runtime/session into the instance");
+}
+int unitTests() {
+    require(dash::findRunningMinecraft().empty(), "close Minecraft before isolated coordinator prerequisite tests");
+    auto fixture = fs::temp_directory_path() / (L"dash-coordinator-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    fs::create_directories(fixture);
+    Signer signer;
+    dash::Core core(dash::AppPaths::under(fixture / "data"), signer.trust);
+    auto jar = fixture / "artifacts/dash-client-1.0.34.jar";
+    fixtureJar(jar);
+    auto release = fixtureRelease(core, signer, jar);
+
+    dash::Settings missing;
+    missing.instanceDir = fixture / "missing";
+    blocked(core, missing, release, "", false);
+    auto noFabric = fixture / "no-fabric";
+    write(noFabric / "versions/1.21.11/1.21.11.json", R"({"id":"1.21.11","javaVersion":{"majorVersion":21}})");
+    missing.instanceDir = noFabric;
+    blocked(core, missing, release, "Fabric", false);
+    auto wrongMinecraft = profile(fixture / "wrong-minecraft", "1.20.1");
+    blocked(core, wrongMinecraft, release, "1.20.1", true);
+    auto oldFabric = profile(fixture / "old-fabric", "1.21.11", "0.19.4");
+    blocked(core, oldFabric, release, "0.19.4", true);
+    auto absentExact = profile(fixture / "absent-exact");
+    absentExact.versionId = "does-not-exist";
+    blocked(core, absentExact, release, "Fabric", false);
+    auto ambiguous = profile(fixture / "ambiguous");
+    profile(ambiguous.instanceDir, "1.21.11", "0.20.0");
+    ambiguous.versionId.clear();
+    blocked(core, ambiguous, release, "Fabric", false);
+    auto forged = profile(fixture / "forged-provider");
+    auto untrusted = release;
+    untrusted.manifestBytes += " ";
+    blocked(core, forged, untrusted, "signature verification failed", true);
+    auto incompatibleJava = profile(fixture / "incompatible-java", "1.21.11", "0.19.5", 26);
+    blocked(core, incompatibleJava, release, "Java x64", true);
+    bool providerCalled = false, cancelled = false;
+    try { dash::prepareAndLaunch(core, forged, {}, [] { return true; }, [&] { providerCalled = true; return release; }); }
+    catch (const std::exception&) { cancelled = true; }
+    require(cancelled && !providerCalled, "cancelled preparation reached release or launch");
+
+    // Complete signed preparation/install reaches a deliberately absent launcher.
+    // This fixture JAR contains metadata only and is never executed as Minecraft.
+    auto launchFailure = profile(fixture / "missing-launcher");
+    write(launchFailure.instanceDir / "mods/third-party.jar", "unrelated mod bytes");
+    auto unrelatedHash = dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar");
+    seedVerifiedCache(core, release, jar.parent_path(), true);
+    bool failed = false;
+    std::set<std::string> stages;
+    try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }); }
+    catch (const std::exception&) { failed = true; }
+    require(failed && stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing launcher did not fail after complete signed preparation");
+    require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator failed to install the verified fixture runtime");
+    for (bool missingJar : {false, true}) {
+        auto installedJar = launchFailure.instanceDir / "mods/dash-client.jar";
+        if (missingJar) fs::remove(installedJar);
+        else write(installedJar, "corrupt tracked fixture jar");
+        stages.clear();
+        try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }); }
+        catch (const std::exception&) { }
+        require(stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing/corrupt tracked runtime short-circuited repair");
+        require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator did not repair the tracked runtime");
+    }
+    require(!fs::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "launch failure retained a secret intent");
+    require(dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar") == unrelatedHash, "coordinator changed an unrelated mod");
+    require(dash::findRunningMinecraft().empty(), "prerequisite fixture tests unexpectedly launched a game");
+    std::cout << "PASS coordinator missing game/Fabric/profile, ambiguous profile, wrong MC/Fabric/Java, signature revalidation, cancellation, signed cache/install, failed launch cleanup, unrelated mods\n";
+    std::wcout << L"Fixture directory: " << fixture.native() << L"\n";
+    return 0;
+}
+std::map<std::wstring, std::wstring> arguments(int argc, wchar_t** argv) {
+    std::map<std::wstring, std::wstring> values;
+    for (int i = 2; i < argc; i += 2) {
+        require(i + 1 < argc && std::wstring(argv[i]).starts_with(L"--"), "expected --key value launch option");
+        require(values.emplace(argv[i], argv[i + 1]).second, "duplicate launch option");
+    }
+    for (auto key : {L"--data", L"--manifest", L"--signature", L"--artifacts", L"--instance", L"--metadata-root", L"--profile", L"--launcher"})
+        require(values.contains(key), "missing required actual-Legacy launch option");
+    require(values.size() == 8 || (values.size() == 9 && values.contains(L"--timeout")), "unknown actual-Legacy launch option");
+    return values;
+}
+int actualLegacy(int argc, wchar_t** argv) {
+    auto options = arguments(argc, argv);
+    auto progress = [](const dash::OperationProgress& p) { std::cout << p.stage << " " << p.message << std::endl; };
+    dash::Core core(dash::AppPaths::under(fs::path(options.at(L"--data"))), dash::releaseTrustStore(), progress);
+    auto release = core.verifyRelease(read(options.at(L"--manifest")), read(options.at(L"--signature"), 8192));
+    seedVerifiedCache(core, release, fs::path(options.at(L"--artifacts")), true);
+    dash::Settings settings;
+    settings.instanceDir = fs::path(options.at(L"--instance"));
+    settings.metadataRoot = fs::path(options.at(L"--metadata-root"));
+    settings.versionId = dash::toUtf8(options.at(L"--profile"));
+    settings.launcherPath = fs::path(options.at(L"--launcher"));
+    auto selected = dash::configuredProfile(settings);
+    require(selected.explicitGameDirectory && fs::equivalent(selected.launcherGameRoot, selected.directory), "actual Legacy harness requires the explicit game root to equal the metadata root");
+    int timeout = options.contains(L"--timeout") ? std::stoi(options.at(L"--timeout")) : 180;
+    require(timeout >= 10 && timeout <= 600, "launch timeout must be 10..600 seconds");
+    std::cout << "Invoking production prepareAndLaunch with the real signed release; normal Legacy account selection may be required." << std::endl;
+    auto outcome = dash::prepareAndLaunch(core, settings, progress, {}, [&] { return release; }, std::chrono::seconds(timeout));
+    require(outcome.receipt.initialized && outcome.installed.verified && !outcome.manualFallback, "actual Legacy launch did not return a fully verified native launch outcome");
+    std::cout << Json{{"verified", true}, {"installed", outcome.installed.verified}, {"pid", outcome.receipt.pid}, {"runtimeVersion", outcome.receipt.runtimeVersion},
+        {"runtimeSha256", outcome.receipt.runtimeSha256}, {"profile", outcome.instance.versionId}, {"manualFallback", outcome.manualFallback}}.dump() << "\n";
+    return 0;
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        if (argc > 1 && std::wstring(argv[1]) == L"--legacy") return actualLegacy(argc, argv);
+        require(argc == 1, "use no arguments for nonlaunch tests, or --legacy with explicit launch options");
+        return unitTests();
+    } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << "\n"; return 1; }
+}

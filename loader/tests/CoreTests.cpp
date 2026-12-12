@@ -204,8 +204,13 @@ int run() {
     installed = core.installRuntime(release, one, instance, false);
     require(installed.verified, "repair failed");
     dash::Settings settings{instance, {}, "uk"};
+    settings.metadataRoot = instance;
+    settings.versionId = "Fabric 1.21.11";
     core.saveSettings(settings);
     require(core.loadSettings().instanceDir == instance, "settings did not persist");
+    require(core.loadSettings().metadataRoot == instance && core.loadSettings().versionId == "Fabric 1.21.11", "exact launch profile did not persist");
+    settings.versionId = "../outside";
+    rejects([&] { core.saveSettings(settings); }, "unsafe profile ID persisted");
 
     const auto paths = core.paths();
     auto partial = paths.downloads / "abandoned.part";

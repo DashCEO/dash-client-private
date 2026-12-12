@@ -13,6 +13,7 @@
 #include "dash/Core.h"
 #include "dash/Platform.h"
 #include "dash/ReleaseTrust.h"
+#include "dash/LaunchCoordinator.h"
 
 #include <algorithm>
 #include <atomic>
@@ -49,6 +50,8 @@ constexpr int ID_SETTINGS_CANCEL = 207;
 constexpr int ID_VERIFY = 208;
 constexpr int ID_ROLLBACK = 209;
 constexpr int ID_LOGS = 210;
+constexpr int ID_GAME_PATH = 211;
+constexpr int ID_GAME_PATH_PICK = 212;
 
 template <typename T> class ComPtr {
 public:
@@ -62,7 +65,7 @@ private:
     T* pointer_ = nullptr;
 };
 
-enum class State { Detecting, Missing, Found, GameRunning, Checking, Downloading, Verifying, Ready, Error };
+enum class State { Missing, Found, FabricChecking, RuntimeChecking, Downloading, Installing, Starting, Waiting, Success, Error };
 enum class Job { Scan, Check, Download, Install, Verify, Launch, Rollback, CleanupPreview, Cleanup };
 
 struct WorkerResult {
@@ -76,6 +79,7 @@ struct WorkerResult {
     std::optional<Release> release;
     fs::path cachedJar;
     std::optional<InstalledRuntime> installed;
+    std::optional<LaunchOutcome> launched;
     std::optional<CleanupPlan> cleanup;
     std::optional<CleanupResult> cleaned;
     std::wstring updateWarning;
@@ -127,6 +131,8 @@ struct SettingsDialog {
     HWND window = nullptr;
     HWND parent = nullptr;
     HWND instancePath = nullptr;
+    HWND gamePath = nullptr;
+    std::vector<MinecraftInstance> catalog;
     HWND launcherPath = nullptr;
     HWND list = nullptr;
     HFONT font = nullptr;
@@ -148,25 +154,43 @@ struct SettingsDialog {
         font = CreateFontW(-scaled(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         background = CreateSolidBrush(RGB(22, 26, 25));
-        add(L"STATIC", L"Інсталяція Minecraft", 0, 24, 20, 560, 25, 0);
+        add(L"STATIC", L"Точний Fabric-профіль", 0, 24, 20, 560, 25, 0);
         list = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 24, 53, 560, 180, ID_INSTANCE_LIST);
-        for (const auto& item : *instances) {
-            auto label = item.source + L" — " + item.directory.wstring();
+        for (const auto& item : catalog) {
+            auto label = fromUtf8(item.versionId) + L" — " + item.directory.wstring();
             SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
-        instancePath = add(L"EDIT", settings.instanceDir.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 94, 448, 31, ID_PATH);
+        instancePath = add(L"EDIT", (settings.metadataRoot.empty() ? settings.instanceDir : settings.metadataRoot).c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 94, 448, 31, ID_PATH);
         add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 94, 102, 31, ID_PATH_PICK);
-        add(L"STATIC", L"Minecraft Launcher / TLauncher / Legacy Launcher", 0, 24, 151, 560, 25, 0);
-        launcherPath = add(L"EDIT", settings.launcherPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 183, 448, 31, ID_LAUNCHER);
-        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 183, 102, 31, ID_LAUNCHER_PICK);
-        add(L"STATIC", L"Після встановлення виберіть цей Fabric-профіль у вашому лаунчері.\nСумісність Java визначається за вимогами гри та Runtime.", 0, 24, 235, 560, 56, 0);
-        add(L"BUTTON", L"Перевірити файли", WS_TABSTOP, 24, 310, 174, 32, ID_VERIFY);
-        add(L"BUTTON", L"Попередня версія", WS_TABSTOP, 210, 310, 174, 32, ID_ROLLBACK);
-        add(L"BUTTON", L"Журнал", WS_TABSTOP, 396, 310, 188, 32, ID_LOGS);
-        add(L"BUTTON", L"Зберегти", WS_TABSTOP | BS_DEFPUSHBUTTON, 340, 373, 118, 34, ID_SETTINGS_SAVE);
-        add(L"BUTTON", L"Скасувати", WS_TABSTOP, 468, 373, 116, 34, ID_SETTINGS_CANCEL);
-        for (std::size_t i = 0; i < instances->size(); ++i) {
-            if ((*instances)[i].directory == settings.instanceDir) SendMessageW(list, CB_SETCURSEL, i, 0);
+        add(L"STATIC", L"Точна директорія гри (mods, options, saves)", 0, 24, 142, 560, 25, 0);
+        gamePath = add(L"EDIT", settings.instanceDir.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 174, 448, 31, ID_GAME_PATH);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 174, 102, 31, ID_GAME_PATH_PICK);
+        add(L"STATIC", L"Встановлений Minecraft Launcher / TLauncher / Legacy", 0, 24, 226, 560, 25, 0);
+        launcherPath = add(L"EDIT", settings.launcherPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 258, 448, 31, ID_LAUNCHER);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 258, 102, 31, ID_LAUNCHER_PICK);
+        add(L"STATIC", L"Legacy: вибраний Fabric-профіль запускається автоматично.\nУспіх підтверджується тільки самим DashClient через приватний IPC.\nПерше поле — корінь із versions; друге — фактична директорія гри.", 0, 24, 310, 560, 74, 0);
+        add(L"BUTTON", L"Перевірити файли", WS_TABSTOP, 24, 405, 174, 32, ID_VERIFY);
+        add(L"BUTTON", L"Попередня версія", WS_TABSTOP, 210, 405, 174, 32, ID_ROLLBACK);
+        add(L"BUTTON", L"Журнал", WS_TABSTOP, 396, 405, 188, 32, ID_LOGS);
+        add(L"BUTTON", L"Зберегти", WS_TABSTOP | BS_DEFPUSHBUTTON, 340, 468, 118, 34, ID_SETTINGS_SAVE);
+        add(L"BUTTON", L"Скасувати", WS_TABSTOP, 468, 468, 116, 34, ID_SETTINGS_CANCEL);
+        for (std::size_t i = 0; i < catalog.size(); ++i) {
+            if (catalog[i].directory == settings.instanceDir && (settings.versionId.empty() || catalog[i].versionId == settings.versionId)) {
+                SendMessageW(list, CB_SETCURSEL, i, 0); break;
+            }
+        }
+    }
+
+    void refreshProfiles() {
+        auto before = settings.versionId;
+        LRESULT chosen = SendMessageW(list, CB_GETCURSEL, 0, 0);
+        if (chosen >= 0 && static_cast<std::size_t>(chosen) < catalog.size()) before = catalog[chosen].versionId;
+        catalog = enumerateMinecraftProfiles(windowText(instancePath), windowText(gamePath));
+        SendMessageW(list, CB_RESETCONTENT, 0, 0);
+        for (std::size_t i=0; i<catalog.size(); ++i) {
+            auto label = fromUtf8(catalog[i].versionId) + L" — " + catalog[i].directory.wstring();
+            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (catalog[i].versionId == before || catalog.size() == 1) SendMessageW(list, CB_SETCURSEL, i, 0);
         }
     }
 
@@ -196,14 +220,28 @@ struct SettingsDialog {
         case WM_COMMAND:
             if (LOWORD(wparam) == ID_PATH_PICK) {
                 auto value = chooseDirectory(hwnd);
-                if (!value.empty()) SetWindowTextW(self->instancePath, value.c_str());
+                if (!value.empty()) {
+                    SetWindowTextW(self->instancePath, value.c_str());
+                    SetWindowTextW(self->gamePath, value.c_str());
+                    self->refreshProfiles();
+                }
+            } else if (LOWORD(wparam) == ID_GAME_PATH_PICK) {
+                auto value = chooseDirectory(hwnd);
+                if (!value.empty()) { SetWindowTextW(self->gamePath, value.c_str()); self->refreshProfiles(); }
+            } else if ((LOWORD(wparam) == ID_PATH || LOWORD(wparam) == ID_GAME_PATH) && HIWORD(wparam) == EN_KILLFOCUS) {
+                self->refreshProfiles();
             } else if (LOWORD(wparam) == ID_LAUNCHER_PICK) {
                 auto value = chooseLauncher(hwnd);
                 if (!value.empty()) SetWindowTextW(self->launcherPath, value.c_str());
             } else if (LOWORD(wparam) == ID_INSTANCE_LIST && HIWORD(wparam) == CBN_SELCHANGE) {
                 LRESULT index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
-                if (index >= 0 && static_cast<std::size_t>(index) < self->instances->size())
-                    SetWindowTextW(self->instancePath, (*self->instances)[index].directory.c_str());
+                if (index >= 0 && static_cast<std::size_t>(index) < self->catalog.size()) {
+                    auto selected = self->catalog[index];
+                    auto root = selected.launcherGameRoot.empty() ? selected.directory : selected.launcherGameRoot;
+                    SetWindowTextW(self->instancePath, root.c_str());
+                    SetWindowTextW(self->gamePath, selected.directory.c_str());
+                    self->settings.versionId = selected.versionId;
+                }
             } else if (LOWORD(wparam) == ID_SETTINGS_SAVE) {
                 auto selected = inspectMinecraftInstance(windowText(self->instancePath));
                 if (!selected.recognized) {
@@ -216,7 +254,16 @@ struct SettingsDialog {
                     MessageBoxW(hwnd, L"Виберіть наявний EXE Minecraft-лаунчера або залиште поле порожнім.", L"DashClient", MB_OK | MB_ICONWARNING);
                     return 0;
                 }
-                self->settings.instanceDir = selected.directory;
+                auto game = fs::path(windowText(self->gamePath));
+                if (game.empty()) game = selected.directory;
+                if (!fs::is_directory(game)) {
+                    MessageBoxW(hwnd, L"Виберіть наявну фактичну директорію гри.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                }
+                self->settings.instanceDir = fs::weakly_canonical(game);
+                self->settings.metadataRoot = selected.directory;
+                self->settings.versionId.clear();
+                auto index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
+                if (index >= 0 && static_cast<std::size_t>(index) < self->catalog.size()) self->settings.versionId = self->catalog[index].versionId;
                 self->settings.launcherPath = launcher;
                 self->accepted = true;
                 DestroyWindow(hwnd);
@@ -248,11 +295,12 @@ struct SettingsDialog {
         dialog.parent = parent;
         dialog.settings = settings;
         dialog.instances = &instances;
+        dialog.catalog = instances;
         RECT parentRect{};
         GetWindowRect(parent, &parentRect);
         HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Налаштування DashClient",
             WS_POPUP | WS_CAPTION | WS_SYSMENU, parentRect.left + 30, parentRect.top + 30,
-            MulDiv(626, GetDpiForWindow(parent), 96), MulDiv(464, GetDpiForWindow(parent), 96),
+            MulDiv(626, GetDpiForWindow(parent), 96), MulDiv(559, GetDpiForWindow(parent), 96),
             parent, nullptr, wc.hInstance, &dialog);
         if (!window) return false;
         BOOL dark = TRUE;
@@ -453,7 +501,7 @@ private:
     std::optional<Release> release_;
     fs::path cachedJar_;
     std::optional<InstalledRuntime> installed_;
-    State state_ = State::Detecting;
+    State state_ = State::RuntimeChecking;
     std::wstring detail_ = L"Знаходимо Minecraft та перевіряємо середовище.";
     OperationProgress progress_;
     std::atomic<bool> cancelled_{false};
@@ -549,17 +597,18 @@ private:
 
     std::wstring stateTitle() const {
         switch (state_) {
-        case State::Detecting: return L"Перевірка установки";
         case State::Missing: return L"Minecraft не знайдено";
         case State::Found: return L"Minecraft знайдено";
-        case State::GameRunning: return L"Minecraft запущено";
-        case State::Checking: return L"Перевірка установки";
-        case State::Downloading: return L"Завантаження DashClient";
-        case State::Verifying: return L"Перевірка Runtime";
-        case State::Ready: return L"DashClient готовий";
+        case State::FabricChecking: return L"Перевірка Fabric";
+        case State::RuntimeChecking: return L"Перевірка DashClient";
+        case State::Downloading: return L"Завантаження Runtime";
+        case State::Installing: return L"Встановлення DashClient";
+        case State::Starting: return L"Запуск Minecraft";
+        case State::Waiting: return L"Очікування завантаження DashClient";
+        case State::Success: return L"DashClient успішно запущено";
         case State::Error: return L"Помилка запуску";
         }
-        return L"DashClient";
+        return L"Перевірка DashClient";
     }
 
     void paint() {
@@ -644,19 +693,8 @@ private:
     }
 
     void controls() {
-        std::wstring label;
-        bool enabled = !busy_ && processes_.empty();
-        if (busy_) label = state_ == State::Downloading ? L"Завантаження…" : L"Перевірка…";
-        else if (!processes_.empty()) { label = L"Minecraft уже запущено"; enabled = false; }
-        else if (!selected_.recognized) label = L"Вибрати Minecraft";
-        else if (!selected_.hasFabric) label = L"Відкрити лаунчер";
-        else if (installed_ && installed_->verified) {
-            label = release_ && installed_->version != release_->version ? L"Оновити DashClient" : L"Запустити DashClient";
-        } else if (!release_) label = L"Перевірити оновлення";
-        else if (cachedJar_.empty()) label = L"Завантажити DashClient";
-        else label = L"Встановити DashClient";
-        SetWindowTextW(primary_, label.c_str());
-        EnableWindow(primary_, enabled);
+        SetWindowTextW(primary_, L"Запустити DashClient");
+        EnableWindow(primary_, !busy_);
         EnableWindow(settingsButton_, !busy_);
         EnableWindow(cleanupButton_, !busy_);
         InvalidateRect(window_, nullptr, FALSE);
@@ -668,7 +706,7 @@ private:
         busy_ = true;
         cancelled_.store(false);
         progress_ = {};
-        state_ = job == Job::Download ? State::Downloading : (job == Job::Install || job == Job::Verify || job == Job::Launch ? State::Verifying : State::Checking);
+        state_ = job == Job::Download ? State::Downloading : (job == Job::Install || job == Job::Verify || job == Job::Launch ? State::RuntimeChecking : State::RuntimeChecking);
         detail_ = L"Зачекайте, триває перевірка.";
         controls();
         Settings settings = settings_;
@@ -687,19 +725,38 @@ private:
                 if (job == Job::Scan) {
                     result->settings = core.loadSettings();
                     result->instances = findMinecraftInstances();
-                    if (result->settings.instanceDir.empty() && !result->instances.empty())
-                        result->settings.instanceDir = result->instances.front().directory;
+                    std::vector<MinecraftInstance> exact;
+                    for (const auto& found : result->instances) {
+                        auto root = found.launcherGameRoot.empty() ? found.directory : found.launcherGameRoot;
+                        auto profiles = enumerateMinecraftProfiles(root, found.directory);
+                        if (profiles.empty()) exact.push_back(found);
+                        else for (auto profile : profiles) {
+                            profile.source = found.source;
+                            if (std::none_of(exact.begin(), exact.end(), [&](const auto& p) {return p.directory==profile.directory && p.versionId==profile.versionId;})) exact.push_back(profile);
+                        }
+                    }
+                    result->instances = std::move(exact);
+                    if (result->settings.instanceDir.empty() && !result->instances.empty()) {
+                        const auto& first = result->instances.front();
+                        result->settings.instanceDir = first.directory;
+                        result->settings.metadataRoot = first.launcherGameRoot.empty() ? first.directory : first.launcherGameRoot;
+                        result->settings.versionId = first.versionId;
+                    }
                     if (result->settings.launcherPath.empty()) {
                         auto launchers = findMinecraftLaunchers();
                         if (!launchers.empty()) result->settings.launcherPath = launchers.front();
                     }
                 } else result->instances = currentInstances;
-                result->selected = inspectMinecraftInstance(result->settings.instanceDir);
+                try { result->selected = configuredProfile(result->settings); }
+                catch (const CoreError&) { result->selected = inspectMinecraftInstance(result->settings.metadataRoot.empty() ? result->settings.instanceDir : result->settings.metadataRoot); }
                 result->processes = findRunningMinecraft();
                 if (job == Job::Scan || job == Job::Check) {
                     int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
                     result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
-                    if (result->selected.recognized) result->installed = core.verifyInstalled(result->selected.directory);
+                    if (result->selected.recognized) {
+                        try { result->installed = core.verifyInstalled(result->selected.directory); }
+                        catch (const CoreError&) { result->installed = InstalledRuntime{}; }
+                    }
                 }
                 if (job == Job::Scan || job == Job::Check) {
                     try {
@@ -715,7 +772,17 @@ private:
                     for (auto& java : result->runtimes)
                         java.compatible = java.x64 && java.major >= required && (maximum <= 0 || java.major <= maximum);
                 }
-                if (job == Job::Download) {
+                if (job == Job::Launch) {
+                    auto notify = [this](const OperationProgress& progress) {
+                        auto pointer = std::make_unique<OperationProgress>(progress);
+                        if (PostMessageW(window_, WM_PROGRESS, 0, reinterpret_cast<LPARAM>(pointer.get()))) pointer.release();
+                    };
+                    result->launched = prepareAndLaunch(core, result->settings, notify, [this] { return cancelled_.load(); });
+                    result->selected = result->launched->instance;
+                    result->installed = result->launched->installed;
+                    result->runtimes = {result->launched->java};
+                    core.saveSettings(result->settings);
+                } else if (job == Job::Download) {
                     if (!latest) throw CoreError("Перевірте наявність оновлень.");
                     result->cachedJar = core.fetchRuntime(*latest);
                 } else if (job == Job::Install) {
@@ -734,11 +801,10 @@ private:
                         throw CoreError("Сумісний Java x64 runtime не знайдено. Перевірте Java у вашому лаунчері.");
                     result->cachedJar = cached.empty() ? core.fetchRuntime(*latest) : cached;
                     result->installed = core.installRuntime(*latest, result->cachedJar, result->selected.directory, !findRunningMinecraft().empty());
-                } else if (job == Job::Verify || job == Job::Launch) {
+                } else if (job == Job::Verify) {
                     if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
                     result->installed = core.verifyInstalled(result->selected.directory);
-                    if (job == Job::Launch && !result->installed->verified)
-                        throw CoreError("Runtime пошкоджено або не пройшов перевірку. Перевстановіть DashClient перед запуском.");
+
                 } else if (job == Job::Rollback) {
                     if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
                     result->installed = core.rollback(result->selected.directory, !findRunningMinecraft().empty());
@@ -807,26 +873,34 @@ private:
             MessageBoxW(window_, text.c_str(), L"Очищення завершено", MB_OK | MB_ICONINFORMATION);
         }
         controls();
-        if (result->job == Job::Launch) openLauncher();
+        if (result->launched) {
+            receipt_ = result->launched->receipt;
+            state_ = State::Success;
+            detail_ = L"Minecraft " + fromUtf8(receipt_->minecraftVersion) + L" · Fabric " + fromUtf8(receipt_->fabricLoader)
+                + L" · Dash " + fromUtf8(receipt_->runtimeVersion) + L" · PID " + std::to_wstring(receipt_->pid);
+            controls();
+        }
         if (result->cleanup) cleanupPreview(*result->cleanup);
     }
 
     void refreshState() {
+        if (receipt_) {
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, receipt_->pid);
+            DWORD code = 0;
+            bool alive = process && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
+            if (process) CloseHandle(process);
+            if (alive) { state_ = State::Success; return; }
+            receipt_.reset();
+        }
         if (!processes_.empty()) {
-            state_ = State::GameRunning;
-            detail_ = L"Гра працює. Для встановлення або оновлення закрийте Minecraft.";
+            state_ = State::Found;
+            detail_ = L"Minecraft уже працює. Для підготовки DashClient закрийте гру та запустіть вибраний Fabric-профіль цією кнопкою.";
         } else if (!selected_.recognized) {
             state_ = State::Missing;
-            detail_ = L"Запустіть гру або виберіть директорію Minecraft у налаштуваннях.";
-        } else if (!selected_.hasFabric) {
-            state_ = State::Found;
-            detail_ = L"Fabric не знайдено. Встановіть сумісний Fabric Loader у вибраний профіль.";
-        } else if (installed_ && installed_->verified) {
-            state_ = State::Ready;
-            detail_ = L"DashClient встановлено. Відкрийте обраний Fabric-профіль у вашому лаунчері.";
+            detail_ = L"Виберіть встановлений Minecraft і точний Fabric-профіль у налаштуваннях.";
         } else {
             state_ = State::Found;
-            detail_ = L"Fabric знайдено. Перевірте оновлення та встановіть DashClient.";
+            detail_ = L"Кнопка перевірить Fabric і Java, підготує Runtime та запустить саме вибраний профіль.";
         }
     }
 
@@ -837,7 +911,9 @@ private:
         try {
             Core(paths_, releaseTrustStore()).saveSettings(updated);
             settings_ = updated;
-            selected_ = inspectMinecraftInstance(settings_.instanceDir);
+            try { selected_ = configuredProfile(settings_); }
+            catch (const CoreError&) { selected_ = inspectMinecraftInstance(settings_.metadataRoot.empty() ? settings_.instanceDir : settings_.metadataRoot); }
+            receipt_.reset();
             installed_.reset();
             release_.reset();
             cachedJar_.clear();
@@ -849,36 +925,11 @@ private:
         }
     }
 
-    void openLauncher() {
-        processes_ = findRunningMinecraft();
-        if (!processes_.empty()) { refreshState(); controls(); return; }
-        std::wstring error;
-        if (!openMinecraftLauncher(settings_.launcherPath, error)) {
-            state_ = State::Error;
-            detail_ = error;
-        } else {
-            detail_ = L"У лаунчері виберіть Fabric instance " + selected_.directory.filename().wstring() + L" і натисніть «Грати».";
-        }
-        controls();
-    }
-
     void primary() {
         if (busy_) return;
-        processes_ = findRunningMinecraft();
-        if (!processes_.empty()) { refreshState(); controls(); return; }
-        if (!selected_.recognized) { openSettings(); return; }
-        if (!selected_.hasFabric || (installed_ && installed_->verified && (!release_ || installed_->version == release_->version))) {
-            if (settings_.launcherPath.empty()) {
-                openSettings();
-                return;
-            }
-            if (selected_.hasFabric) start(Job::Launch);
-            else openLauncher();
-            return;
-        }
-        if (!release_) start(Job::Check);
-        else if (cachedJar_.empty()) start(Job::Download);
-        else start(Job::Install);
+        receipt_.reset();
+        if (!selected_.recognized || settings_.launcherPath.empty() || settings_.versionId.empty()) { openSettings(); return; }
+        start(Job::Launch);
     }
 
     LRESULT dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -938,13 +989,16 @@ private:
             }
             return 0;
         case WM_PROGRESS: {
-            std::unique_ptr<OperationProgress> value(reinterpret_cast<OperationProgress*>(lparam));
-            progress_ = *value;
-            if (value->stage.find("download") != std::string::npos) state_ = State::Downloading;
-            else if (value->stage.find("verify") != std::string::npos || value->stage.find("install") != std::string::npos) state_ = State::Verifying;
-            if (!value->message.empty()) detail_ = fromUtf8(value->message);
-            controls();
-            return 0;
+            std::unique_ptr<OperationProgress> update(reinterpret_cast<OperationProgress*>(lparam));
+            progress_ = *update;
+            if (update->stage == "fabric") state_ = State::FabricChecking;
+            else if (update->stage == "downloading") state_ = State::Downloading;
+            else if (update->stage == "installing") state_ = State::Installing;
+            else if (update->stage == "launching") state_ = State::Starting;
+            else if (update->stage == "waiting" || update->stage == "manual") state_ = State::Waiting;
+            else if (update->stage != "running") state_ = State::RuntimeChecking;
+            detail_ = fromUtf8(update->message);
+            controls(); return 0;
         }
         case WM_RESULT: completed(std::unique_ptr<WorkerResult>(reinterpret_cast<WorkerResult*>(lparam))); return 0;
         case WM_CLOSE:
@@ -963,6 +1017,7 @@ private:
         return DefWindowProcW(window_, message, wparam, lparam);
     }
     int idleTicks_ = 0;
+    std::optional<RuntimeReceipt> receipt_;
 };
 } // namespace
 

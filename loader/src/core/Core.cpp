@@ -687,12 +687,14 @@ Settings Core::loadSettings() const {
     Lock lock(paths_.root);
     auto data = readOrEmpty(paths_.root / L"settings.json");
     if (data.empty()) return {};
-    fields(data, {"schema", "instanceDir", "launcherPath", "language"});
+    fields(data, {"schema", "instanceDir", "launcherPath", "language", "metadataRoot", "versionId"});
     if (integerField(data, "schema", 1) != 1) throw CoreError("Unsupported loader settings version.");
     Settings settings;
     if (data.contains("instanceDir") && data["instanceDir"].is_string()) settings.instanceDir = fs::path(wide(data["instanceDir"].get<std::string>()));
     if (data.contains("launcherPath") && data["launcherPath"].is_string()) settings.launcherPath = fs::path(wide(data["launcherPath"].get<std::string>()));
     if (data.contains("language")) settings.language = textField(data, "language", 8);
+    if (data.contains("metadataRoot") && data["metadataRoot"].is_string()) settings.metadataRoot = fs::path(wide(data["metadataRoot"].get<std::string>()));
+    if (data.contains("versionId") && data["versionId"].is_string()) settings.versionId = data["versionId"].get<std::string>();
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") settings.language = "uk";
     return settings;
 }
@@ -700,6 +702,9 @@ Settings Core::loadSettings() const {
 void Core::saveSettings(const Settings& settings) {
     Lock lock(paths_.root);
     if (!settings.instanceDir.empty()) canonicalInstance(settings.instanceDir);
+    if (!settings.metadataRoot.empty()) canonicalInstance(settings.metadataRoot);
+    if (settings.versionId.size() > 160 || settings.versionId.find_first_of("/\\:\r\n") != std::string::npos
+            || settings.versionId.find("..") != std::string::npos) throw CoreError("Invalid exact Minecraft profile ID.");
     if (!settings.launcherPath.empty()) {
         noReparse(settings.launcherPath);
         if (!fs::is_regular_file(settings.launcherPath) || settings.launcherPath.extension() != L".exe")
@@ -707,7 +712,8 @@ void Core::saveSettings(const Settings& settings) {
     }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") throw CoreError("Unsupported interface language.");
     writeAtomic(paths_.root / L"settings.json", Json{{"schema", 1}, {"instanceDir", utf8(settings.instanceDir.native())},
-        {"launcherPath", utf8(settings.launcherPath.native())}, {"language", settings.language}}.dump(2));
+        {"launcherPath", utf8(settings.launcherPath.native())}, {"language", settings.language},
+        {"metadataRoot", utf8(settings.metadataRoot.native())}, {"versionId", settings.versionId}}.dump(2));
 }
 
 Release Core::verifyRelease(const std::string& manifestBytes, const std::string& signatureBytes) const {

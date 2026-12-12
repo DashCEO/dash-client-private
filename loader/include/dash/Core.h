@@ -90,6 +90,8 @@ struct Settings {
     fs::path instanceDir;
     fs::path launcherPath;
     std::string language = "uk";
+    fs::path metadataRoot;
+    std::string versionId;
 };
 
 struct CleanupEntry {

@@ -668,6 +668,7 @@ public class DashClientClient implements ClientModInitializer {
                     drawHud(graphics, client, showActiveStatus);
                 }
         );
+        com.dash.client.client.runtime.LoaderRuntimeBridge.register();
     }
 
     private static boolean isMultiplayerWorld(Minecraft client) {

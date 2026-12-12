@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cctype>
 #include <cwctype>
+#include <cwchar>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -105,7 +106,7 @@ std::map<std::string, std::string> metadataStrings(const std::string& json) {
             return true;
         });
         if (!value.is_object()) return result;
-        for (auto key : {"id", "inheritsFrom", "mainClass"}) {
+        for (auto key : {"id", "inheritsFrom", "jar", "clientVersion", "mainClass"}) {
             if (value.contains(key) && value[key].is_string()) result[key] = value[key].get<std::string>();
         }
         if (value.contains("javaVersion") && value["javaVersion"].is_object()) {
@@ -113,6 +114,14 @@ std::map<std::string, std::string> metadataStrings(const std::string& json) {
             if (java != value["javaVersion"].end() && java->is_number_integer()) {
                 int major = java->get<int>();
                 if (major > 0 && major < 1000) result["javaMajor"] = std::to_string(major);
+            }
+        }
+        if (value.contains("libraries") && value["libraries"].is_array()) {
+            for (const auto& library : value["libraries"]) {
+                if (!library.is_object() || !library.contains("name") || !library["name"].is_string()) continue;
+                auto name = library["name"].get<std::string>();
+                constexpr std::string_view prefix = "net.fabricmc:fabric-loader:";
+                if (name.starts_with(prefix)) { result["fabricLoader"] = name.substr(prefix.size()); break; }
             }
         }
     } catch (const std::exception&) {
@@ -136,18 +145,29 @@ bool plainVersionToken(const std::string& value) {
         });
 }
 
+bool safeProfileId(const std::string& value) {
+    if (value.empty() || value.size() > 240 || value == "." || value == ".." || value.front() == '-') return false;
+    if (value.back() == ' ' || value.back() == '.') return false;
+    if (value.find_first_of("<>:\"/\\|?*\r\n\t") != std::string::npos) return false;
+    return std::none_of(value.begin(), value.end(), [](unsigned char c) { return c < 32; });
+}
+
 void scanVersionDirectory(const fs::path& root, MinecraftInstance& instance) {
     for (const auto& path : childDirectories(root / L"versions")) {
         auto json = readMetadata(path / (path.filename().wstring() + L".json"));
         if (json.empty()) continue;
         auto strings = metadataStrings(json);
         auto id = strings["id"];
+        if (!safeProfileId(id) || fromUtf8(id) != path.filename().wstring()) continue;
         auto mainClass = strings["mainClass"];
         bool fabric = mainClass.starts_with("net.fabricmc.loader.") || id.starts_with("fabric-loader-");
         std::string game = strings["inheritsFrom"];
+        if (game.empty()) game = strings["jar"];
+        if (game.empty()) game = strings["clientVersion"];
         if (game.empty() && id.starts_with("1.")) game = id;
         if (!fabric || !plainVersionToken(game)) continue;
         auto loaderVersion = versionFromFabricId(id);
+        if (loaderVersion.empty()) loaderVersion = strings["fabricLoader"];
         bool preferredGame = game == "1.21.11";
         bool previousPreferred = instance.minecraftVersion == "1.21.11";
         bool newerForSameGame = game == instance.minecraftVersion
@@ -157,6 +177,10 @@ void scanVersionDirectory(const fs::path& root, MinecraftInstance& instance) {
             instance.minecraftVersion = game;
             instance.fabricVersion = loaderVersion;
             instance.hasFabric = true;
+            instance.launcherGameRoot = root;
+            instance.versionsDirectory = root / L"versions";
+            instance.profileJson = path / (path.filename().wstring() + L".json");
+            instance.versionId = id;
             instance.javaMajor = 0;
             if (!strings["javaMajor"].empty()) instance.javaMajor = std::stoi(strings["javaMajor"]);
             else {
@@ -205,7 +229,12 @@ std::string captureJavaVersion(const fs::path& executable, const std::function<b
             }
             continue;
         }
-        if (WaitForSingleObject(processHandle.get(), 20) == WAIT_OBJECT_0) break;
+        if (WaitForSingleObject(processHandle.get(), 20) == WAIT_OBJECT_0) {
+            // A fast probe can exit between the previous Peek and Wait. Drain its final output before returning.
+            DWORD pending = 0;
+            if (PeekNamedPipe(reader.get(), nullptr, 0, nullptr, &pending, nullptr) && pending) continue;
+            break;
+        }
         if ((cancelled && cancelled()) || std::chrono::steady_clock::now() >= deadline) {
             TerminateProcess(processHandle.get(), ERROR_TIMEOUT); // Only our fixed version-probe child.
             WaitForSingleObject(processHandle.get(), 1000);
@@ -344,6 +373,50 @@ MinecraftInstance inspectMinecraftInstance(const fs::path& directory) {
     return result;
 }
 
+std::vector<MinecraftInstance> enumerateMinecraftProfiles(const fs::path& launcherGameRoot,
+                                                        const fs::path& explicitGameDirectory) {
+    std::vector<MinecraftInstance> result;
+    auto root = canonicalDirectory(launcherGameRoot);
+    auto game = explicitGameDirectory.empty() ? root : canonicalDirectory(explicitGameDirectory);
+    if (root.empty() || game.empty()) return result;
+    for (const auto& path : childDirectories(root / L"versions")) {
+        auto profileJson = path / (path.filename().wstring() + L".json");
+        auto metadata = metadataStrings(readMetadata(profileJson));
+        auto id = metadata["id"];
+        if (!safeProfileId(id) || fromUtf8(id) != path.filename().wstring()) continue;
+        if (!metadata["mainClass"].starts_with("net.fabricmc.loader.") && !id.starts_with("fabric-loader-")) continue;
+        auto minecraft = metadata["inheritsFrom"];
+        if (minecraft.empty()) minecraft = metadata["jar"];
+        if (minecraft.empty()) minecraft = metadata["clientVersion"];
+        if (!plainVersionToken(minecraft)) continue;
+        MinecraftInstance instance;
+        instance.directory = game;
+        instance.launcherGameRoot = root;
+        instance.versionsDirectory = root / L"versions";
+        instance.profileJson = profileJson;
+        instance.versionId = id;
+        instance.label = fromUtf8(id);
+        instance.source = L"Fabric — точний профіль";
+        instance.minecraftVersion = minecraft;
+        instance.fabricVersion = versionFromFabricId(id);
+        if (instance.fabricVersion.empty()) instance.fabricVersion = metadata["fabricLoader"];
+        instance.hasFabric = true;
+        instance.recognized = true;
+        instance.explicitGameDirectory = !explicitGameDirectory.empty();
+        if (!metadata["javaMajor"].empty()) instance.javaMajor = std::stoi(metadata["javaMajor"]);
+        else {
+            auto inherited = metadataStrings(readMetadata(root / L"versions" / fromUtf8(minecraft) / (fromUtf8(minecraft) + L".json")));
+            if (!inherited["javaMajor"].empty()) instance.javaMajor = std::stoi(inherited["javaMajor"]);
+        }
+        result.push_back(std::move(instance));
+    }
+    std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        if ((a.minecraftVersion == "1.21.11") != (b.minecraftVersion == "1.21.11")) return a.minecraftVersion == "1.21.11";
+        return a.versionId < b.versionId;
+    });
+    return result;
+}
+
 std::vector<MinecraftInstance> findMinecraftInstances() {
     std::vector<MinecraftInstance> result;
     auto roaming = knownFolder(FOLDERID_RoamingAppData);
@@ -351,7 +424,9 @@ std::vector<MinecraftInstance> findMinecraftInstances() {
     auto profile = knownFolder(FOLDERID_Profile);
     std::vector<std::pair<fs::path, std::wstring>> roots{
         {roaming / L".minecraft", L"Minecraft / TLauncher"},
-        {roaming / L".tlauncher/legacy/Minecraft", L"Legacy Launcher"},
+        {roaming / L".tlauncher/legacy/Minecraft/game", L"Legacy Launcher"},
+        {roaming / L".tlauncher/legacy/Minecraft", L"Legacy Launcher — root"},
+        {roaming / L".tlauncher/legacy_beta/Minecraft/game", L"Legacy Launcher Beta"},
         {profile / L".minecraft", L"Minecraft"},
         {roaming / L"LegacyLauncher/game", L"Legacy Launcher"},
         {local / L"Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/game", L"Minecraft Launcher"}
@@ -459,7 +534,8 @@ bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum)
 
 bool openMinecraftLauncher(const fs::path& launcher, std::wstring& error) {
     std::error_code ec;
-    if (launcher.empty() || !fs::is_regular_file(launcher, ec) || lower(launcher.extension().wstring()) != L".exe") {
+    if (launcher.empty() || !fs::is_regular_file(launcher, ec) || lower(launcher.extension().wstring()) != L".exe"
+        || isKnownLauncherInstaller(launcher)) {
         error = L"Виберіть EXE вашого Minecraft-лаунчера в налаштуваннях.";
         return false;
     }
@@ -475,6 +551,231 @@ bool openMinecraftLauncher(const fs::path& launcher, std::wstring& error) {
         return false;
     }
     return true;
+}
+
+bool isKnownLauncherInstaller(const fs::path& executable) {
+    const auto name = lower(executable.filename().wstring());
+    auto installerText = [](const std::wstring& text) {
+        const auto value = lower(text);
+        return value.find(L"setup") != std::wstring::npos || value.find(L"installer") != std::wstring::npos
+            || value.find(L"installation wizard") != std::wstring::npos || value.find(L"install wizard") != std::wstring::npos;
+    };
+    // The public LegacyLauncher.exe download is Setup; the installed package entry point is LL.exe.
+    if (name == L"legacylauncher.exe" || name.find(L"setup") != std::wstring::npos
+        || name.find(L"installer") != std::wstring::npos || name.find(L"uninstall") != std::wstring::npos) return true;
+
+    struct VersionLibrary {
+        HMODULE handle = LoadLibraryExW(L"version.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        ~VersionLibrary() { if (handle) FreeLibrary(handle); }
+    } library;
+    if (!library.handle) return false;
+    using SizeFunction = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    using InfoFunction = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using QueryFunction = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+    auto sizeFunction = reinterpret_cast<SizeFunction>(GetProcAddress(library.handle, "GetFileVersionInfoSizeW"));
+    auto infoFunction = reinterpret_cast<InfoFunction>(GetProcAddress(library.handle, "GetFileVersionInfoW"));
+    auto queryFunction = reinterpret_cast<QueryFunction>(GetProcAddress(library.handle, "VerQueryValueW"));
+    if (!sizeFunction || !infoFunction || !queryFunction) return false;
+    DWORD unused = 0;
+    DWORD size = sizeFunction(executable.c_str(), &unused);
+    if (!size || size > 2 * 1024 * 1024) return false;
+    std::vector<unsigned char> data(size);
+    if (!infoFunction(executable.c_str(), 0, size, data.data())) return false;
+    struct Translation { WORD language; WORD codepage; };
+    std::vector<Translation> translations;
+    void* raw = nullptr;
+    UINT length = 0;
+    if (queryFunction(data.data(), L"\\VarFileInfo\\Translation", &raw, &length) && raw && length >= sizeof(Translation)) {
+        auto entries = static_cast<const Translation*>(raw);
+        for (std::size_t i = 0; i < std::min<std::size_t>(length / sizeof(Translation), 16); ++i) translations.push_back(entries[i]);
+    }
+    translations.push_back({0x0409, 0x04b0});
+    translations.push_back({0x0409, 0x04e4});
+    for (const auto& translation : translations) {
+        wchar_t table[9]{};
+        swprintf(table, 9, L"%04x%04x", translation.language, translation.codepage);
+        for (const wchar_t* field : {L"FileDescription", L"ProductName"}) {
+            auto key = std::wstring(L"\\StringFileInfo\\") + table + L"\\" + field;
+            raw = nullptr;
+            length = 0;
+            if (queryFunction(data.data(), key.c_str(), &raw, &length) && raw && length && length <= 4096) {
+                const auto text = static_cast<const wchar_t*>(raw);
+                const auto count = text[length - 1] == L'\0' ? length - 1 : length;
+                if (installerText(std::wstring(text, count))) return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::wstring quoteWindowsArgument(const std::wstring& argument) {
+    // CommandLineToArgvW / Microsoft CRT quoting, including trailing backslashes.
+    if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) return argument;
+    std::wstring quoted(1, L'"');
+    std::size_t backslashes = 0;
+    for (wchar_t ch : argument) {
+        if (ch == L'\\') { ++backslashes; continue; }
+        if (ch == L'"') quoted.append(backslashes * 2 + 1, L'\\');
+        else quoted.append(backslashes, L'\\');
+        quoted.push_back(ch);
+        backslashes = 0;
+    }
+    quoted.append(backslashes * 2, L'\\');
+    quoted.push_back(L'"');
+    return quoted;
+}
+
+std::string escapeJavaPropertyValue(const std::wstring& value) {
+    // Java Properties uses backslash escapes and UTF-16 \uXXXX sequences independently of file encoding.
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    for (wchar_t ch : value) {
+        switch (ch) {
+        case L'\\': result += "\\\\"; break;
+        case L'\t': result += "\\t"; break;
+        case L'\r': result += "\\r"; break;
+        case L'\n': result += "\\n"; break;
+        case L'\f': result += "\\f"; break;
+        case L' ': case L'=': case L':': case L'#': case L'!':
+            result.push_back('\\'); result.push_back(static_cast<char>(ch)); break;
+        default:
+            if (ch < 0x20 || ch > 0x7e) {
+                auto code = static_cast<unsigned short>(ch);
+                result += "\\u";
+                result.push_back(hex[(code >> 12) & 15]); result.push_back(hex[(code >> 8) & 15]);
+                result.push_back(hex[(code >> 4) & 15]); result.push_back(hex[code & 15]);
+            } else result.push_back(static_cast<char>(ch));
+        }
+    }
+    return result;
+}
+
+LaunchResult launchFabricInstance(const LaunchRequest& request) {
+    LaunchResult result;
+    try {
+        std::error_code error;
+        auto launcher = fs::weakly_canonical(request.launcherPath, error);
+        if (error || !fs::is_regular_file(launcher, error)) {
+            result.message = L"Виберіть встановлений Minecraft-лаунчер, а не інсталятор.";
+            return result;
+        }
+        if (lower(launcher.extension().wstring()) != L".exe" || isKnownLauncherInstaller(launcher)) {
+            result.message = L"Вибраний файл є інсталятором або не є встановленим EXE лаунчера. Його не буде запущено. Виберіть встановлений LL.exe.";
+            return result; // No manual fallback may execute Setup.
+        }
+        const auto packageRoot = launcher.parent_path();
+        const auto bootstrap = packageRoot / L"launcher/bootstrap.jar";
+        auto target = packageRoot / L"launcher/launcher.jar";
+        if (!fs::is_regular_file(target, error)) target = packageRoot / L"launcher/bin/legacy.jar";
+        const auto libraries = packageRoot / L"launcher/libraries";
+        // The documented installed LL.exe package has this layout. Arbitrary EXEs and Setup are not guessed.
+        if (lower(launcher.filename().wstring()) != L"ll.exe"
+            || !fs::is_regular_file(bootstrap, error) || !fs::is_regular_file(target, error)
+            || !fs::is_directory(libraries, error)) {
+            result.manualRequired = true;
+            result.message = L"Автоматичний запуск цього лаунчера не підтримується. Потрібен встановлений Legacy Launcher (LL.exe з launcher/bootstrap.jar), не Setup. Інші лаунчери можна відкрити вручну.";
+            return result;
+        }
+        auto root = canonicalDirectory(request.instance.launcherGameRoot);
+        auto game = canonicalDirectory(request.instance.directory);
+        if (!request.instance.explicitGameDirectory || root.empty() || game.empty() || lower(root.wstring()) != lower(game.wstring())) {
+            result.manualRequired = true;
+            result.message = L"Потрібна явна директорія гри. Режими підпапок Legacy не можна вгадувати: автоматичний запуск використовує власний профіль без поділу на підпапки.";
+            return result;
+        }
+        auto profiles = enumerateMinecraftProfiles(root, game);
+        auto profile = std::find_if(profiles.begin(), profiles.end(), [&](const auto& value) { return value.versionId == request.instance.versionId; });
+        if (profile == profiles.end() || profile->minecraftVersion != "1.21.11"
+            || !fabricVersionAtLeast(profile->fabricVersion, "0.19.5")) {
+            result.message = L"Точний сумісний профіль Fabric 1.21.11 / Loader 0.19.5+ відсутній або змінений. Підготуйте його перед запуском.";
+            return result;
+        }
+        auto java = fs::weakly_canonical(request.java.executable, error);
+        if (error || !fs::is_regular_file(java, error) || lower(java.filename().wstring()) != L"java.exe") {
+            result.message = L"Сумісний Java x64 runtime не вибрано.";
+            return result;
+        }
+        auto javaOutput = captureJavaVersion(java, {});
+        int major = javaMajor(javaOutput);
+        if (major < std::max(21, profile->javaMajor) || major > 25 || javaOutput.find("sun.arch.data.model = 64") == std::string::npos) {
+            result.message = L"Потрібна сумісна Java x64 (21–25); вибраний виконуваний файл не пройшов перевірку.";
+            return result;
+        }
+        if (!findRunningMinecraft().empty()) {
+            result.message = L"Minecraft уже запущено. Закрийте гру перед запуском точного профілю.";
+            return result;
+        }
+        auto ownDirectory = root / L".dash-loader";
+        fs::create_directory(ownDirectory, error);
+        if (error) { result.message = L"Не вдалося створити службову директорію DashClient."; return result; }
+        DWORD attributes = GetFileAttributesW(ownDirectory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            result.message = L"Службова директорія DashClient не може бути посиланням.";
+            return result;
+        }
+        auto settings = request.settingsPath.empty()
+            ? ownDirectory / (L"legacy-launch-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".properties")
+            : request.settingsPath;
+        auto parent = canonicalDirectory(settings.parent_path());
+        if (!settings.is_absolute() || parent.empty() || lower(parent.wstring()) != lower(canonicalDirectory(ownDirectory).wstring())
+            || !settings.filename().wstring().starts_with(L"legacy-launch-") || settings.extension() != L".properties") {
+            result.message = L"Файл конфігурації запуску має бути новим legacy-launch-*.properties усередині .dash-loader.";
+            return result;
+        }
+        Handle file(CreateFileW(settings.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (file.get() == INVALID_HANDLE_VALUE) {
+            result.message = L"Конфігурацію запуску не створено: файл уже існує або недоступний. Наявні налаштування не перезаписано.";
+            return result;
+        }
+        const std::string preferences = "# DashClient managed launch settings v1\r\nsettings.version=3\r\n"
+            "minecraft.gamedir.separate=none\r\ngui.logger.fullcommand=false\r\n"
+            "minecraft.versions.sub.remote=false\r\nminecraft.versions.only-installed=true\r\n"
+            "minecraft.versions.old_beta=false\r\nminecraft.versions.old_alpha=false\r\nminecraft.versions.launcher=false\r\n"
+            "gui.alerton.release=false\r\ngui.alerton.snapshot=false\r\ngui.alerton.modified=false\r\n"
+            "minecraft.jre.type=custom\r\nminecraft.jre.custom.path=" + escapeJavaPropertyValue(java.wstring()) + "\r\n";
+        DWORD written = 0;
+        if (!WriteFile(file.get(), preferences.data(), static_cast<DWORD>(preferences.size()), &written, nullptr)
+            || written != preferences.size() || !FlushFileBuffers(file.get())) {
+            result.message = L"Не вдалося записати конфігурацію запуску.";
+            return result;
+        }
+        CloseHandle(file.release());
+        result.settingsPath = settings;
+        auto bootstrapDirectory = ownDirectory / (L"bootstrap-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        if (!fs::create_directory(bootstrapDirectory, error) || error) {
+            result.message = L"Не вдалося створити нову ізольовану директорію Bootstrap. Наявні файли не змінено.";
+            return result;
+        }
+        // A private bootstrap working folder avoids external tl.args overriding the exact selected profile.
+        std::vector<std::wstring> args{
+            L"-Dtlauncher.bootstrap.dir=" + bootstrapDirectory.wstring(),
+            L"-Xmx64M", L"-jar", bootstrap.wstring(),
+            L"--targetJar", target.wstring(), L"--targetLibFolder", libraries.wstring(),
+            L"--packageMode", L"windows", L"--",
+            L"--directory", root.wstring(), L"--settings", settings.wstring(),
+            L"--version", fromUtf8(profile->versionId), L"--java-executable", java.wstring(),
+            L"--javaargs", L"-Ddash.rtxFpsCap=840", L"--launch"
+        };
+        std::wstring command = quoteWindowsArgument(java.wstring());
+        for (const auto& arg : args) command += L" " + quoteWindowsArgument(arg);
+        if (command.size() >= 32767) { result.message = L"Шляхи запуску перевищують ліміт Windows."; return result; }
+        result.commandLine = command; // Contains paths/version only; never credentials or session data.
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(java.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, bootstrapDirectory.c_str(), &startup, &process)) {
+            result.message = L"Не вдалося запустити Legacy Bootstrap. Код Windows " + std::to_wstring(GetLastError()) + L".";
+            return result;
+        }
+        Handle processHandle(process.hProcess), threadHandle(process.hThread);
+        result.processId = process.dwProcessId;
+        result.dispatched = true;
+        result.message = L"Запитано запуск точного Fabric-профілю. Очікуємо підтвердження DashClient Runtime; якщо Legacy попросить, виберіть свій наявний обліковий запис.";
+    } catch (const std::exception& error) {
+        result.message = L"Помилка підготовки запуску: " + fromUtf8(error.what());
+    }
+    return result;
 }
 
 void showFolder(const fs::path& directory) {

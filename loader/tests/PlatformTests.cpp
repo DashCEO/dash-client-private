@@ -1,12 +1,18 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include "dash/Platform.h"
 
 #include <filesystem>
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <chrono>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -21,10 +27,60 @@ void write(const fs::path& path, const std::string& content) {
     file << content;
     if (!file) throw std::runtime_error("Cannot prepare fixture");
 }
+
+void markFixtureAsInstaller(const fs::path& executable) {
+    std::vector<unsigned char> resource;
+    auto word = [&](WORD value) { resource.push_back(static_cast<unsigned char>(value)); resource.push_back(static_cast<unsigned char>(value >> 8)); };
+    auto align = [&] { while (resource.size() % 4) resource.push_back(0); };
+    auto text = [&](const wchar_t* value) { do { word(static_cast<WORD>(*value)); } while (*value++); };
+    auto begin = [&](const wchar_t* key, WORD valueLength, WORD type) {
+        align();
+        auto start = resource.size();
+        word(0); word(valueLength); word(type); text(key); align();
+        return start;
+    };
+    auto finish = [&](std::size_t start) {
+        WORD length = static_cast<WORD>(resource.size() - start);
+        resource[start] = static_cast<unsigned char>(length);
+        resource[start + 1] = static_cast<unsigned char>(length >> 8);
+    };
+    auto root = begin(L"VS_VERSION_INFO", sizeof(VS_FIXEDFILEINFO), 0);
+    VS_FIXEDFILEINFO fixed{};
+    fixed.dwSignature = 0xfeef04bd;
+    fixed.dwStrucVersion = 0x00010000;
+    fixed.dwFileType = VFT_APP;
+    auto bytes = reinterpret_cast<const unsigned char*>(&fixed);
+    resource.insert(resource.end(), bytes, bytes + sizeof(fixed));
+    auto info = begin(L"StringFileInfo", 0, 1);
+    auto table = begin(L"040904B0", 0, 1);
+    auto description = begin(L"FileDescription", 35, 1);
+    const wchar_t* label = L"Legacy Launcher Stable Setup";
+    // Patch the actual UTF-16 value length rather than relying on the display-name length.
+    WORD count = static_cast<WORD>(wcslen(label) + 1);
+    resource[description + 2] = static_cast<unsigned char>(count);
+    resource[description + 3] = static_cast<unsigned char>(count >> 8);
+    text(label);
+    finish(description); finish(table); finish(info); finish(root);
+    HANDLE update = BeginUpdateResourceW(executable.c_str(), FALSE);
+    require(update != nullptr, "Cannot prepare own fixture version resource");
+    bool changed = UpdateResourceW(update, RT_VERSION, MAKEINTRESOURCEW(1), MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+        resource.data(), static_cast<DWORD>(resource.size())) != FALSE;
+    require(EndUpdateResourceW(update, changed ? FALSE : TRUE) != FALSE && changed, "Cannot write own fixture version resource");
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        // A copied test binary acts only as an argument-capture JVM fixture; no Java/JAR/game code runs.
+        if (argc > 1 && std::wstring(argv[1]) == L"-XshowSettings:properties") {
+            std::cout << "    java.version = 25.0.4\n    sun.arch.data.model = 64\n";
+            return 0;
+        }
+        for (int i = 1; i < argc; ++i) if (std::wstring(argv[i]) == L"-jar") {
+            std::ofstream capture(fs::current_path() / L"captured-arguments.txt", std::ios::binary);
+            for (int j = 1; j < argc; ++j) capture << dash::toUtf8(argv[j]) << '\n';
+            return capture ? 0 : 2;
+        }
         require(argc == 2, "Pass a dedicated absolute test directory");
         fs::path root(argv[1]);
         require(root.is_absolute() && root != root.root_path(), "Test directory must be absolute");
@@ -41,11 +97,21 @@ int wmain(int argc, wchar_t** argv) {
         require(found.recognized && found.hasFabric, "Fabric instance not detected");
         require(found.minecraftVersion == "1.21.11" && found.fabricVersion == "0.19.5", "Wrong selected versions");
         require(found.javaMajor == 21, "Inherited Java requirement was lost");
+        require(found.versionId == "fabric-loader-0.19.5-1.21.11" && found.launcherGameRoot == standard,
+            "Exact profile identity or metadata root was lost");
         write(standard / L"versions/fabric-loader-0.19.4-1.21.11/fabric-loader-0.19.4-1.21.11.json",
             R"({"id":"fabric-loader-0.19.4-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
         write(standard / L"versions/fabric-loader-0.20.0-1.21.11/fabric-loader-0.20.0-1.21.11.json",
             R"({"id":"fabric-loader-0.20.0-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
         require(dash::inspectMinecraftInstance(standard).fabricVersion == "0.20.0", "Newest compatible Fabric profile was not preferred");
+        auto catalog = dash::enumerateMinecraftProfiles(standard, standard);
+        require(catalog.size() == 3 && catalog.front().explicitGameDirectory, "Exact profile catalog was collapsed or game directory was not explicit");
+        write(standard / L"versions/Fabric 1.21.11/Fabric 1.21.11.json",
+            R"({"id":"Fabric 1.21.11","jar":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","javaVersion":{"majorVersion":21},"libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
+        catalog = dash::enumerateMinecraftProfiles(standard, standard);
+        auto flattened = std::find_if(catalog.begin(), catalog.end(), [](const auto& profile) { return profile.versionId == "Fabric 1.21.11"; });
+        require(flattened != catalog.end() && flattened->fabricVersion == "0.20.1" && flattened->minecraftVersion == "1.21.11",
+            "Flattened Legacy profile or space-containing ID was not recognized");
 
         auto instance = standard / L"instances/OwnInstance";
         fs::create_directories(instance / L"mods");
@@ -55,7 +121,7 @@ int wmain(int argc, wchar_t** argv) {
         require(!dash::inspectMinecraftInstance(malformed).hasFabric, "Malformed JSON accepted as Fabric");
         auto traversal = fixture / L"traversal";
         write(traversal / L"versions/custom/custom.json",
-            R"({"id":"fabric-loader-0.19.5-any","inheritsFrom":"../../private","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+            R"({"id":"custom","inheritsFrom":"../../private","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
         require(!dash::inspectMinecraftInstance(traversal).hasFabric, "Path traversal version accepted");
 
         require(dash::fabricVersionAtLeast("0.19.5", "0.19.5"), "Exact Fabric version rejected");
@@ -64,6 +130,113 @@ int wmain(int argc, wchar_t** argv) {
         require(!dash::fabricVersionAtLeast("unknown", "0.19.5"), "Unknown Fabric version accepted");
         require(!dash::fabricVersionAtLeast("0.19.5-malformed", "0.19.5"), "Nonrelease Fabric version accepted");
         require(dash::fromUtf8(dash::toUtf8(L"Dash — Україна")) == L"Dash — Україна", "Unicode conversion failed");
+        require(dash::escapeJavaPropertyValue(L"C:\\Space Dir\\java.exe") == "C\\:\\\\Space\\ Dir\\\\java.exe",
+            "Java Properties path escaping failed");
+        require(dash::escapeJavaPropertyValue(L"\u0423\U0001f600") == "\\u0423\\ud83d\\ude00", "Java Properties Unicode escaping failed");
+        for (const auto& argument : {L"", L"simple", L"C:\\directory with spaces\\", L"C:\\with\"quote\\", L"Україна (test)"}) {
+            auto command = L"fixture.exe " + dash::quoteWindowsArgument(argument);
+            int parsedCount = 0;
+            auto parsed = CommandLineToArgvW(command.c_str(), &parsedCount);
+            bool valid = parsed && parsedCount == 2 && std::wstring(parsed[1]) == argument;
+            if (parsed) LocalFree(parsed);
+            require(valid, "Windows argument quote round-trip failed");
+        }
+
+        auto package = fixture / L"Legacy package with spaces";
+        write(package / L"launcher/bootstrap.jar", "fixture-not-executed");
+        write(package / L"launcher/launcher.jar", "fixture-not-executed");
+        fs::create_directories(package / L"launcher/libraries");
+        std::array<wchar_t, 32768> executable{};
+        require(GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())) != 0, "Test executable path unavailable");
+        fs::copy_file(executable.data(), package / L"LL.exe");
+        fs::create_directories(package / L"java fixture/bin");
+        fs::copy_file(executable.data(), package / L"java fixture/bin/java.exe");
+        dash::LaunchRequest request;
+        request.launcherPath = package / L"LL.exe";
+        request.instance = *flattened;
+        request.java.executable = package / L"java fixture/bin/java.exe";
+        auto noJava = request;
+        noJava.java.executable.clear();
+        require(!dash::launchFabricInstance(noJava).dispatched, "Missing Java launched");
+        auto ambiguous = request;
+        ambiguous.instance.explicitGameDirectory = false;
+        require(dash::launchFabricInstance(ambiguous).manualRequired, "Unknown Legacy subfolder mode was guessed");
+        fs::create_directories(standard / L"home/OwnGame");
+        ambiguous.instance.explicitGameDirectory = true;
+        ambiguous.instance.directory = standard / L"home/OwnGame";
+        require(dash::launchFabricInstance(ambiguous).manualRequired, "Different explicit game directory was silently mapped to metadata root");
+        auto setup = request;
+        fs::copy_file(executable.data(), package / L"LegacyLauncher.exe");
+        setup.launcherPath = package / L"LegacyLauncher.exe";
+        auto rejectedSetup = dash::launchFabricInstance(setup);
+        require(!rejectedSetup.dispatched && !rejectedSetup.manualRequired, "Known Legacy Setup could enter manual fallback");
+        for (const wchar_t* name : {L"GameSetup.exe", L"LauncherInstaller.exe"}) {
+            auto path = package / name;
+            fs::copy_file(executable.data(), path);
+            setup.launcherPath = path;
+            auto rejected = dash::launchFabricInstance(setup);
+            require(!rejected.dispatched && !rejected.manualRequired, "Setup filename could enter manual fallback");
+        }
+        auto renamedInstaller = package / L"RenamedTool.exe";
+        fs::copy_file(executable.data(), renamedInstaller);
+        markFixtureAsInstaller(renamedInstaller);
+        require(dash::isKnownLauncherInstaller(renamedInstaller), "Renamed Setup version identity was ignored");
+        setup.launcherPath = renamedInstaller;
+        auto rejectedRenamed = dash::launchFabricInstance(setup);
+        require(!rejectedRenamed.dispatched && !rejectedRenamed.manualRequired, "Renamed Setup could enter manual fallback");
+        auto unknown = package / L"OtherLauncher.exe";
+        fs::copy_file(executable.data(), unknown);
+        setup.launcherPath = unknown;
+        require(dash::launchFabricInstance(setup).manualRequired, "Ordinary unsupported launcher lost explicit manual handoff");
+        auto badProfile = request;
+        badProfile.instance.versionId = "missing-version";
+        require(!dash::launchFabricInstance(badProfile).dispatched, "Missing exact profile launched");
+        write(standard / L"versions/OldFabric/OldFabric.json",
+            R"({"id":"OldFabric","jar":"1.20.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
+        badProfile.instance.versionId = "OldFabric";
+        require(!dash::launchFabricInstance(badProfile).dispatched, "Wrong Minecraft version launched");
+        if (dash::findRunningMinecraft().empty()) {
+            auto launched = dash::launchFabricInstance(request);
+            if (!launched.dispatched) std::cerr << "Dispatch diagnostic: " << dash::toUtf8(launched.message) << "\n";
+            require(launched.dispatched && !launched.manualRequired && launched.processId != 0, "Argument-capture JVM fixture was not dispatched");
+            require(launched.commandLine.find(L"--username") == std::wstring::npos && launched.commandLine.find(L"--usertype") == std::wstring::npos,
+                "Launch invented account parameters");
+            fs::path capture;
+            for (int attempt = 0; attempt < 100 && capture.empty(); ++attempt) {
+                for (const auto& child : fs::directory_iterator(standard / L".dash-loader"))
+                    if (child.is_directory() && fs::is_regular_file(child.path() / L"captured-arguments.txt")) capture = child.path() / L"captured-arguments.txt";
+                if (capture.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            require(!capture.empty(), "Argument-capture fixture output absent");
+            std::ifstream input(capture, std::ios::binary);
+            std::string captured((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            require(captured.find("--version\nFabric 1.21.11\n") != std::string::npos, "Exact selected profile was not passed intact");
+            require(captured.find("--directory\n" + dash::toUtf8(fs::weakly_canonical(standard).wstring()) + "\n") != std::string::npos, "Exact selected root was not passed intact");
+            require(captured.find("--java-executable\n") != std::string::npos && captured.find("--launch\n") != std::string::npos,
+                "Automatic launch or verified Java was omitted");
+            // This file belongs to the synthetic capture fixture; no launcher or account code ever opened it.
+            std::ifstream preferencesFile(launched.settingsPath, std::ios::binary);
+            std::string preferences((std::istreambuf_iterator<char>(preferencesFile)), std::istreambuf_iterator<char>());
+            require(preferences.find("firstRun=") == std::string::npos,
+                "Generated preferences triggered Legacy's first-run welcome wizard");
+            for (const char* key : {"minecraft.versions.old_beta", "minecraft.versions.old_alpha", "minecraft.versions.launcher",
+                                   "gui.alerton.release", "gui.alerton.snapshot", "gui.alerton.modified"}) {
+                require(preferences.find(std::string(key) + "=false\r\n") != std::string::npos,
+                    "Missing editor checkbox defaults could trigger repeated settings-save confirmation");
+            }
+            require(preferences.find("minecraft.versions.sub.remote=false\r\n") != std::string::npos
+                && preferences.find("minecraft.versions.only-installed=true\r\n") != std::string::npos,
+                "Exact installed-profile launch still depends on remote version-picker refresh");
+            require(preferences.find("minecraft.jre.type=custom\r\n") != std::string::npos
+                && preferences.find("minecraft.jre.custom.path=" + dash::escapeJavaPropertyValue(fs::weakly_canonical(request.java.executable).wstring()) + "\r\n") != std::string::npos,
+                "Current Legacy JavaManagerConfig keys were not set to verified Java");
+            require(preferences.find("login.account") == std::string::npos && preferences.find("auth") == std::string::npos,
+                "Own generated preferences manufactured account data");
+            preferencesFile.close();
+            request.settingsPath = launched.settingsPath;
+            require(!dash::launchFabricInstance(request).dispatched, "Existing settings file was overwritten");
+            std::wcout << L"Native CreateProcess argument-capture tests passed (no Minecraft executed).\n";
+        } else std::wcout << L"Argument-capture dispatch skipped: real Minecraft is currently running.\n";
         std::wcout << L"Platform tests passed; fixtures at " << fixture.wstring() << L"\n";
         return 0;
     } catch (const std::exception& error) {

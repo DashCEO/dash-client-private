@@ -12,13 +12,17 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
       - name: Configure static CRT build
         working-directory: loader
         run: cmake --preset windows-msvc-release
       - name: Compile
         working-directory: loader
         run: cmake --build --preset release
-      - name: Core safety and integrity tests
+      - name: Installation, platform and authenticated runtime tests
         working-directory: loader
         run: ctest --preset release
       - uses: actions/upload-artifact@v7
