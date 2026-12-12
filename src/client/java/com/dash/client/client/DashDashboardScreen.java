@@ -394,7 +394,9 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case COLOR -> colorField(g, x, y + 29, right, y + 51, c.color(), Action.SETTING_COLOR, index);
             case TEXT -> {
                 field(g, x, y + 29, right, y + 51);
-                label(g, c.text().isBlank() ? text("Автоматично", "Автоматически", "Automatic") : c.text(),
+                String emptyText = c.id().startsWith("helper.") ? text("Невідомо", "Неизвестно", "Unknown")
+                        : text("Автоматично", "Автоматически", "Automatic");
+                label(g, c.text().isBlank() ? emptyText : c.text(),
                         x + 8, y + 36, c.text().isBlank() ? DIM : TEXT, right - x - 16);
                 hit(Action.SETTING_TEXT, index, x, y + 29, right, y + 51);
             }

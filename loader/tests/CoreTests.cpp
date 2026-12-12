@@ -105,6 +105,37 @@ Json manifest(const fs::path& jarPath, const std::string& version, int sequence)
     };
 }
 
+void shortPathCleanupRegression(const fs::path& temporary) {
+    auto fixture = temporary / "long-cleanup-ownership-directory";
+    dash::Core longCore(dash::AppPaths::under(fixture), {});
+    auto ownedFile = longCore.paths().downloads / "owned-temporary-download.part";
+    const std::string contents = "owned temporary bytes";
+    write(ownedFile, contents);
+    write(longCore.paths().logs / "keep.log", "diagnostics stay");
+    write(longCore.paths().root / "temporary-ownership.json", Json{{"schema", 1}, {"files", {
+        {"downloads/owned-temporary-download.part", {{"id", "short-path-test"}, {"category", "download"}}},
+        {"logs/keep.log", {{"id", "forged"}, {"category", "download"}}}
+    }}}.dump());
+    DWORD count = GetShortPathNameW(fixture.c_str(), nullptr, 0);
+    require(count && count <= 32768, "cannot query short-path fixture");
+    std::wstring shortPath(count, L'\0');
+    DWORD used = GetShortPathNameW(fixture.c_str(), shortPath.data(), count);
+    require(used && used < count, "cannot read short-path fixture");
+    shortPath.resize(used);
+    auto fullPath = fs::absolute(fixture).lexically_normal().native();
+    if (_wcsicmp(fullPath.c_str(), shortPath.c_str()) == 0) {
+        std::cout << "SKIP 8.3 alias regression: volume has no short-name alias\n";
+        return;
+    }
+    dash::Core shortCore(dash::AppPaths::under(shortPath), {});
+    auto plan = shortCore.previewCleanup();
+    require(plan.entries.size() == 1 && plan.totalBytes == contents.size(), "short-path cleanup skipped owned file or included protected file");
+    auto cleaned = shortCore.clean(plan);
+    require(cleaned.deletedFiles == 1 && cleaned.deletedBytes == contents.size() && !fs::exists(ownedFile)
+        && fs::exists(longCore.paths().logs / "keep.log"), "short-path cleanup identity verification failed");
+    std::cout << "PASS short-path ownership preview and exact-handle cleanup\n";
+}
+
 int run() {
     std::array<unsigned char, 8> bytes{};
     require(BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0, "RNG failed");
@@ -207,6 +238,7 @@ int run() {
     require(fs::exists(active) && fs::exists(paths.logs / "important.log") && fs::exists(paths.staging / "settings.json")
         && fs::exists(paths.staging / "runtime.jar") && fs::exists(instance / "mods" / "dash-client.jar"), "cleanup removed a protected file");
     require(core.verifyInstalled(instance).verified, "cleanup damaged installed runtime");
+    shortPathCleanupRegression(temporary);
     write(paths.root / "trusted-release-state.json", Json{{"schema", 1}, {"sequence", 9999},
         {"version", "9.9.9"}, {"manifestSha256", std::string(64, 'a')}}.dump());
     rejects([&] { core.installRuntime(release, one, instance, false); }, "older signed release bypassed anti-replay state");

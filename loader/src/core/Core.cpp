@@ -339,6 +339,7 @@ bool allowedTemporary(const AppPaths& paths, const fs::path& path, const std::st
 }
 
 void verifyHandlePath(HANDLE file, const fs::path& expected) {
+    noReparse(expected);
     DWORD count = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!count || count > 32768) winError("Cannot resolve opened file identity");
     std::wstring finalPath(count, L'\0');
@@ -346,8 +347,18 @@ void verifyHandlePath(HANDLE file, const fs::path& expected) {
     if (!used || used >= count) winError("Cannot resolve opened file identity");
     finalPath.resize(used);
     if (finalPath.rfind(L"\\\\?\\", 0) == 0) finalPath.erase(0, 4);
+    // GetFinalPathNameByHandle expands DOS 8.3 aliases. Expand the expected
+    // ownership path too, otherwise e.g. RUNNER~1 in TEMP is a false mismatch.
+    // This does not resolve links: the checks before and after still reject
+    // every reparse component, and the actual opened handle remains decisive.
     auto absolute = fs::absolute(expected).lexically_normal().native();
-    if (_wcsicmp(finalPath.c_str(), absolute.c_str()) != 0)
+    DWORD longCount = GetLongPathNameW(absolute.c_str(), nullptr, 0);
+    if (!longCount || longCount > 32768) winError("Cannot resolve owned file path");
+    std::wstring longExpected(longCount, L'\0');
+    DWORD longUsed = GetLongPathNameW(absolute.c_str(), longExpected.data(), longCount);
+    if (!longUsed || longUsed >= longCount) winError("Cannot resolve owned file path");
+    longExpected.resize(longUsed);
+    if (_wcsicmp(finalPath.c_str(), longExpected.c_str()) != 0)
         throw CoreError("Opened file resolves outside its expected ownership path.");
     BY_HANDLE_FILE_INFORMATION identity{};
     if (!GetFileInformationByHandle(file, &identity) || identity.nNumberOfLinks != 1)

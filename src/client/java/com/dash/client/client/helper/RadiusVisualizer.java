@@ -189,6 +189,7 @@ public final class RadiusVisualizer {
         try (var ignored = client.levelRenderer.collectPerFrameGizmos()) {
             if (capture != null && captureStyle != null) Gizmos.cuboid(capture.box(), captureStyle);
             for (Zone zone : zones) {
+                if (capture != null && capture.center().equals(zone.center())) continue;
                 if (zone.box() != null) {
                     Gizmos.cuboid(zone.box(), style);
                 } else {

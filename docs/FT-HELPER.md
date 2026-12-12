@@ -51,4 +51,4 @@ From the project root, with Java 25 available:
 ./validation/helper/run.ps1
 ```
 
-The direct harness tests the real production timer state machine and config/registry constructors, without simulating a server or writing user settings. It does not prove in-game visuals or FunTime-specific measurements. Live rendering, real synchronized item metadata and server cooldown behavior need an observed game session before those checks can be reported as passed.
+The direct harness tests the real production timer state machine and config/registry constructors without writing user settings. A separate isolated Minecraft fixture also passed actual rendering, UI, synchronized cooldown packet, Pause/Resume, resize and disconnect checks; see `FT-HELPER-VALIDATION.md`. Synthetic test geometry is explicitly marked as fixture data. FunTime-specific measurements and current public-server behavior still require an authorized observed server session.

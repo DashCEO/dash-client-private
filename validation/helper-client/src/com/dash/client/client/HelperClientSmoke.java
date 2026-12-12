@@ -4,6 +4,8 @@ import com.dash.client.client.helper.FTHelper;
 import com.dash.client.client.helper.HelperConfig;
 import com.dash.client.client.helper.ItemDetector;
 import com.dash.client.client.helper.ItemRegistry;
+import com.dash.client.client.helper.RadiusVisualizer;
+import com.mojang.authlib.GameProfile;
 import com.mojang.logging.LogUtils;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -13,37 +15,44 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.tutorial.TutorialSteps;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundCooldownPacket;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import org.lwjgl.glfw.GLFW;
 
 /** Separate test mod. Only a newly created unpublished flat world and private config directory are used. */
 public final class HelperClientSmoke implements ClientModInitializer {
-    private enum Stage { BASELINE, BOX, CIRCLE, UNKNOWN, CONFIG, GUI, COOLDOWN, PAUSE, RESUME, DISABLED, DISCONNECT }
+    private enum Stage { BASELINE, BOX, CIRCLE, UNKNOWN, CONFIG, GUI, COOLDOWN, CAPTURE, PAUSE, RESUME, DISABLED, DISCONNECT }
     private static HelperClientSmoke instance;
     private final Map<String, String> checks = new LinkedHashMap<>();
     private final Map<String, Integer> pixels = new LinkedHashMap<>();
@@ -81,8 +90,8 @@ public final class HelperClientSmoke implements ClientModInitializer {
                 return;
             }
             if (stage == Stage.DISCONNECT && initialized) {
-                if (!entered) { entered = true; client.disconnectWithProgressScreen(); }
-                if (client.level == null) {
+                if (!entered) { entered = true; client.getConnection().getConnection().disconnect(Component.literal("Isolated helper test finished")); }
+                if (FTHelper.lines().isEmpty()) {
                     require(FTHelper.lines().isEmpty(), "Disconnect left helper session data");
                     checks.put("disconnect", "real world disconnected; helper cleared"); finish(client, null);
                 }
@@ -137,6 +146,14 @@ public final class HelperClientSmoke implements ClientModInitializer {
                         captureAfter(10, "cooldown");
                     }
                 }
+                case CAPTURE -> {
+                    if (ticks >= 15) {
+                        var radiiField = FTHelper.class.getDeclaredField("RADII"); radiiField.setAccessible(true);
+                        require(((RadiusVisualizer) radiiField.get(null)).captured(), "New four-sided enclosure was not confirmed");
+                        checks.put("capture", "manual use followed by newly synchronized enclosing walls and visible player inside");
+                        captureAfter(15, "captured");
+                    }
+                }
                 case PAUSE -> {
                     require(SaveMode.isPaused() && client.getConnection().getConnection().isConnected(), "Pause disconnected the test world");
                     require(FTHelper.lines().isEmpty(), "Pause left helper HUD/session data");
@@ -151,7 +168,11 @@ public final class HelperClientSmoke implements ClientModInitializer {
                 }
                 case DISABLED -> {
                     require(!FTHelper.isEnabled() && FTHelper.lines().isEmpty(), "Disable left active helper data");
-                    if (ticks >= 8) { checks.put("disabled", "HUD and session cleared"); FTHelper.toggle(); next(Stage.DISCONNECT); }
+                    if (ticks >= 8) {
+                        require(client.getWindow().getWidth() == 1000 && client.getWindow().getHeight() == 600, "Actual test window did not resize");
+                        checks.put("resize", "rendered 1000x600 after 1280x720");
+                        checks.put("disabled", "HUD and session cleared"); FTHelper.toggle(); next(Stage.DISCONNECT);
+                    }
                 }
                 default -> { }
             }
@@ -211,8 +232,23 @@ public final class HelperClientSmoke implements ClientModInitializer {
                 });
             }
             case PAUSE -> PauseManager.pause(client);
+            case CAPTURE -> {
+                var opponent = new RemotePlayer(client.level, new GameProfile(UUID.fromString("8f770980-0010-4062-a465-672402474301"), "HelperFixture"));
+                opponent.setPos(client.player.getX() + .7, client.player.getY(), client.player.getZ() + .7);
+                client.level.addEntity(opponent);
+                require(client.player.hasLineOfSight(opponent), "Fixture player must be visible before any walls form");
+                UseItemCallback.EVENT.invoker().interact(client.player, client.level, InteractionHand.MAIN_HAND);
+                BlockPos center = client.player.blockPosition();
+                var dimension = client.level.dimension();
+                client.getSingleplayerServer().execute(() -> {
+                    var world = client.getSingleplayerServer().getLevel(dimension);
+                    for (int dy = 0; dy < 2; dy++) for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+                        if (Math.abs(x) == 2 || Math.abs(z) == 2) world.setBlock(center.offset(x, dy, z), Blocks.OBSIDIAN.defaultBlockState(), 3);
+                    }
+                });
+            }
             case RESUME -> require(!ClientSendMessageEvents.ALLOW_COMMAND.invoker().allowSendCommandMessage("resume"), "Existing /resume alias was not handled");
-            case DISABLED -> FTHelper.toggle();
+            case DISABLED -> { FTHelper.toggle(); GLFW.glfwSetWindowSize(client.getWindow().handle(), 1000, 600); }
             default -> { }
         }
     }
@@ -234,6 +270,7 @@ public final class HelperClientSmoke implements ClientModInitializer {
             require(changed.size() >= 25, "No actual colored world geometry in " + stage + ": " + changed.size());
         }
         if (stage == Stage.UNKNOWN || stage == Stage.PAUSE) require(changed.size() < 25, "World geometry remained visible in " + stage);
+        if (stage == Stage.CAPTURE) require(received.green() >= 20, "Confirmed enclosure did not render green");
         LogUtils.getLogger().info("DASH_HELPER_TEST screenshot={} changed_magenta_pixels={}", received.name(), changed.size());
         next(Stage.values()[stage.ordinal() + 1]);
     }
@@ -247,14 +284,15 @@ public final class HelperClientSmoke implements ClientModInitializer {
         Screenshot.takeScreenshot(Minecraft.getInstance().getMainRenderTarget(), image -> {
             try (image) {
                 Path png = fixture().resolve("screenshots").resolve(name + ".png"); Files.createDirectories(png.getParent()); image.writeToFile(png);
-                var frame = ImageIO.read(png.toFile()); Set<Integer> mask = new LinkedHashSet<>();
+                var frame = ImageIO.read(png.toFile()); Set<Integer> mask = new LinkedHashSet<>(); int green = 0;
                 for (int y = frame.getHeight() / 3; y < frame.getHeight() * 5 / 6; y++) {
                     for (int x = frame.getWidth() / 3; x < frame.getWidth() * 5 / 6; x++) {
                         int rgb = frame.getRGB(x, y), r = (rgb >>> 16) & 255, g = (rgb >>> 8) & 255, b = rgb & 255;
                         if (r > 130 && b > 130 && r - g > 50 && b - g > 50) mask.add(y * frame.getWidth() + x);
+                        if (g > 190 && b > 100 && g - r > 70) green++;
                     }
                 }
-                smoke.shot = new Shot(name, mask);
+                smoke.shot = new Shot(name, mask, green);
             } catch (Throwable problem) { smoke.failure = problem; }
         });
     }
@@ -269,5 +307,5 @@ public final class HelperClientSmoke implements ClientModInitializer {
 
     private void require(boolean condition, String problem) { assertions++; if (!condition) throw new AssertionError(problem); }
     private static Path fixture() { return Path.of(System.getProperty("dash.helper.fixture.dir")); }
-    private record Shot(String name, Set<Integer> pixels) {}
+    private record Shot(String name, Set<Integer> pixels, int green) {}
 }

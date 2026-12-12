@@ -79,7 +79,8 @@ public final class FTHelper {
     }
 
     private static boolean active(Minecraft client) {
-        return isEnabled() && !SaveMode.isPaused() && client.player != null && client.level != null;
+        return isEnabled() && !SaveMode.isPaused() && client.player != null && client.level != null
+                && client.getConnection() != null && client.getConnection().getConnection().isConnected();
     }
 
     private static long nowTick(Minecraft client) {
