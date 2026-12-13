@@ -168,7 +168,10 @@ int wmain(int argc, wchar_t** argv) {
         require(dash::inspectMinecraftInstance(standard).fabricVersion == "0.20.0", "Newest compatible Fabric profile was not preferred");
         auto catalog = dash::enumerateMinecraftProfiles(standard, standard);
         require(catalog.size() == 3 && catalog.front().explicitGameDirectory, "Exact profile catalog was collapsed or game directory was not explicit");
-        for (const auto& root : {standard, customGame}) write(root / L"versions/Fabric 1.21.11/Fabric 1.21.11.json",
+        auto deepAscii = fixture;
+        while (deepAscii.native().size() < 340) deepAscii /= L"deep game folder";
+        auto mixedGame = fixture / L"漢字 Україна";
+        for (const auto& root : {standard, deepAscii, customGame, mixedGame}) write(root / L"versions/Fabric 1.21.11/Fabric 1.21.11.json",
             R"({"id":"Fabric 1.21.11","jar":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","javaVersion":{"majorVersion":21},"libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
         catalog = dash::enumerateMinecraftProfiles(standard, standard);
         auto flattened = std::find_if(catalog.begin(), catalog.end(), [](const auto& profile) { return profile.versionId == "Fabric 1.21.11"; });
@@ -228,8 +231,6 @@ int wmain(int argc, wchar_t** argv) {
         request.memoryMiB = 512;
         request.javaMinimum = 21;
         request.javaMaximum = 25;
-        request.bootstrapFallback = fixture / L"temporary launch folder";
-        fs::create_directories(request.bootstrapFallback);
         auto noJava = request;
         noJava.java.executable.clear();
         require(!dash::launchFabricInstance(noJava).dispatched, "Missing Java launched");
@@ -279,15 +280,25 @@ int wmain(int argc, wchar_t** argv) {
             require(exact != selected.end() && exact->directory == selectedGame, "Selected game path changed in catalog");
             request.instance = *exact;
             request.settingsPath.clear();
-            if (selectedGame == customGame) request.java.executable = custom.profile / L"java21/bin/java.exe";
+            request.java.executable = selectedGame == customGame ? custom.profile / L"java21/bin/java.exe" : package / L"java fixture/bin/java.exe";
+            request.bootstrapFallback = fixture / (selectedGame == customGame ? L"custom bootstrap" : L"temporary launch folder");
+            fs::create_directories(request.bootstrapFallback);
             auto launched = dash::launchFabricInstance(request);
+            if (launched.manualRequired) {
+                require((selectedGame == customGame || selectedGame == mixedGame)
+                    && !launched.dispatched && !launched.processId && launched.commandLine.empty()
+                    && launched.message.find(L"кодовій сторінці") != std::wstring::npos,
+                    "Unexpected manual launch or unsafe launch after argument encoding failure");
+                std::wcout << L"Native code page cannot preserve path; verified manual handoff.\n";
+                return;
+            }
             if (!launched.dispatched) std::cerr << "Dispatch diagnostic: " << dash::toUtf8(launched.message) << "\n";
             require(launched.dispatched && !launched.manualRequired && launched.processId != 0, "Argument-capture JVM fixture was not dispatched");
             require(launched.commandLine.find(L"--username") == std::wstring::npos && launched.commandLine.find(L"--usertype") == std::wstring::npos,
                 "Launch invented account parameters");
             fs::path capture;
             for (int attempt = 0; attempt < 100 && capture.empty(); ++attempt) {
-                auto bootstrapRoot = selectedGame == customGame ? request.bootstrapFallback : selectedGame / L".dash-loader";
+                auto bootstrapRoot = selectedGame == customGame || selectedGame == deepAscii ? request.bootstrapFallback : selectedGame / L".dash-loader";
                 for (const auto& child : fs::directory_iterator(dash::winpath::io(bootstrapRoot)))
                     if (child.is_directory() && dash::winpath::is_regular_file(child.path() / L"captured-arguments.txt")) capture = child.path() / L"captured-arguments.txt";
                 if (capture.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -296,7 +307,24 @@ int wmain(int argc, wchar_t** argv) {
             std::ifstream input(capture, std::ios::binary);
             std::string captured((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
             require(captured.find("--version\nFabric 1.21.11\n") != std::string::npos, "Exact selected profile was not passed intact");
-            require(captured.find("--directory\n" + dash::toUtf8(dash::winpath::canonical(selectedGame).wstring()) + "\n") != std::string::npos, "Exact selected root was not passed intact");
+            auto assertPath = [&](const std::string& key, const fs::path& expected) {
+                auto pos = captured.find(key + "\n");
+                require(pos != std::string::npos, "Missing launch path");
+                pos += key.size() + 1;
+                auto actual = dash::fromUtf8(captured.substr(pos, captured.find('\n', pos) - pos));
+                require(fs::equivalent(dash::winpath::io(actual), dash::winpath::io(expected)), "Launcher path points to the wrong file or directory");
+            };
+            assertPath("--directory", selectedGame);
+            assertPath("--settings", launched.settingsPath);
+            assertPath("--java-executable", request.java.executable);
+            auto line = launched.commandLine;
+            int bytes = WideCharToMultiByte(CP_ACP, 0, line.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            require(bytes > 0, "Native command encoding failed");
+            std::string encoded(bytes, '\0');
+            std::wstring roundTrip(line.size() + 1, L'\0');
+            require(WideCharToMultiByte(CP_ACP, 0, line.c_str(), -1, encoded.data(), bytes, nullptr, nullptr) == bytes
+                && MultiByteToWideChar(CP_ACP, 0, encoded.data(), -1, roundTrip.data(), static_cast<int>(roundTrip.size())) > 0
+                && line == roundTrip.c_str(), "Native Java command conversion corrupts a path");
             require(captured.find("\\\\?\\") == std::string::npos, "Extended path escaped into launcher arguments");
             require(captured.find("--java-executable\n") != std::string::npos && captured.find("--launch\n") != std::string::npos,
                 "Automatic launch or verified Java was omitted");
@@ -327,7 +355,9 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (dash::findRunningMinecraft().empty()) {
             testDispatch(standard);
+            testDispatch(deepAscii);
             testDispatch(customGame);
+            testDispatch(mixedGame);
         } else std::wcout << L"Argument-capture dispatch skipped: real Minecraft is currently running.\n";
         std::wcout << L"Platform tests passed; fixtures at " << fixture.wstring() << L"\n";
         return 0;

@@ -32,7 +32,15 @@ std::wstring quote(const std::wstring& value) {
 struct Child {
     HANDLE process = nullptr;
     Child(const fs::path& executable, const fs::path& source, const fs::path& intent, const std::wstring& mode) {
-        std::wstring command = quote(executable.native()) + L" " + quote(source.native()) + L" " + quote(intent.native()) + L" " + quote(mode);
+        // Production obtains the instance path from Fabric, not from java.exe's
+        // ANSI argv. Transport the test locator losslessly across any host ACP.
+        constexpr auto digits = L"0123456789abcdef";
+        std::wstring locator;
+        for (const auto byte : intent.u8string()) {
+            locator.push_back(digits[byte >> 4]);
+            locator.push_back(digits[byte & 15]);
+        }
+        std::wstring command = quote(executable.native()) + L" " + quote(source.native()) + L" " + locator + L" " + quote(mode);
         STARTUPINFOW start{}; start.cb = sizeof(start);
         PROCESS_INFORMATION info{};
         require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &info), "cannot launch actual Java receipt fixture");
@@ -95,8 +103,9 @@ class RuntimeReceiptFixture {
     throw new IOException("pipe unavailable");
   }
   public static void main(String[] args) throws Exception {
-    if(args[1].equals("predates")) for(int i=0;i<100&&!Files.exists(Path.of(args[0]));i++) Thread.sleep(30);
-    String intent=Files.readString(Path.of(args[0]),StandardCharsets.UTF_8);
+    Path locator=Path.of(new String(HexFormat.of().parseHex(args[0]),StandardCharsets.UTF_8));
+    if(args[1].equals("predates")) for(int i=0;i<100&&!Files.exists(locator);i++) Thread.sleep(30);
+    String intent=Files.readString(locator,StandardCharsets.UTF_8);
     String mode=args[1], previous=null;
     int attempts=mode.equals("valid")?1:mode.equals("replay")?3:2;
     for(int n=0;n<attempts;n++) {
@@ -164,7 +173,7 @@ int run(int argc, wchar_t** argv) {
     for (const auto& mode : {L"valid", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
         auto instance = fixture / mode;
         if (std::wstring(mode) == L"valid") {
-            while (instance.native().size() < 340) instance /= L"Тестова тека з пробілами";
+            while (instance.native().size() < 340) instance /= L"Тестова тека з пробілами 漢字";
         }
         dash::winpath::create_directories(instance / L"wrong-directory");
         dash::RuntimeSession session(expectation(instance));
@@ -174,7 +183,14 @@ int run(int argc, wchar_t** argv) {
         unsigned rejected = 0;
         bool replayAuthenticatedFailure = false;
         Child child(java, source, session.intentPath(), mode);
-        auto receipt = session.wait(std::chrono::seconds(20), {}, [&](const dash::OperationProgress& update) {
+        auto receipt = session.wait(std::chrono::seconds(20), [&] {
+            if (WaitForSingleObject(child.process, 0) == WAIT_OBJECT_0) {
+                DWORD code = 1;
+                GetExitCodeProcess(child.process, &code);
+                throw std::runtime_error("Java fixture exited before handshake, code " + std::to_string(code));
+            }
+            return false;
+        }, [&](const dash::OperationProgress& update) {
             if (update.stage == "runtime-rejected") {
                 ++rejected;
                 if (update.message.find("authentication failed") != std::string::npos) replayAuthenticatedFailure = true;

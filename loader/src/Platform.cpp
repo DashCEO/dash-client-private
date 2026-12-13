@@ -90,6 +90,35 @@ fs::path processDirectory(const fs::path& directory, std::size_t reserve = 0) {
     return {};
 }
 
+// java.exe on Windows can narrow arguments to the native code page even
+// with a Unicode CreateProcessW call and a UTF-8 Java file.encoding.
+bool javaArgumentExact(const std::wstring& value) {
+    if (value.empty() || value.size() >= 32767) return false;
+    const auto size = static_cast<int>(value.size());
+    int bytes = WideCharToMultiByte(CP_ACP, 0, value.data(), size, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return false;
+    std::string encoded(bytes, '\0');
+    if (WideCharToMultiByte(CP_ACP, 0, value.data(), size, encoded.data(), bytes, nullptr, nullptr) != bytes) return false;
+    std::wstring decoded(size, L'\0');
+    return MultiByteToWideChar(CP_ACP, 0, encoded.data(), bytes, decoded.data(), size) == size && decoded == value;
+}
+
+fs::path javaArgumentPath(const fs::path& path) {
+    if (javaArgumentExact(path.native())) return path;
+    auto source = winpath::io(path);
+    DWORD required = GetShortPathNameW(source.c_str(), nullptr, 0);
+    if (!required || required > 32768) return {};
+    std::wstring name(required, L'\0');
+    DWORD length = GetShortPathNameW(source.c_str(), name.data(), required);
+    if (!length || length >= required) return {};
+    name.resize(length);
+    auto alias = winpath::normal(name);
+    std::error_code error;
+    if (!alias.is_absolute() || !javaArgumentExact(alias.native())
+        || !fs::equivalent(source, winpath::io(alias), error) || error) return {};
+    return alias;
+}
+
 std::vector<fs::path> childDirectories(const fs::path& base, std::size_t limit = 128) {
     std::vector<fs::path> result;
     std::error_code error;
@@ -986,6 +1015,19 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             result.message = L"Minecraft уже запущено. Закрийте гру перед запуском точного профілю.";
             return result;
         }
+        auto manualEncoding = [&] {
+            result.manualRequired = true;
+            result.message = L"Java не може точно передати шлях або профіль у кодовій сторінці Windows. Запустіть вибраний Fabric-профіль вручну.";
+            return result;
+        };
+        const auto gameArg = javaArgumentPath(root);
+        const auto javaArg = javaArgumentPath(java);
+        const auto jarArg = javaArgumentPath(bootstrap);
+        const auto targetArg = javaArgumentPath(target);
+        const auto librariesArg = javaArgumentPath(libraries);
+        const auto versionArg = fromUtf8(profile->versionId);
+        if (gameArg.empty() || javaArg.empty() || jarArg.empty() || targetArg.empty() || librariesArg.empty()
+            || !javaArgumentExact(versionArg)) return manualEncoding();
         auto ownDirectory = root / L".dash-loader";
         fs::create_directory(winpath::io(ownDirectory), error);
         if (error) { result.message = L"Не вдалося створити службову директорію DashClient."; return result; }
@@ -1042,17 +1084,20 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             result.message = L"Не вдалося створити нову ізольовану директорію Bootstrap. Наявні файли не змінено.";
             return result;
         }
+        const auto directoryArg = javaArgumentPath(bootstrapDirectory);
+        const auto settingsArg = javaArgumentPath(settings);
+        if (directoryArg.empty() || settingsArg.empty()) return manualEncoding();
         // A private bootstrap working folder avoids external tl.args overriding the exact selected profile.
         std::vector<std::wstring> args{
-            L"-Dtlauncher.bootstrap.dir=" + bootstrapDirectory.wstring(),
-            L"-Xmx64M", L"-jar", bootstrap.wstring(),
-            L"--targetJar", target.wstring(), L"--targetLibFolder", libraries.wstring(),
+            L"-Dtlauncher.bootstrap.dir=" + directoryArg.wstring(),
+            L"-Xmx64M", L"-jar", jarArg.wstring(),
+            L"--targetJar", targetArg.wstring(), L"--targetLibFolder", librariesArg.wstring(),
             L"--packageMode", L"windows", L"--",
-            L"--directory", root.wstring(), L"--settings", settings.wstring(),
-            L"--version", fromUtf8(profile->versionId), L"--java-executable", java.wstring(),
+            L"--directory", gameArg.wstring(), L"--settings", settingsArg.wstring(),
+            L"--version", versionArg, L"--java-executable", javaArg.wstring(),
             L"--javaargs", L"-Ddash.rtxFpsCap=840", L"--launch"
         };
-        std::wstring command = quoteWindowsArgument(java.wstring());
+        std::wstring command = quoteWindowsArgument(javaArg.wstring());
         for (const auto& arg : args) command += L" " + quoteWindowsArgument(arg);
         if (command.size() >= 32767) { result.message = L"Шляхи запуску перевищують ліміт Windows."; return result; }
         result.commandLine = command; // Contains paths/version only; never credentials or session data.
