@@ -267,17 +267,30 @@ void controlTests(const fs::path& temporary, const Signer& signer, const fs::pat
     expect(core, Action::Rejected, "command-supplied path accepted");
     write(pending, commandFixture(grant, "remove", pid, start + 100000).dump());
     expect(core, Action::Rejected, "future start time accepted");
+    HANDLE busy = CreateFileW(own.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(busy != INVALID_HANDLE_VALUE, "cannot open live test lock");
     write(pending, remove.dump());
-    expect(core, Action::Waiting, "live process did not postpone removal");
-    require(fs::exists(own), "file removed while process active");
+    require(expect(core, Action::Waiting, "live lock did not postpone removal").pid == pid, "paused JVM identity lost");
+    require(fs::exists(own) && fs::exists(pending), "locked file or queued command lost");
     rejects([&] { core.installRuntime(release, jarFile, game, false); }, "repair dropped a pending request");
     rejects([&] { core.ensureControl(game); }, "pending removal allowed game start");
     dash::Core restarted(paths, keys);
     expect(restarted, Action::Waiting, "request lost after Loader restart");
+    CloseHandle(busy);
+    require(expect(restarted, Action::Removed, "unlocked JAR waited for JVM exit").pid == pid, "missing live owner after removal");
+    require(WaitForSingleObject(child.process.hProcess, 0) == WAIT_TIMEOUT, "live removal fixture ended early");
+    require(!fs::exists(own) && !fs::exists(pending) && restarted.isUninstalled(game), "live removal incomplete");
+    require(restarted.processRuntimeRequests().empty(), "live removal repeated");
+    rejects([&] { restarted.installRuntime(release, jarFile, game, true, true); }, "reinstalled while Minecraft running");
+    unchanged();
     child.finish();
-    HANDLE busy = CreateFileW(own.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(restarted.installRuntime(release, jarFile, game, false, true).verified, "explicit reinstall after live removal failed");
+    auto renewed = readFixture(mailbox / "control.json");
+    require(renewed != grant, "live removal did not invalidate original control grant");
+    write(pending, commandFixture(renewed, "remove", pid, start).dump());
+    busy = CreateFileW(own.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     require(busy != INVALID_HANDLE_VALUE, "cannot open test lock");
-    expect(restarted, Action::Waiting, "active file was not protected");
+    require(!expect(restarted, Action::Waiting, "active file was not protected").pid, "dead owner still active");
     CloseHandle(busy);
     auto stored = readFixture(registry);
     auto altered = stored;
@@ -344,7 +357,7 @@ void controlTests(const fs::path& temporary, const Signer& signer, const fs::pat
     write(pending, oldPid.dump());
     expect(core, Action::Removed, "reused PID incorrectly locked removal");
     unchanged();
-    std::cout << "PASS control, pause, exit wait, offline queue, exclusive lock, signed identity, replay, PID reuse, reinstall, unrelated files\n";
+    std::cout << "PASS pause, live unlocked removal, offline queue, lock before/after exit, signed identity, replay, PID reuse, reinstall, unrelated files\n";
 }
 
 void loaderManifestTests(dash::Core& core, const Signer& signer, const dash::Release& release) {

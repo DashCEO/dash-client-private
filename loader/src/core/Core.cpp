@@ -1335,6 +1335,110 @@ void Core::ensureControl(const fs::path& selected) {
     publishControl(record, instance);
 }
 
+struct FabricSessionFiles::State {
+    WinHandle runtime, list, directory;
+    fs::path folder;
+    std::string listHash;
+
+    ~State() {
+        // Only the one-use argument list belongs to this launch. Never
+        // traverse the directory or touch another mod during disposal.
+        if (folder.empty()) return;
+        try {
+            if (list.value != INVALID_HANDLE_VALUE) {
+                CloseHandle(list.value);
+                list.value = INVALID_HANDLE_VALUE;
+            }
+            if (!listHash.empty()) checkedDelete(ownedPath(folder, L"mods.txt"), listHash);
+            if (directory.value != INVALID_HANDLE_VALUE) {
+                verifyHandlePath(directory.value, folder);
+                FILE_DISPOSITION_INFO dispose{TRUE};
+                SetFileInformationByHandle(directory.value, FileDispositionInfo, &dispose, sizeof(dispose));
+            }
+        } catch (...) { /* Leave occupied or changed session metadata alone. */ }
+    }
+};
+
+FabricSessionFiles::FabricSessionFiles() : state_(std::make_unique<State>()) {}
+FabricSessionFiles::~FabricSessionFiles() = default;
+
+std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& selected,
+        const Release& input, const std::string& sessionId) {
+    if (!runtime_security::hexString(sessionId, 32)) throw CoreError("Invalid Fabric session identifier.");
+    checkCancelled();
+    Lock lock(paths_.root);
+    auto instance = canonicalInstance(selected);
+    Lock instanceLock(instance);
+    auto record = loadInstallation(paths_, instance);
+    requireAvailable(record, instance);
+    auto release = verifyReleaseImpl(input.manifestBytes, input.signatureBytes, true);
+    validateStoredShape(record.at("current"), release);
+    const auto& control = record.at("control");
+    validateGrant(control.at("grant"), release);
+    auto installed = ownedPath(instance, L"mods/dash-client.jar");
+    WinHandle source(CreateFileW(winpath::io(installed).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (source.value == INVALID_HANDLE_VALUE || fileIdentity(source.value, installed) != control.at("identity")
+        || hashHandle(source.value) != release.runtime.sha256)
+        throw CoreError("The selected installation changed before launch.");
+
+    // The installation and the file used by Fabric must be independent:
+    // no hard links, no open handle to the installed JAR after this function.
+    auto cached = ownedPath(paths_.cache, fs::path(wide(release.runtime.sha256)) / wide(release.runtime.file));
+    if (!winpath::exists(cached)) atomicCopy(installed, cached, release.runtime.sha256, release.runtime.size, false);
+    auto files = std::unique_ptr<FabricSessionFiles>(new FabricSessionFiles);
+    auto& state = *files->state_;
+    state.runtime.value = CreateFileW(winpath::io(cached).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (state.runtime.value == INVALID_HANDLE_VALUE || fileIdentity(state.runtime.value, cached) == control.at("identity")
+        || winpath::file_size(cached) != release.runtime.size || hashHandle(state.runtime.value) != release.runtime.sha256)
+        throw CoreError("Runtime у кеші не відповідає підписаному JAR. Перевірте інсталяцію.");
+
+    // Match Fabric DirectoryModCandidateFinder: one level, visible regular
+    // .jar files only. Other mods keep their original paths and contents.
+    std::string body = utf8(cached.native()) + "\n";
+    const auto mods = installed.parent_path();
+    for (const auto& entry : fs::directory_iterator(winpath::io(mods))) {
+        const auto name = entry.path().filename().native();
+        if (name.empty() || name.front() == L'.' || !name.ends_with(L".jar") || !entry.is_regular_file()) continue;
+        DWORD attributes = GetFileAttributesW(entry.path().c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) winError("Cannot inspect a Fabric mod");
+        if (attributes & FILE_ATTRIBUTE_HIDDEN) continue;
+        const auto path = mods / name;
+        if (sameComponent(path, installed)) continue;
+        if (name.find_first_of(L"\n\r") != std::wstring::npos)
+            throw CoreError("Invalid line break in a mod path.");
+        body += utf8(path.native()) + "\n";
+    }
+    if (body.size() > 4 * 1024 * 1024) throw CoreError("Fabric mod list is too large.");
+    PrivateMailbox mailbox(instance);
+    auto folder = ownedPath(instance, fs::path(L".dash-loader") / (L"fabric-" + wide(sessionId)));
+    if (!CreateDirectoryW(winpath::io(folder).c_str(), &mailbox.security.attributes))
+        winError("Cannot create a fresh Fabric session directory");
+    state.folder = folder;
+    state.directory.value = CreateFileW(winpath::io(folder).c_str(), FILE_READ_ATTRIBUTES | DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (state.directory.value == INVALID_HANDLE_VALUE) winError("Cannot pin Fabric session directory");
+    verifyHandlePath(state.directory.value, folder);
+    auto list = ownedPath(folder, L"mods.txt");
+    {
+        WinHandle output(CreateFileW(winpath::io(list).c_str(), GENERIC_WRITE, 0, &mailbox.security.attributes,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        DWORD written = 0;
+        if (output.value == INVALID_HANDLE_VALUE || !WriteFile(output.value, body.data(), static_cast<DWORD>(body.size()),
+                &written, nullptr) || written != body.size() || !FlushFileBuffers(output.value))
+            winError("Cannot write Fabric mod list");
+    }
+    state.listHash = sha256Bytes(body);
+    state.list.value = CreateFileW(winpath::io(list).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (state.list.value == INVALID_HANDLE_VALUE || hashHandle(state.list.value) != state.listHash)
+        throw CoreError("Fabric mod list changed before startup.");
+    verifyHandlePath(state.list.value, list);
+    return files;
+}
+
 std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
     Lock lock(paths_.root);
     std::vector<RuntimeActionResult> results;
@@ -1379,10 +1483,10 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             authenticateCommand(request, grant, "remove");
             if (record.contains("removal") && request != record.at("removal"))
                 throw CoreError("Removal transaction does not match the queued command.");
-            if (!processFinished(request)) {
-                results.push_back({instance, RuntimeAction::Waiting, "Очікування завершення Minecraft."});
-                continue;
-            }
+            // Validate the requesting process including its creation time, even
+            // when the installed JAR is free. Only an exclusive handle proves
+            // that the actual file, rather than a running PID, is available.
+            const auto livePid = processFinished(request) ? 0u : request.at("pid").get<std::uint32_t>();
 
             const auto jar = ownedPath(instance, L"mods/dash-client.jar");
             // Only a durable, already verified deletion journal may account for
@@ -1392,8 +1496,9 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
                 if (file.value == INVALID_HANDLE_VALUE) {
                     auto error = GetLastError();
-                    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) {
-                        results.push_back({instance, RuntimeAction::Waiting, "Файл DashClient ще зайнятий. Очікування звільнення."});
+                    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_USER_MAPPED_FILE) {
+                        results.push_back({instance, RuntimeAction::Waiting,
+                            "JAR зайнятий іншою програмою. Loader повторить видалення, щойно файл звільниться.", livePid});
                         continue;
                     }
                     winError("Cannot lock installed Runtime for removal");
@@ -1411,8 +1516,11 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             record.erase("control");
             record["removed"] = true;
             saveInstallation(entry.path(), record);
-            results.push_back({instance, RuntimeAction::Removed, "DashClient видалено з вибраного інстансу Minecraft."});
-            log(paths_, "removed verified Runtime after process exit");
+            results.push_back({instance, RuntimeAction::Removed,
+                livePid ? "JAR видалено з mods. Завантажені класи залишаться в пам’яті до виходу з Minecraft."
+                        : "DashClient видалено з вибраного інстансу Minecraft.", livePid});
+            log(paths_, livePid ? "removed verified, unlocked installation JAR during paused session"
+                                 : "removed verified Runtime after process exit");
         } catch (const std::exception& error) {
             results.push_back({instance, RuntimeAction::Rejected, std::string("Не вдалося обробити запит DashClient. ") + error.what()});
         }

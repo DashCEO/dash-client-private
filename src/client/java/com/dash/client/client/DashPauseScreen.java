@@ -13,9 +13,11 @@ import static com.dash.client.client.DashLanguage.text;
 
 /** Vanilla controls stay usable after the Dash renderer and input hooks have stopped. */
 final class DashPauseScreen extends Screen {
-    private enum Status { PAUSED, WRITING, QUEUED, FAILED }
+    private enum Status { PAUSED, WRITING, QUEUED, REMOVED, FAILED }
     private Status status = Status.PAUSED;
     private List<FormattedCharSequence> lines = List.of();
+    private boolean checking;
+    private int checkInTicks;
 
     DashPauseScreen() {
         super(Component.literal(text("DashClient призупинено", "DashClient приостановлен", "DashClient paused")));
@@ -23,13 +25,20 @@ final class DashPauseScreen extends Screen {
 
     private Component description() {
         return Component.literal(switch (status) {
-            case PAUSED -> text("Модулі вимкнено до перезапуску гри. Minecraft продовжує працювати.",
-                    "Модули отключены до перезапуска игры. Minecraft продолжает работать.",
-                    "Modules are off until you restart the game. Minecraft keeps running.");
+            case PAUSED -> LoaderRuntimeBridge.usesSessionCache()
+                    ? text("Модулі вимкнено. JAR у mods можна видалити зараз. Копія з кешу залишиться завантаженою до виходу з гри.",
+                           "Модули отключены. JAR в mods можно удалить сейчас. Копия из кеша останется загруженной до выхода из игры.",
+                           "Modules are off. You can remove the JAR in mods now. The cached copy stays loaded until you quit Minecraft.")
+                    : text("Модулі вимкнено. Якщо Java тримає JAR відкритим, Loader видалить його після закриття гри.",
+                           "Модули отключены. Если Java держит JAR открытым, Loader удалит его после закрытия игры.",
+                           "Modules are off. If Java holds the JAR open, Loader will remove it after you quit Minecraft.");
             case WRITING -> text("Зберігаємо запит для Loader…", "Сохраняем запрос для Loader…", "Saving the request for Loader…");
-            case QUEUED -> text("Запит збережено. Повністю закрийте Minecraft. Якщо Loader закритий, відкрийте його для завершення видалення.",
-                    "Запрос сохранён. Полностью закройте Minecraft. Если Loader закрыт, откройте его для завершения удаления.",
-                    "Request saved. Quit Minecraft completely. If Loader is closed, open it to finish removal.");
+            case QUEUED -> text("Запит збережено. Відкрийте Loader, якщо він закритий. Він видалить JAR із mods, щойно файл звільниться.",
+                    "Запрос сохранён. Откройте Loader, если он закрыт. Он удалит JAR из mods, как только файл освободится.",
+                    "Request saved. Open Loader if closed. It will remove the JAR from mods as soon as the file is free.");
+            case REMOVED -> text("Перевірено. DashClient JAR видалено з mods. Модулі вимкнені, завантажений код залишиться в пам’яті до виходу з гри.",
+                    "Проверено. DashClient JAR удалён из mods. Модули отключены, загруженный код останется в памяти до выхода из игры.",
+                    "Verified. The DashClient JAR is gone from mods. Modules are off. Loaded code remains in memory until you quit.");
             case FAILED -> text("Запит не збережено. Перевірте, чи Loader встановив цей JAR і чи доступна папка гри для запису.",
                     "Запрос не сохранён. Проверьте, что Loader установил этот JAR и папка игры доступна для записи.",
                     "Request not saved. Check that Loader installed this JAR and the game folder is writable.");
@@ -62,14 +71,29 @@ final class DashPauseScreen extends Screen {
                 else client.gui.getChat().addMessage(Component.literal("[Dash] ").append(description()));
             }));
         }, Component.literal(text("Видалити DashClient із Minecraft?", "Удалить DashClient из Minecraft?", "Remove DashClient from Minecraft?")),
-                Component.literal(text("Після виходу з Minecraft Loader видалить тільки JAR DashClient із цієї інсталяції. Інші моди й налаштування залишаться.",
-                        "После выхода из Minecraft Loader удалит только JAR DashClient из этой установки. Другие моды и настройки сохранятся.",
-                        "After Minecraft exits, Loader will remove only the DashClient JAR from this instance. Other mods and settings will stay.")),
+                Component.literal(text("Loader видалить тільки mods/dash-client.jar, щойно він буде вільним. Інші моди, налаштування та кеш залишаться.",
+                        "Loader удалит только mods/dash-client.jar, как только он освободится. Другие моды, настройки и кеш останутся.",
+                        "Loader will remove only mods/dash-client.jar once it is free. Other mods, settings and the cache will remain.")),
                 Component.literal(text("Видалити", "Удалить", "Remove")),
                 Component.literal(text("Скасувати", "Отмена", "Cancel"))) {
             @Override protected void setInitialFocus() { setInitialFocus(noButton); }
             @Override public boolean isPauseScreen() { return false; }
         });
+    }
+
+    @Override public void tick() {
+        super.tick();
+        if (status != Status.QUEUED || checking || checkInTicks-- > 0) return;
+        checking = true;
+        checkInTicks = 20;
+        var client = minecraft;
+        LoaderRuntimeBridge.installationRemoved().whenComplete((removed, error) -> client.execute(() -> {
+            checking = false;
+            if (client.screen == this && status == Status.QUEUED && error == null && Boolean.TRUE.equals(removed)) {
+                status = Status.REMOVED;
+                rebuildWidgets();
+            }
+        }));
     }
 
     @Override public void render(GuiGraphics graphics, int x, int y, float delta) {

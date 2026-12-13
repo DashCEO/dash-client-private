@@ -28,7 +28,8 @@ Check `restart-result.txt` for `success=true`. This is a real JVM restart check;
 - All four provided vanilla item mappings, source radii, outline colors and fill colors.
 - Each supported item in main hand and offhand; null/empty/unrelated stacks.
 - Original item precedence across both hands and each independent item visibility toggle.
-- Exact player-relative interpolation and source height offset. This does not claim server placement or an actual server effect radius.
+- Eye and Sugar use camera-compatible foot interpolation. Check all 360 projected rim points against a flat floor at simulated jump heights of 0, 0.45, 0.90 and 1.25 blocks. The membrane retains the source height offset.
+- Check north, south, west and east rim vertices against the actual player position. Intersect rays from first- and third-person cameras with the known floor and a bottom stone slab on the east edge. The horizontal vertex tolerance is 0.000001 blocks and ground projection tolerance is 0.02 blocks to accommodate the depth offset. These measurements describe the local display only.
 - A unique **FT Helper → Radius** entry absent from Render. Real category navigation, actual keybind, 20 interactive controls and Configs round-trip.
 - Ender Eye and Sugar in both hands, legacy scale values of 3 and 0.1, Ender Pearl exclusion, and an adjustable Phantom Membrane.
 - World-space XZ distances from the emitted center to all 360 unique rim vertices, constant Y and player-relative center. The acceptance tolerance is `1e-7` blocks for rim geometry and `1e-5` for player interpolation.

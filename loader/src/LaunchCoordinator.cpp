@@ -104,13 +104,20 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     stage("launching", "Запускаю Fabric-профіль " + outcome.instance.versionId + ".");
     LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {},
         settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax,
-        core.paths().root / L"temp"};
+        core.paths().root / L"temp", {}};
+    std::unique_ptr<FabricSessionFiles> fabricFiles;
+    if (!settings.manualLaunch && fabricVersionAtLeast(release.version, "1.0.38")) {
+        stage("launching", "Fabric відкриє перевірений Runtime з кешу Loader. Файл у mods залишиться доступним для видалення після паузи.");
+        fabricFiles = core.prepareFabricSession(outcome.instance.directory, release, session.sessionId());
+        request.fabricSessionId = session.sessionId();
+    }
     LaunchResult launched;
     if (settings.manualLaunch) {
         launched.manualRequired = true;
         launched.message = L"Ручний режим: запустіть підготовлений Fabric-профіль у своєму лаунчері з сумісною Java x64. Підтвердження отримаємо лише від завантаженого Runtime.";
     } else launched = launchFabricInstance(request);
     if (!launched.dispatched) {
+        fabricFiles.reset();
         if (!launched.manualRequired) throw CoreError(toUtf8(launched.message));
         std::wstring error;
         if (!settings.manualLaunch && !openMinecraftLauncher(settings.launcherPath, error)) throw CoreError(toUtf8(error));

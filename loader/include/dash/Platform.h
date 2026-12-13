@@ -80,6 +80,8 @@ struct LaunchRequest {
     int javaMinimum = 0, javaMaximum = 0; // signed Runtime bounds supplied by the coordinator
     // CreateProcessW requires a short current directory even on long-path-aware systems.
     std::filesystem::path bootstrapFallback;
+    // Empty means normal Fabric discovery (e.g. an older Runtime).
+    std::string fabricSessionId;
 };
 
 struct LaunchResult {

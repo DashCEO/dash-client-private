@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -134,6 +135,20 @@ struct CleanupResult {
     std::vector<std::string> skipped;
 };
 
+// Holds only the verified cached Runtime and the single-use Fabric input
+// list open during launch. The installation in mods is never held here.
+class FabricSessionFiles {
+public:
+    ~FabricSessionFiles();
+    FabricSessionFiles(const FabricSessionFiles&) = delete;
+    FabricSessionFiles& operator=(const FabricSessionFiles&) = delete;
+private:
+    friend class Core;
+    struct State;
+    FabricSessionFiles();
+    std::unique_ptr<State> state_;
+};
+
 class Core {
 public:
     Core(AppPaths paths, TrustStore trustedKeys,
@@ -157,6 +172,8 @@ public:
     InstalledRuntime verifyInstalled(const fs::path& instanceDir) const;
     InstalledRuntime rollback(const fs::path& instanceDir, bool gameRunning);
     void ensureControl(const fs::path& instanceDir);
+    std::unique_ptr<FabricSessionFiles> prepareFabricSession(const fs::path& instanceDir,
+        const Release& release, const std::string& sessionId);
     std::vector<RuntimeActionResult> processRuntimeRequests();
     bool isUninstalled(const fs::path& instanceDir) const;
     void checkInstallIntent(const fs::path& instanceDir, bool explicitReinstall) const;

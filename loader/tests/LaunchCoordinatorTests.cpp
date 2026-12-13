@@ -202,6 +202,17 @@ int unitTests() {
     catch (const std::exception&) { failed = true; }
     require(failed && stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing launcher did not fail after complete signed preparation");
     require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator failed to install the verified fixture runtime");
+    {
+        const std::string id(32, 'a');
+        const auto list = launchFailure.instanceDir / ".dash-loader" / ("fabric-" + id) / "mods.txt";
+        core.ensureControl(launchFailure.instanceDir);
+        auto plan = core.prepareFabricSession(launchFailure.instanceDir, release, id);
+        const auto body = read(list);
+        require(body.find("cache") != std::string::npos && body.find("third-party.jar\n") != std::string::npos
+            && body.find("mods\\dash-client.jar") == std::string::npos, "incorrect Fabric mod candidate list");
+        plan.reset();
+        require(!dash::winpath::exists(list), "session mod list left behind");
+    }
     for (bool missingJar : {false, true}) {
         auto installedJar = launchFailure.instanceDir / "mods/dash-client.jar";
         if (missingJar) require(fs::remove(dash::winpath::io(installedJar)), "could not remove the test JAR");
@@ -259,10 +270,58 @@ int actualLegacy(int argc, wchar_t** argv) {
         {"runtimeSha256", outcome.receipt.runtimeSha256}, {"profile", outcome.instance.versionId}, {"manualFallback", outcome.manualFallback}}.dump() << "\n";
     return 0;
 }
+int cachedSession(const fs::path& game, const fs::path& data) {
+    require(game.is_absolute() && data.is_absolute() && game.filename() == L"Minecraft-instance"
+        && data.filename() == L"Loader" && data.parent_path() == game.parent_path()
+        && game.parent_path().filename().native().starts_with(L"actual-release-")
+        && fs::is_regular_file(game / "control-qa"), "isolated smoke fixture required");
+    dash::Core core(dash::AppPaths::under(data), dash::releaseTrustStore());
+    require(core.verifyInstalled(game).verified, "missing verified installation");
+    core.ensureControl(game);
+    Json current;
+    for (const auto& file : fs::directory_iterator(data / "installations")) {
+        if (file.path().extension() != ".json") continue;
+        require(current.is_null(), "multiple installations in test directory");
+        current = Json::parse(read(file.path(), 1024 * 1024)).at("current");
+    }
+    const auto release = core.verifyRelease(current.at("manifest").get<std::string>(), current.at("signature").get<std::string>());
+    const auto& req = release.requirements;
+    dash::RuntimeSession session({game, req.minecraft, req.fabricLoader, release.version,
+        release.runtime.sha256, req.javaMin, req.javaMax});
+    auto plan = core.prepareFabricSession(game, release, session.sessionId());
+    std::cout << "READY " << session.sessionId() << std::endl;
+    const auto receipt = session.wait(std::chrono::seconds(120));
+    require(receipt.initialized, "missing receipt");
+    plan.reset();
+    std::cout << "RECEIPT " << receipt.pid << std::endl;
+    const auto process = OpenProcess(SYNCHRONIZE, FALSE, receipt.pid);
+    require(process != nullptr, "test JVM unavailable");
+    bool paused = false, removed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    while (!removed && std::chrono::steady_clock::now() < deadline && WaitForSingleObject(process, 100) == WAIT_TIMEOUT) {
+        for (const auto& event : core.processRuntimeRequests()) {
+            if (event.action == dash::RuntimeAction::Rejected) throw std::runtime_error(event.message);
+            if (event.action == dash::RuntimeAction::Paused) {
+                paused = true;
+                std::cout << "PAUSED" << std::endl;
+            }
+            if (event.action == dash::RuntimeAction::Removed) {
+                require(paused && !fs::exists(game / L"mods/dash-client.jar")
+                    && WaitForSingleObject(process, 0) == WAIT_TIMEOUT, "removal must follow pause with live JVM");
+                removed = true;
+                std::cout << "REMOVED" << std::endl;
+            }
+        }
+    }
+    CloseHandle(process);
+    require(removed, "missing live removal");
+    return 0;
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 4 && std::wstring(argv[1]) == L"--session") return cachedSession(argv[2], argv[3]);
         if (argc > 1 && std::wstring(argv[1]) == L"--legacy") return actualLegacy(argc, argv);
         require(argc == 1, "use no arguments for nonlaunch tests, or --legacy with explicit launch options");
         return unitTests();

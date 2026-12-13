@@ -861,10 +861,14 @@ private:
         if (item->itemState & ODS_FOCUS) { InflateRect(&rectangle, -4, -4); DrawFocusRect(item->hDC, &rectangle); }
     }
 
+    bool primaryAvailable() const {
+        return !blocked_ && !pausedPid_ && (!removed_ || processes_.empty());
+    }
+
     void controls() {
         SetWindowTextW(primary_, removed_ ? L"Встановити DashClient знову" : L"Запустити DashClient");
         bool idle = !busy_ || polling_;
-        EnableWindow(primary_, idle && !blocked_ && !pausedPid_);
+        EnableWindow(primary_, idle && primaryAvailable());
         EnableWindow(settingsButton_, idle);
         EnableWindow(cleanupButton_, idle);
         InvalidateRect(window_, nullptr, FALSE);
@@ -1067,9 +1071,9 @@ private:
             const auto& action = *result.currentAction;
             if (action.action == RuntimeAction::Waiting || action.action == RuntimeAction::Rejected)
                 blocked_ = action;
-            if (action.action == RuntimeAction::Paused) pausedPid_ = action.pid;
+            if (action.pid) pausedPid_ = action.pid;
         }
-        if (pausedPid_ && (removed_ || !stillRunning(pausedPid_))) pausedPid_ = 0;
+        if (pausedPid_ && !stillRunning(pausedPid_)) pausedPid_ = 0;
         if (removed_) {
             receipt_.reset();
             installed_.reset();
@@ -1160,7 +1164,13 @@ private:
         }
         if (removed_) {
             state_ = State::Removed;
-            detail_ = L"JAR вилучено з вибраного профілю. Інші моди та налаштування збережено.";
+            if (pausedPid_) {
+                detail_ = L"JAR видалено з mods. Функції Dash призупинені. Завантажені класи залишаться в пам’яті до виходу з Minecraft.";
+            } else if (!processes_.empty()) {
+                detail_ = L"JAR видалено з mods. Повторне встановлення доступне після закриття Minecraft.";
+            } else {
+                detail_ = L"JAR вилучено з вибраного профілю. Інші моди та налаштування збережено.";
+            }
             return;
         }
         if (pausedPid_) {
@@ -1211,7 +1221,7 @@ private:
     }
 
     void primary() {
-        if (busy_ || blocked_ || pausedPid_) return;
+        if (busy_ || !primaryAvailable()) return;
         receipt_.reset();
         if (!selected_.recognized || (!removed_ && !settings_.manualLaunch && settings_.launcherPath.empty()) || settings_.versionId.empty()) { openSettings(); return; }
         start(removed_ ? Job::Reinstall : Job::Launch);

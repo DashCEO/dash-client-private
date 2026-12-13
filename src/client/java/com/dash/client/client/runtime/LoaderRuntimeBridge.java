@@ -56,6 +56,7 @@ public final class LoaderRuntimeBridge {
     private static volatile ThreadPoolExecutor ioWorker;
     private static volatile ScheduledThreadPoolExecutor watchdog;
     private static volatile Future<?> operation;
+    private static volatile LoaderControl.CachedLaunch cachedLaunch;
     // Kept separate from the ephemeral pipe and its watchdog. Drain accepted requests on normal exit.
     private static final ThreadPoolExecutor CONTROL = new ThreadPoolExecutor(0, 1, 100, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2), task -> {
@@ -85,12 +86,35 @@ public final class LoaderRuntimeBridge {
         return publish("remove");
     }
 
+    public static boolean usesSessionCache() {
+        return cachedLaunch != null;
+    }
+
+    /** Observe the installation and consumed request without touching either on the game thread. */
+    public static CompletableFuture<Boolean> installationRemoved() {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    Path game = FabricLoader.getInstance().getGameDir().toRealPath();
+                    Path mods = game.resolve("mods");
+                    Path control = game.resolve(".dash-loader");
+                    return Files.isDirectory(mods, LinkOption.NOFOLLOW_LINKS) && mods.toRealPath().equals(mods)
+                            && Files.isDirectory(control, LinkOption.NOFOLLOW_LINKS) && control.toRealPath().equals(control)
+                            && Files.notExists(mods.resolve("dash-client.jar"), LinkOption.NOFOLLOW_LINKS)
+                            && Files.notExists(control.resolve("remove.json"), LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException | RuntimeException ignored) { return false; }
+            }, CONTROL);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return CompletableFuture.completedFuture(false);
+        }
+    }
+
     private static CompletableFuture<Boolean> publish(String action) {
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try {
                     FabricLoader loader = FabricLoader.getInstance();
-                    LoaderControl.publish(loader.getGameDir(), runtimeOrigin(loader), action);
+                    LoaderControl.publish(loader.getGameDir(), runtimeOrigin(loader), action, cachedLaunch);
                     LOGGER.info("Dash Loader request queued ({})", action);
                     return true;
                 } catch (IOException | RuntimeException error) {
@@ -123,8 +147,14 @@ public final class LoaderRuntimeBridge {
                 if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return;
                 Intent intent = loadIntent(file, directory, Instant.now().getEpochSecond());
                 secret = HexFormat.of().parseHex(intent.secret());
-                Receipt receipt = collectReceipt(intent);
+                FabricLoader loader = FabricLoader.getInstance();
+                Path origin = runtimeOrigin(loader);
+                Receipt receipt = collectReceipt(intent, loader, origin);
+                var verified = LoaderControl.verifyCachedLaunch(directory, origin, intent.sessionId(),
+                        receipt.runtimeVersion(), receipt.runtimeSha256(), STOPPING::get);
                 exchange(intent, receipt, secret);
+                cachedLaunch = verified;
+                if (verified != null) LOGGER.info("Dash Runtime uses a separate verified Loader cache for this session");
                 LOGGER.info("Dash loader initialization receipt sent: runtime {}, Minecraft {}, Fabric {}",
                         receipt.runtimeVersion(), receipt.minecraftVersion(), receipt.fabricLoader());
             } catch (Exception error) {
@@ -203,10 +233,9 @@ public final class LoaderRuntimeBridge {
         return origin.getPaths().getFirst();
     }
 
-    private static Receipt collectReceipt(Intent intent) throws IOException, GeneralSecurityException {
+    private static Receipt collectReceipt(Intent intent, FabricLoader loader, Path origin) throws IOException, GeneralSecurityException {
         checkCancelled();
-        FabricLoader loader = FabricLoader.getInstance();
-        Path jar = runtimeOrigin(loader).toRealPath();
+        Path jar = origin.toRealPath();
         if (!Files.isRegularFile(jar) || !jar.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
             throw new BridgeException("runtime JAR unavailable");
         }

@@ -283,6 +283,9 @@ int wmain(int argc, wchar_t** argv) {
             request.java.executable = selectedGame == customGame ? custom.profile / L"java21/bin/java.exe" : package / L"java fixture/bin/java.exe";
             request.bootstrapFallback = fixture / (selectedGame == customGame ? L"custom bootstrap" : L"temporary launch folder");
             fs::create_directories(request.bootstrapFallback);
+            request.fabricSessionId = std::string(32, 'a');
+            const auto folder = ".dash-loader/fabric-" + request.fabricSessionId;
+            write(selectedGame / folder / "mods.txt", "fixture");
             auto launched = dash::launchFabricInstance(request);
             if (launched.manualRequired) {
                 require((selectedGame == customGame || selectedGame == mixedGame)
@@ -307,6 +310,8 @@ int wmain(int argc, wchar_t** argv) {
             std::ifstream input(capture, std::ios::binary);
             std::string captured((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
             require(captured.find("--version\nFabric 1.21.11\n") != std::string::npos, "Exact selected profile was not passed intact");
+            require(captured.find("--javaargs\n-Ddash.rtxFpsCap=840 -Dfabric.modsFolder=" + folder
+                + " -Dfabric.addMods=@" + folder + "/mods.txt\n") != std::string::npos, "missing Fabric session arguments");
             auto assertPath = [&](const std::string& key, const fs::path& expected) {
                 auto pos = captured.find(key + "\n");
                 require(pos != std::string::npos, "Missing launch path");

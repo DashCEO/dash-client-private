@@ -3,12 +3,16 @@ package com.dash.client.client;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gizmos.Gizmo;
 import net.minecraft.gizmos.GizmoPrimitives;
 import net.minecraft.gizmos.GizmoStyle;
@@ -18,6 +22,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * Player-relative display port of Item_radius.java. Its supplied radii are local
@@ -85,7 +90,10 @@ public final class RadiusVisualizer {
     public record Preview(ItemKind kind, double radius, int color, int fillColor, float thickness) {}
 
     /** Measurements of the actual world-space fan passed to Minecraft, before camera projection. */
-    record Measurement(ItemKind kind, Vec3 center, int vertices, double minimum, double maximum, double verticalError) {}
+    record Measurement(ItemKind kind, Vec3 center, int vertices, double minimum, double maximum, double verticalError,
+                       Vec3 south, Vec3 west, Vec3 north, Vec3 east) {}
+    private static final double SURFACE_OFFSET = .001;
+    private static final GroundSamples GROUND = new GroundSamples();
     private static final int MARKER = 0xFFFFDF57;
     private static final TextGizmo.Style DISTANCE_STYLE = TextGizmo.Style.forColorAndCentered(MARKER).withScale(.48f);
     private static Measurement measurement;
@@ -167,12 +175,81 @@ public final class RadiusVisualizer {
         return null;
     }
 
-    /** Same player-relative height as the supplied implementation; never a target-block location. */
+    /** Match Camera.setup's interpolation for the player's feet, independent of view direction. */
     public static Vec3 interpolatedCenter(LocalPlayer player, float partialTick) {
         float partial = Float.isFinite(partialTick) ? Mth.clamp(partialTick, 0, 1) : 1;
+        return new Vec3(Mth.lerp(partial, player.xo, player.getX()),
+                Mth.lerp(partial, player.yo, player.getY()),
+                Mth.lerp(partial, player.zo, player.getZ()));
+    }
+
+    private static Vec3 legacyCenter(LocalPlayer player, float partial) {
+        partial = Float.isFinite(partial) ? Mth.clamp(partial, 0, 1) : 1;
         return new Vec3(Mth.lerp(partial, player.xOld, player.getX()),
                 Mth.lerp(partial, player.yOld, player.getY()) + player.getBbHeight() - 1.4,
                 Mth.lerp(partial, player.zOld, player.getZ()));
+    }
+
+    // A ring 0.4 above a flat floor projects onto the ground at ~13.28 blocks
+    // from a standing first-person camera. Sample support, including during
+    // jumps. Only Y follows terrain. Never snap X/Z to block centers.
+    private static final class GroundSamples {
+        private static final int SIDE = 23, DEPTH = 6;
+        private final VoxelShape[] shapes = new VoxelShape[SIDE * SIDE * DEPTH];
+        private final BlockPos.MutableBlockPos block = new BlockPos.MutableBlockPos();
+        private int x0, top, z0, tick = Integer.MIN_VALUE, playerId;
+
+        void begin(Vec3 feet, LocalPlayer player) {
+            int x = Mth.floor(feet.x) - SIDE / 2, y = Mth.floor(feet.y + .00001), z = Mth.floor(feet.z) - SIDE / 2;
+            if (tick == player.tickCount && playerId == player.getId() && x0 == x && top == y && z0 == z) return;
+            tick = player.tickCount;
+            playerId = player.getId();
+            x0 = x;
+            top = y;
+            z0 = z;
+            Arrays.fill(shapes, null);
+        }
+
+        double height(ClientLevel level, double x, double z, double ceiling, double fallback) {
+            int bx = Mth.floor(x), bz = Mth.floor(z);
+            int base = ((bx - x0) * SIDE + bz - z0) * DEPTH;
+            for (int i = 0; i < DEPTH; i++) {
+                int y = top - i;
+                if (y >= ceiling) continue;
+                VoxelShape shape = shapes[base + i];
+                if (shape == null) {
+                    if (level.getChunkSource().getChunkNow(bx >> 4, bz >> 4) == null) return fallback;
+                    block.set(bx, y, bz);
+                    shapes[base + i] = shape = level.getBlockState(block).getCollisionShape(level, block);
+                }
+                if (shape.isEmpty()) continue;
+                // For a vertical ray, VoxelShape.max expects the next axes Z, X.
+                double surface = y + shape.max(Direction.Axis.Y, z - bz, x - bx);
+                if (Double.isFinite(surface) && surface <= ceiling) return surface;
+            }
+            return fallback;
+        }
+    }
+
+    static Vec3[] ring(ClientLevel level, LocalPlayer player, float partial, Preview selected) {
+        boolean grounded = selected.kind().fixedRadius();
+        Vec3 center = grounded ? interpolatedCenter(player, partial) : legacyCenter(player, partial);
+        double floor = center.y;
+        if (grounded) {
+            GROUND.begin(center, player);
+            floor = GROUND.height(level, center.x, center.z, center.y + .00001, center.y);
+            center = new Vec3(center.x, floor + SURFACE_OFFSET, center.z);
+        }
+        Vec3[] points = new Vec3[SEGMENTS + 2];
+        points[0] = center;
+        for (int i = 0; i < SEGMENTS; i++) {
+            double x = center.x + UNIT_X[i] * selected.radius();
+            double z = center.z + UNIT_Z[i] * selected.radius();
+            double y = grounded ? GROUND.height(level, x, z, floor + 1.00001, floor) + SURFACE_OFFSET : center.y;
+            points[i + 1] = new Vec3(x, y, z);
+        }
+        points[SEGMENTS + 1] = points[1];
+        return points;
     }
 
     private static void render(Minecraft client) {
@@ -184,13 +261,7 @@ public final class RadiusVisualizer {
         if (selected == null) return;
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(
                 !client.level.tickRateManager().isEntityFrozen(player));
-        Vec3 center = interpolatedCenter(player, partial);
-        Vec3[] points = new Vec3[SEGMENTS + 2];
-        points[0] = center;
-        for (int i = 0; i < SEGMENTS; i++) {
-            points[i + 1] = center.add(UNIT_X[i] * selected.radius(), 0, UNIT_Z[i] * selected.radius());
-        }
-        points[SEGMENTS + 1] = points[1];
+        Vec3[] points = ring(client.level, player, partial, selected);
         // Minecraft owns camera transforms, depth/blend pipelines, batching and GPU lifetime.
         // No global GL/matrix state is mutated by this module.
         try (var ignored = client.levelRenderer.collectPerFrameGizmos()) {
@@ -223,7 +294,8 @@ public final class RadiusVisualizer {
                 max = Math.max(max, distance);
                 heightError = Math.max(heightError, Math.abs(vertex.y - center.y));
             }
-            measurement = new Measurement(kind, center, count, min, max, heightError);
+            measurement = new Measurement(kind, center, count, min, max, heightError,
+                    points[1], points[1 + count / 4], points[1 + count / 2], points[1 + 3 * count / 4]);
             primitives.addPoint(center, MARKER, 7);
             String label = Math.abs(max - min) < 1e-7
                     ? String.format(Locale.ROOT, "R %.3f", min)

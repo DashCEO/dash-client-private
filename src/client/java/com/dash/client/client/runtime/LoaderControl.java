@@ -5,6 +5,8 @@ import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -34,30 +36,96 @@ public final class LoaderControl {
 
     private LoaderControl() {}
 
+    // Retain only the identity checked during this exact launch, never the session secret.
+    record CachedLaunch(Path game, Path origin, String installationId, String sha256) {}
+
+    static CachedLaunch verifyCachedLaunch(Path gameDirectory, Path originJar, String sessionId,
+                                           String version, String hash, BooleanSupplier cancelled)
+            throws IOException, GeneralSecurityException {
+        if (!sessionId.matches("[a-f0-9]{32}") || !hash.matches("[a-f0-9]{64}"))
+            throw new IOException("Invalid launch identity");
+        String folder = ".dash-loader/fabric-" + sessionId;
+        String list = folder + "/mods.txt";
+        String modsProperty = System.getProperty("fabric.modsFolder", "").replace('\\', '/');
+        String listProperty = System.getProperty("fabric.addMods", "").replace('\\', '/');
+        if (!modsProperty.startsWith(".dash-loader/fabric-") && !listProperty.startsWith("@.dash-loader/fabric-"))
+            return null; // Normal game or manual launch. Only the original installed path may publish.
+        if (!folder.equals(modsProperty) || !("@" + list).equals(listProperty))
+            throw new IOException("Unexpected Fabric session arguments");
+
+        Path game = gameDirectory.toRealPath();
+        Path directory = game.resolve(".dash-loader");
+        Path mods = game.resolve(folder);
+        Path inventory = game.resolve(list);
+        Path installed = game.resolve("mods/dash-client.jar");
+        Path cache = originJar.toAbsolutePath().normalize();
+        if (!Path.of("").toRealPath().equals(game) || !canonicalDirectory(directory) || !canonicalDirectory(mods)
+                || !canonicalFile(inventory) || !canonicalFile(installed) || !canonicalFile(cache)
+                || !cache.endsWith(Path.of("cache", hash, "dash-client-" + version + ".jar"))
+                || !canonicalDirectory(cache.getParent()) || !canonicalDirectory(cache.getParent().getParent())
+                || Files.isSameFile(installed, cache))
+            throw new IOException("Invalid cached Runtime location");
+
+        // Fabric consumes UTF-8 paths, one per line. Read only the bounded first entry.
+        try (var input = Files.newInputStream(inventory, LinkOption.NOFOLLOW_LINKS);
+             var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()))) {
+            StringBuilder first = new StringBuilder();
+            for (int c; (c = reader.read()) != -1 && c != '\n' && c != '\r'; ) {
+                if (first.length() >= 32767) throw new IOException("Runtime path too long");
+                first.append((char)c);
+            }
+            if (!cache.equals(Path.of(first.toString()))) throw new IOException("Unexpected Fabric Runtime origin");
+        }
+        var grant = readGrant(directory.resolve("control.json"));
+        if (!hash.equals(grant.get("runtimeSha256")) || !hash.equals(sha256(installed, cancelled)))
+            throw new IOException("Installed Runtime differs from the loaded Runtime");
+        return new CachedLaunch(game, cache, grant.get("installationId"), hash);
+    }
+
+    private static boolean canonicalFile(Path path) throws IOException {
+        return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().equals(path);
+    }
+
+    private static boolean canonicalDirectory(Path path) throws IOException {
+        return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().equals(path);
+    }
+
+    private static Map<String, String> readGrant(Path grant) throws IOException {
+        Map<String, String> fields = readObject(readFile(grant), GRANT_FIELDS);
+        if (!"1".equals(fields.get("schema")) || !fields.get("installationId").matches("[0-9a-f]{32}")
+                || !fields.get("runtimeSha256").matches("[0-9a-f]{64}") || !fields.get("secret").matches("[0-9a-f]{64}"))
+            throw new IOException("Invalid installation record");
+        return fields;
+    }
+
     public static void publish(Path gameDirectory, Path originJar, String action) throws IOException {
+        publish(gameDirectory, originJar, action, null);
+    }
+
+    static void publish(Path gameDirectory, Path originJar, String action, CachedLaunch launch) throws IOException {
         if (!"pause".equals(action) && !"remove".equals(action)) throw new IOException("Unsupported action");
         Path game = gameDirectory.toRealPath();
         Path directory = game.resolve(".dash-loader");
         Path jar = game.resolve("mods/dash-client.jar");
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) || !directory.toRealPath().equals(directory)
-                || !originJar.toAbsolutePath().normalize().equals(jar)
-                || !Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS) || !jar.toRealPath().equals(jar)) {
+        Path origin = originJar.toAbsolutePath().normalize();
+        if (!canonicalDirectory(directory) || !canonicalFile(jar)
+                || (launch == null ? !origin.equals(jar) : !origin.equals(launch.origin())
+                || !game.equals(launch.game()) || !canonicalFile(origin) || Files.isSameFile(jar, origin))) {
             throw new IOException("No matching managed installation");
         }
 
         Path grant = directory.resolve("control.json");
-        Map<String, String> fields = readObject(readFile(grant), GRANT_FIELDS);
+        Map<String, String> fields = readGrant(grant);
         String id = fields.get("installationId"), sha = fields.get("runtimeSha256");
-        if (!"1".equals(fields.get("schema")) || !id.matches("[0-9a-f]{32}")
-                || !sha.matches("[0-9a-f]{64}") || !fields.get("secret").matches("[0-9a-f]{64}")) {
-            throw new IOException("Invalid installation record");
-        }
+        if (launch != null && (!launch.installationId().equals(id) || !launch.sha256().equals(sha)))
+            throw new IOException("Installation identity changed");
 
         ProcessHandle process = ProcessHandle.current();
         long pid = process.pid();
         long start = process.info().startInstant().orElseThrow(() -> new IOException("No process start time")).toEpochMilli();
         try {
             if (!sha.equals(sha256(jar, () -> false))) throw new IOException("Installed JAR changed");
+            if (launch != null && !sha.equals(sha256(origin, () -> false))) throw new IOException("Runtime cache changed");
             byte[] secret = HEX.parseHex(fields.get("secret"));
             String mac;
             try {

@@ -76,6 +76,10 @@ $id = 'fabric-loader-0.19.5-1.21.11'
 Write-Fixture "$game\versions\1.21.11\1.21.11.json" '{"id":"1.21.11","javaVersion":{"majorVersion":21}}'
 Write-Fixture "$game\versions\$id\$id.json" (@{id=$id;inheritsFrom='1.21.11';mainClass='net.fabricmc.loader.impl.launch.knot.KnotClient'} | ConvertTo-Json)
 Write-Fixture "$data\settings.json" (@{schema=1;instanceDir=$game;metadataRoot=$game;versionId=$id;manualLaunch=$true;javaPath=$Java} | ConvertTo-Json)
+# The signed bundle was checked by dash_release_smoke. Reject any older
+# public release during a pre-publication reinstall of this exact fixture.
+$digest = (Get-FileHash -LiteralPath (Join-Path $artifacts 'dash-release.json')).Hash.ToLowerInvariant()
+Write-Fixture "$data\trusted-release-state.json" (@{schema=1;sequence=$manifest.releaseSequence;version=$manifest.version;manifestSha256=$digest} | ConvertTo-Json)
 Write-Fixture "$game\control-qa" 'Isolated Loader window fixture'
 Write-Fixture "$game\mods\other.jar" 'third party fixture'
 Write-Fixture "$game\config\dash-client.json" 'preserve settings'
@@ -117,20 +121,24 @@ try {
     Close-TestLoader
     Write-Fixture "$game\confirm-qa" 'confirmed in fixture'
     Wait-Condition { Test-Path -LiteralPath $remove } 'queued confirmation while Loader closed'
-    Start-TestLoader
-    Start-Sleep -Seconds 4
-    if ($probe.HasExited -or !(Test-Path -LiteralPath $jar) -or !(Test-Path -LiteralPath $remove) -or [DashWindowQA]::IsWindowEnabled([DashWindowQA]::Primary($loader.Id))) { throw 'Loader did not wait for the JVM' }
     $lock = [IO.File]::Open($jar,'Open','Read','Read')
     try {
-        Write-Fixture "$game\exit-qa" 'finish'
-        if (!$probe.WaitForExit(15000) -or $probe.ExitCode -ne 0) { throw 'Java did not exit normally' }
+        Start-TestLoader
         Start-Sleep -Seconds 4
-        if (!(Test-Path -LiteralPath $jar) -or !(Test-Path -LiteralPath $remove)) { throw 'Live lock was not respected' }
+        if ($probe.HasExited -or $loader.HasExited -or !(Test-Path -LiteralPath $jar) -or !(Test-Path -LiteralPath $remove) -or [DashWindowQA]::IsWindowEnabled([DashWindowQA]::Primary($loader.Id))) { throw 'Live file lock was not respected' }
+        Assert-Preserved
     } finally { $lock.Dispose() }
-    Wait-Ready $installLabel
-    if ((Test-Path -LiteralPath $jar) -or (Test-Path -LiteralPath $remove)) { throw 'Queued uninstall incomplete' }
+    Wait-Condition {
+        $button = [DashWindowQA]::Primary($loader.Id)
+        !(Test-Path -LiteralPath $jar) -and !(Test-Path -LiteralPath $remove) -and
+            [DashWindowQA]::Caption($button) -eq $installLabel -and ![DashWindowQA]::IsWindowEnabled($button)
+    } 'unlocked installation removed before JVM exit, reinstall disabled'
+    if ($probe.HasExited -or $loader.HasExited) { throw 'Removal did not complete while both processes were running' }
     Assert-Preserved
-    Write-Output 'PASS production JAR -> Loader UI, pause, closed Loader, live JVM, busy file, deferred removal'
+    Write-Output 'PASS production control code, pause, closed Loader, locked JAR retained then removed while same Java probe still running'
+    Write-Fixture "$game\exit-qa" 'finish'
+    if (!$probe.WaitForExit(15000) -or $probe.ExitCode -ne 0) { throw 'Java did not exit normally' }
+    Wait-Ready $installLabel
     foreach ($iteration in 1,2) {
         Close-TestLoader
         Start-TestLoader

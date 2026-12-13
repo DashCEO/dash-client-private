@@ -25,6 +25,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.tutorial.TutorialSteps;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
@@ -35,6 +36,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
@@ -44,7 +46,7 @@ import org.lwjgl.glfw.GLFW;
 /** Fixture-only test mod. Never reads or launches a third-party server or account store. */
 public final class RadiusClientSmoke implements ClientModInitializer {
     private enum Stage {
-        BASELINE, MAIN, OFFHAND, ITEM_HIDDEN, EYE_OFF, SUGAR_MAIN, PEARL, MEMBRANE, GUI,
+        BASELINE, MAIN, OFFHAND, ITEM_HIDDEN, EYE_OFF, SUGAR_MAIN, SLAB, PEARL, MEMBRANE, GUI,
         DISABLED, RESIZED, PAUSE_DIALOG, CONFIRM, PAUSED, DISCONNECT, RECONNECT
     }
     private final String worldName = "radius-" + System.nanoTime();
@@ -59,6 +61,8 @@ public final class RadiusClientSmoke implements ClientModInitializer {
     private String pendingCapture;
     private volatile Shot shot;
     private volatile Throwable failure;
+    private BlockPos slab;
+    private double groundY;
 
     @Override public void onInitializeClient() {
         require(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize()
@@ -115,7 +119,7 @@ public final class RadiusClientSmoke implements ClientModInitializer {
                 initialize(client); initialized = true;
             }
             float yaw = switch (stage) { case OFFHAND -> 90; case EYE_OFF -> 180; case SUGAR_MAIN -> -90; case RESIZED -> 45; default -> 0; };
-            float pitch = switch (stage) { case OFFHAND -> 58; case EYE_OFF -> 20; case RESIZED -> 48; default -> 35; };
+            float pitch = switch (stage) { case MAIN, SUGAR_MAIN -> 16; case OFFHAND -> 58; case EYE_OFF -> 20; case RESIZED -> 48; default -> 35; };
             client.player.setYRot(yaw); client.player.yRotO = yaw;
             client.player.setXRot(pitch); client.player.xRotO = pitch;
             if (!entered) { entered = true; ticks = 0; captureQueued = false; enter(client); }
@@ -163,19 +167,35 @@ public final class RadiusClientSmoke implements ClientModInitializer {
         checks.put("itemSelection", "four source radii/colors; both hands; null/empty/unrelated; source priority; independent visibility");
 
         double x = client.player.getX(), y = client.player.getY(), z = client.player.getZ();
-        double oldX = client.player.xOld, oldY = client.player.yOld, oldZ = client.player.zOld;
+        groundY = y;
+        double oldX = client.player.xo, oldY = client.player.yo, oldZ = client.player.zo;
         try {
-            client.player.xOld = x; client.player.yOld = y; client.player.zOld = z;
+            client.player.xo = x; client.player.yo = y; client.player.zo = z;
             client.player.setPos(x + 4, y + 2, z + 8);
             Vec3 center = RadiusVisualizer.interpolatedCenter(client.player, .25f);
             require(center != null && Math.abs(center.x - (x + 1)) < 1e-6 && Math.abs(center.z - (z + 2)) < 1e-6,
                     "World-space center did not interpolate actual player positions");
-            require(Math.abs(center.y - (y + .5 + client.player.getBbHeight() - 1.4)) < 1e-5,
-                    "Source player-relative vertical offset changed");
+            require(Math.abs(center.y - (y + .5)) < 1e-5, "Foot height did not follow camera interpolation");
+            for (var item : new Item[]{Items.SUGAR, Items.ENDER_EYE}) {
+                var selected = RadiusVisualizer.preview(new ItemStack(item), ItemStack.EMPTY);
+                // Exercise production vertices against the independent physical flat floor
+                // while rising and falling, including a fractional horizontal displacement.
+                client.player.setPos(x + .35, y + 1.25, z - .1);
+                for (float partial : new float[]{0f, .36f, .72f, 1f}) {
+                    double px = x + .35 * partial, pz = z - .1 * partial;
+                    Vec3 eye = new Vec3(px, y + 1.25 * partial + client.player.getEyeHeight(), pz);
+                    Vec3[] points = RadiusVisualizer.ring(client.level, client.player, partial, selected);
+                    for (int i = 1; i <= 360; ++i) {
+                        Vec3 point = points[i];
+                        require(Math.abs(Math.hypot(point.x - px, point.z - pz) - 10) < 1e-7, "Airborne XZ drift");
+                        checkProjected(point, eye, y, px, pz);
+                    }
+                }
+            }
         } finally {
-            client.player.setPos(x, y, z); client.player.xOld = oldX; client.player.yOld = oldY; client.player.zOld = oldZ;
+            client.player.setPos(x, y, z); client.player.xo = oldX; client.player.yo = oldY; client.player.zo = oldZ;
         }
-        checks.put("interpolation", "actual LocalPlayer previous/current XYZ at partial=.25; source relative height");
+        checks.put("interpolation", "camera XYZ at .25; both items on actual flat floor at simulated jump heights 0/.45/.90/1.25, all 360 ground projections");
 
         var modules = DashClientClient.dashboardModules().stream().filter(m -> m.id().equals("RadiusVisualizer")).toList();
         require(modules.size() == 1, "Missing or duplicate RadiusVisualizer");
@@ -226,19 +246,31 @@ public final class RadiusClientSmoke implements ClientModInitializer {
     }
     private void enter(Minecraft client) throws Exception {
         switch (stage) {
-            case MAIN -> { RadiusVisualizer.setEnabled(true); client.options.fov().set(70); }
-            case OFFHAND -> { hold(client, null, Items.SUGAR); client.options.fov().set(90); }
+            case MAIN -> { client.options.setCameraType(CameraType.FIRST_PERSON); RadiusVisualizer.setEnabled(true); client.options.fov().set(70); }
+            case OFFHAND -> { client.options.setCameraType(CameraType.THIRD_PERSON_BACK); hold(client, null, Items.SUGAR); client.options.fov().set(90); }
             case ITEM_HIDDEN -> {
                 var s = RadiusVisualizer.settings(ItemKind.SUGAR);
                 require(RadiusVisualizer.update(ItemKind.SUGAR, new ItemSettings(false, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color())), "Sugar hide failed");
             }
             case EYE_OFF -> { hold(client, null, Items.ENDER_EYE); client.options.fov().set(100); }
             case SUGAR_MAIN -> {
+                client.options.setCameraType(CameraType.FIRST_PERSON);
                 var s = RadiusVisualizer.settings(ItemKind.SUGAR);
                 require(RadiusVisualizer.update(ItemKind.SUGAR, new ItemSettings(true, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color())), "Sugar show failed");
                 hold(client, Items.SUGAR, null); client.options.fov().set(55);
             }
-            case PEARL -> { hold(client, Items.ENDER_PEARL, null); client.options.fov().set(70); }
+            case SLAB -> {
+                slab = client.player.blockPosition().east(10);
+                require(client.level.getBlockState(slab).isAir(), "Slab fixture needs empty space");
+                var server = client.getSingleplayerServer();
+                server.execute(() -> server.overworld().setBlock(slab, Blocks.STONE_SLAB.defaultBlockState(), 3));
+            }
+            case PEARL -> {
+                var server = client.getSingleplayerServer();
+                server.execute(() -> server.overworld().setBlock(slab, Blocks.AIR.defaultBlockState(), 3));
+                client.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                hold(client, Items.ENDER_PEARL, null); client.options.fov().set(70);
+            }
             case MEMBRANE -> {
                 hold(client, Items.PHANTOM_MEMBRANE, null);
                 var s = RadiusVisualizer.settings(ItemKind.PHANTOM_MEMBRANE);
@@ -306,6 +338,12 @@ public final class RadiusClientSmoke implements ClientModInitializer {
     private static Object field(Object target, String name) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(target);
     }
+    private void checkProjected(Vec3 rim, Vec3 camera, double surface, double px, double pz) {
+        double fraction = (camera.y - surface) / (camera.y - rim.y);
+        Vec3 hit = camera.lerp(rim, fraction);
+        double groundRadius = Math.hypot(hit.x - px, hit.z - pz);
+        require(Math.abs(groundRadius - 10) < .02, "Projected rim missed 10-block ground mark: " + groundRadius);
+    }
     private void accept(Minecraft client, Shot received) {
         if (stage == Stage.GUI) {
             client.setScreen(null);
@@ -315,20 +353,34 @@ public final class RadiusClientSmoke implements ClientModInitializer {
         Set<Integer> changed = new LinkedHashSet<>(received.mask()); changed.removeAll(baseline);
         pixels.put(received.name(), changed.size());
         switch (stage) {
-            case MAIN, EYE_OFF, OFFHAND, SUGAR_MAIN, MEMBRANE, RESIZED -> {
+            case MAIN, EYE_OFF, OFFHAND, SUGAR_MAIN, SLAB, MEMBRANE, RESIZED -> {
                 require(changed.size() >= 20, "No colored world geometry in " + stage + ": " + changed.size());
                 ItemKind expected = switch (stage) {
                     case MEMBRANE -> ItemKind.PHANTOM_MEMBRANE;
-                    case SUGAR_MAIN, OFFHAND -> ItemKind.SUGAR;
+                    case SUGAR_MAIN, OFFHAND, SLAB -> ItemKind.SUGAR;
                     default -> ItemKind.ENDER_EYE;
                 };
                 double target = stage == Stage.MEMBRANE ? 1.5 : 10;
                 var m = received.measurement();
                 require(m != null && m.kind() == expected && m.vertices() == 360, "Missing actual emitted rim for " + stage);
                 require(Math.abs(m.minimum() - target) < 1e-7 && Math.abs(m.maximum() - target) < 1e-7
-                        && m.verticalError() < 1e-7, "World-space radius error: " + m);
-                require(m.center().distanceTo(RadiusVisualizer.interpolatedCenter(client.player, 1)) < 1e-5, "Camera displaced center: " + m);
+                        && Math.abs(m.verticalError() - (stage == Stage.SLAB ? .5 : 0)) < 1e-6, "World-space radius error: " + m);
                 var camera = client.gameRenderer.getMainCamera();
+                Vec3 player = client.player.position();
+                if (expected.fixedRadius()) {
+                    require(m.center().distanceTo(player.add(0, .001, 0)) < 1e-6, "Camera displaced ground center: " + m);
+                    if (stage == Stage.SLAB) require(client.level.getBlockState(slab).is(Blocks.STONE_SLAB), "Slab did not arrive");
+                    Vec3[] axes = {m.south(), m.west(), m.north(), m.east()};
+                    int[] dx = {0,-10,0,10}, dz = {10,0,-10,0};
+                    for (int i=0; i<axes.length; i++) {
+                        double rise = stage == Stage.SLAB && i == 3 ? .5 : 0;
+                        require(axes[i].distanceTo(player.add(dx[i], rise + .001, dz[i])) < 1e-6, "Cardinal rim shifted: " + axes[i]);
+                        checkProjected(axes[i], camera.position(), groundY + rise, player.x, player.z);
+                    }
+                    checks.put(received.name() + "View", client.options.getCameraType() + ", measured four 10-block axes and ground projections");
+                } else {
+                    require(m.center().distanceTo(player.add(0, client.player.getBbHeight() - 1.4, 0)) < 1e-5, "Membrane height changed");
+                }
                 checks.put(received.name() + "Geometry", "camera yaw=" + camera.yRot() + ", pitch=" + camera.xRot()
                         + ", FOV=" + client.options.fov().get() + ", " + m);
             }

@@ -1087,6 +1087,17 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         const auto directoryArg = javaArgumentPath(bootstrapDirectory);
         const auto settingsArg = javaArgumentPath(settings);
         if (directoryArg.empty() || settingsArg.empty()) return manualEncoding();
+        std::wstring javaArgs = L"-Ddash.rtxFpsCap=840";
+        if (!request.fabricSessionId.empty()) {
+            if (request.fabricSessionId.size() != 32 || request.fabricSessionId.find_first_not_of("0123456789abcdef") != std::string::npos)
+                throw std::runtime_error("Invalid Fabric session identifier");
+            // Legacy splits --javaargs on spaces. Keep only relative ASCII
+            // names here. Fabric reads the original absolute paths as UTF-8.
+            auto folder = L".dash-loader/fabric-" + fromUtf8(request.fabricSessionId);
+            if (!winpath::is_regular_file(root / folder / L"mods.txt"))
+                throw std::runtime_error("The Fabric session list is unavailable");
+            javaArgs += L" -Dfabric.modsFolder=" + folder + L" -Dfabric.addMods=@" + folder + L"/mods.txt";
+        }
         // A private bootstrap working folder avoids external tl.args overriding the exact selected profile.
         std::vector<std::wstring> args{
             L"-Dtlauncher.bootstrap.dir=" + directoryArg.wstring(),
@@ -1095,7 +1106,7 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             L"--packageMode", L"windows", L"--",
             L"--directory", gameArg.wstring(), L"--settings", settingsArg.wstring(),
             L"--version", versionArg, L"--java-executable", javaArg.wstring(),
-            L"--javaargs", L"-Ddash.rtxFpsCap=840", L"--launch"
+            L"--javaargs", javaArgs, L"--launch"
         };
         std::wstring command = quoteWindowsArgument(javaArg.wstring());
         for (const auto& arg : args) command += L" " + quoteWindowsArgument(arg);
