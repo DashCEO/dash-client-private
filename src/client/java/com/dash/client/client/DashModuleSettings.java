@@ -211,20 +211,28 @@ final class DashModuleSettings {
                         "Локальный круг около игрока. Не подтверждает серверную зону или место установки.",
                         "Local player-centered display. Does not confirm server range or placement."),
                 RadiusVisualizer::isEnabled, RadiusVisualizer::setEnabled));
+        result.add(toggle("radius.measure", text("Виміряти радіус", "Измерить радиус", "Measure radius"),
+                text("Позначити центр і виміряти всі 360 точок контуру в блоках.",
+                        "Отметить центр и измерить все 360 точек контура в блоках.",
+                        "Mark the center and measure all 360 rim vertices in blocks."),
+                RadiusVisualizer::isMeasuring, RadiusVisualizer::setMeasuring));
         for (var kind : RadiusVisualizer.ItemKind.values()) {
             String id = "radius." + kind.id();
-            result.add(toggle(id + ".show", kind.label(), text("Показувати, тримаючи предмет у будь-якій руці",
+            String label = kind.label() + (kind.fixedRadius() ? text(" · 10 блоків", " · 10 блоков", " · 10 blocks") : "");
+            result.add(toggle(id + ".show", label, text("Показувати, тримаючи предмет у будь-якій руці",
                     "Показывать при удержании предмета в любой руке", "Show while holding this item in either hand"),
                     () -> RadiusVisualizer.settings(kind).show(), v -> {
                         var s = RadiusVisualizer.settings(kind);
                         return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(v, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color()));
                     }));
-            result.add(slider(id + ".scale", kind.label() + " · " + text("Масштаб радіуса", "Масштаб радиуса", "Radius scale"),
-                    text("Базовий радіус прикладу: ", "Базовый радиус примера: ", "Source display radius: ") + kind.defaultRadius(),
-                    () -> RadiusVisualizer.settings(kind).radiusScale(), v -> {
-                        var s = RadiusVisualizer.settings(kind);
-                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), v.doubleValue(), s.fillOpacity(), s.outlineThickness(), s.color()));
-                    }, .1, 3, .05));
+            if (!kind.fixedRadius()) {
+                result.add(slider(id + ".scale", kind.label() + " · " + text("Масштаб радіуса", "Масштаб радиуса", "Radius scale"),
+                        text("Базовий радіус прикладу: ", "Базовый радиус примера: ", "Source display radius: ") + kind.defaultRadius(),
+                        () -> RadiusVisualizer.settings(kind).radiusScale(), v -> {
+                            var s = RadiusVisualizer.settings(kind);
+                            return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), v.doubleValue(), s.fillOpacity(), s.outlineThickness(), s.color()));
+                        }, .1, 3, .05));
+            }
             result.add(slider(id + ".opacity", kind.label() + " · " + text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), "",
                     () -> RadiusVisualizer.settings(kind).fillOpacity(), v -> {
                         var s = RadiusVisualizer.settings(kind);

@@ -3,6 +3,7 @@ package com.dash.client.client;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -12,6 +13,7 @@ import net.minecraft.gizmos.Gizmo;
 import net.minecraft.gizmos.GizmoPrimitives;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
+import net.minecraft.gizmos.TextGizmo;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -46,6 +48,7 @@ public final class RadiusVisualizer {
 
         public String id() { return id; }
         public double defaultRadius() { return defaultRadius; }
+        public boolean fixedRadius() { return this == ENDER_EYE || this == SUGAR; }
         public int defaultColor() { return defaultColor; }
         public String label() {
             return switch (this) {
@@ -81,6 +84,12 @@ public final class RadiusVisualizer {
     /** Actual display parameters selected by the same path used during rendering. */
     public record Preview(ItemKind kind, double radius, int color, int fillColor, float thickness) {}
 
+    /** Measurements of the actual world-space fan passed to Minecraft, before camera projection. */
+    record Measurement(ItemKind kind, Vec3 center, int vertices, double minimum, double maximum, double verticalError) {}
+    private static final int MARKER = 0xFFFFDF57;
+    private static final TextGizmo.Style DISTANCE_STYLE = TextGizmo.Style.forColorAndCentered(MARKER).withScale(.48f);
+    private static Measurement measurement;
+    private static boolean measuring;
     private static final ItemSettings[] SETTINGS = new ItemSettings[ItemKind.values().length];
     private static final Preview[] PREVIEWS = new Preview[SETTINGS.length];
     private static final GizmoStyle[] STYLES = new GizmoStyle[SETTINGS.length];
@@ -89,9 +98,10 @@ public final class RadiusVisualizer {
 
     static {
         for (int i = 0; i < SEGMENTS; i++) {
-            double angle = Math.TAU * i / SEGMENTS;
+            // Clockwise ordering retains the upward-facing fan winding.
+            double angle = -Math.TAU * i / SEGMENTS;
             UNIT_X[i] = Math.sin(angle);
-            UNIT_Z[i] = -Math.cos(angle);
+            UNIT_Z[i] = Math.cos(angle);
         }
         for (ItemKind kind : ItemKind.values()) setLive(kind, defaultSettings(kind));
     }
@@ -104,6 +114,8 @@ public final class RadiusVisualizer {
 
     public static ItemSettings settings(ItemKind kind) { return SETTINGS[kind.ordinal()]; }
     public static boolean isEnabled() { return enabled; }
+    public static boolean isMeasuring() { return measuring; }
+    static Measurement measurement() { return !enabled || SaveMode.isPaused() || !measuring ? null : measurement; }
 
     public static void register() {
         if (registered) return;
@@ -112,6 +124,7 @@ public final class RadiusVisualizer {
             Properties stored = InventoryBindSupport.load(config());
             ItemSettings[] next = decode(stored, "", true);
             boolean nextEnabled = bool(stored, "enabled", false);
+            measuring = bool(stored, "measure", false);
             for (ItemKind kind : ItemKind.values()) setLive(kind, next[kind.ordinal()]);
             enabled = nextEnabled;
         } catch (IOException | IllegalArgumentException error) {
@@ -123,8 +136,16 @@ public final class RadiusVisualizer {
     public static void toggle() { setEnabled(!enabled); }
 
     public static boolean setEnabled(boolean next) {
-        if (SaveMode.isPaused() || !save(next, SETTINGS)) return false;
+        if (SaveMode.isPaused() || !save(next, measuring, SETTINGS)) return false;
         enabled = next;
+        measurement = null;
+        return true;
+    }
+
+    public static boolean setMeasuring(boolean next) {
+        if (SaveMode.isPaused() || !save(enabled, next, SETTINGS)) return false;
+        measuring = next;
+        measurement = null;
         return true;
     }
 
@@ -132,7 +153,7 @@ public final class RadiusVisualizer {
         if (SaveMode.isPaused() || kind == null || next == null) return false;
         ItemSettings[] changed = SETTINGS.clone();
         changed[kind.ordinal()] = next;
-        if (!save(enabled, changed)) return false;
+        if (!save(enabled, measuring, changed)) return false;
         setLive(kind, next);
         return true;
     }
@@ -155,6 +176,7 @@ public final class RadiusVisualizer {
     }
 
     private static void render(Minecraft client) {
+        measurement = null;
         if (!enabled || SaveMode.isPaused() || client.level == null || client.player == null
                 || client.options.hideGui || !client.gameRenderer.getMainCamera().isInitialized()) return;
         LocalPlayer player = client.player;
@@ -172,12 +194,13 @@ public final class RadiusVisualizer {
         // Minecraft owns camera transforms, depth/blend pipelines, batching and GPU lifetime.
         // No global GL/matrix state is mutated by this module.
         try (var ignored = client.levelRenderer.collectPerFrameGizmos()) {
-            Gizmos.addGizmo(new Circle(points, STYLES[selected.kind().ordinal()]));
+            Gizmos.addGizmo(new Circle(points, STYLES[selected.kind().ordinal()], selected.kind()));
         }
     }
 
-    private record Circle(Vec3[] points, GizmoStyle style) implements Gizmo {
+    private record Circle(Vec3[] points, GizmoStyle style, ItemKind kind) implements Gizmo {
         @Override public void emit(GizmoPrimitives primitives, float alpha) {
+            if (!enabled || SaveMode.isPaused()) return;
             if (style.hasFill()) primitives.addTriangleFan(points, style.multipliedFill(alpha));
             if (style.hasStroke()) {
                 int color = style.multipliedStroke(alpha);
@@ -185,6 +208,37 @@ public final class RadiusVisualizer {
                     primitives.addLine(points[i], points[i + 1], color, style.strokeWidth());
                 }
             }
+            if (measuring) measure(primitives);
+        }
+
+        private void measure(GizmoPrimitives primitives) {
+            Vec3 center = points[0];
+            double min = Double.POSITIVE_INFINITY, max = 0, heightError = 0;
+            // Skip the duplicated closing vertex. Do not use the requested radius as evidence.
+            int count = points.length - 2;
+            for (int i = 1; i <= count; i++) {
+                Vec3 vertex = points[i];
+                double distance = Math.hypot(vertex.x - center.x, vertex.z - center.z);
+                min = Math.min(min, distance);
+                max = Math.max(max, distance);
+                heightError = Math.max(heightError, Math.abs(vertex.y - center.y));
+            }
+            measurement = new Measurement(kind, center, count, min, max, heightError);
+            primitives.addPoint(center, MARKER, 7);
+            String label = Math.abs(max - min) < 1e-7
+                    ? String.format(Locale.ROOT, "R %.3f", min)
+                    : String.format(Locale.ROOT, "R %.3f – %.3f", min, max);
+            for (int i = 1; i <= count; i += SEGMENTS / 4) {
+                Vec3 edge = points[i];
+                primitives.addLine(center, edge, MARKER, 1.5f);
+                primitives.addPoint(edge, MARKER, 5);
+                // Keep the readout clear of each spoke, even on diagonal camera views.
+                if (min >= 3) {
+                    Vec3 marker = center.lerp(points[i + SEGMENTS / 24], .43);
+                    primitives.addText(marker.add(0, .25, 0), label, DISTANCE_STYLE);
+                }
+            }
+            if (min < 3) primitives.addText(center.add(0, 1.75, 0), label, DISTANCE_STYLE);
         }
     }
 
@@ -192,12 +246,15 @@ public final class RadiusVisualizer {
         int index = kind.ordinal();
         SETTINGS[index] = next;
         int fill = ((int) Math.round(next.fillOpacity() * 255) << 24) | (next.color() & 0xFFFFFF);
-        PREVIEWS[index] = new Preview(kind, kind.defaultRadius() * next.radiusScale(), next.color(), fill, (float) next.outlineThickness());
+        // Retain old profile scale values for round-trips without scaling the two fixed rings.
+        double radius = kind.fixedRadius() ? kind.defaultRadius() : kind.defaultRadius() * next.radiusScale();
+        PREVIEWS[index] = new Preview(kind, radius, next.color(), fill, (float) next.outlineThickness());
         STYLES[index] = GizmoStyle.strokeAndFill(next.color(), (float) next.outlineThickness(), fill);
     }
 
     static void capture(Properties profile) {
         encode(profile, "radius.", SETTINGS);
+        profile.setProperty("radius.measure", Boolean.toString(measuring));
     }
 
     static boolean apply(Properties profile) {
@@ -205,7 +262,10 @@ public final class RadiusVisualizer {
         if (SaveMode.isPaused()) return false;
         try {
             ItemSettings[] next = decode(profile, "radius.", false);
-            if (!save(enabled, next)) return false;
+            boolean nextMeasuring = bool(profile, "radius.measure", measuring);
+            if (!save(enabled, nextMeasuring, next)) return false;
+            measuring = nextMeasuring;
+            measurement = null;
             for (ItemKind kind : ItemKind.values()) setLive(kind, next[kind.ordinal()]);
             return true;
         } catch (IllegalArgumentException error) {
@@ -240,9 +300,10 @@ public final class RadiusVisualizer {
         }
     }
 
-    private static boolean save(boolean state, ItemSettings[] next) {
+    private static boolean save(boolean state, boolean measure, ItemSettings[] next) {
         Properties stored = new Properties();
         stored.setProperty("enabled", Boolean.toString(state));
+        stored.setProperty("measure", Boolean.toString(measure));
         encode(stored, "", next);
         try {
             InventoryBindSupport.save(config(), stored, "Dash Client player-relative Radius Visualizer display presets");

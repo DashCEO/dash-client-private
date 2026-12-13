@@ -137,6 +137,211 @@ void shortPathCleanupRegression(const fs::path& temporary) {
     std::cout << "PASS short-path ownership preview and exact-handle cleanup\n";
 }
 
+Json readFixture(const fs::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    return Json::parse(stream);
+}
+
+std::uint64_t processStart(HANDLE process) {
+    FILETIME created{}, exit{}, kernel{}, user{};
+    require(GetProcessTimes(process, &created, &exit, &kernel, &user), "cannot read test process time");
+    return ((std::uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime) / 10000ULL - 11644473600000ULL;
+}
+
+// A real short-lived child allows testing the exact Windows process exit
+// boundary. No installed game, Java process or profile is touched.
+struct TestProcess {
+    PROCESS_INFORMATION process{};
+    HANDLE done = nullptr;
+    TestProcess() {
+        WCHAR executable[32768]{};
+        require(GetModuleFileNameW(nullptr, executable, 32768) > 0, "cannot resolve test binary");
+        auto name = L"Local\\DashCoreTest-" + std::to_wstring(GetCurrentProcessId());
+        done = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+        require(done && GetLastError() != ERROR_ALREADY_EXISTS, "cannot create test process signal");
+        std::wstring args = L"\""+ std::wstring(executable) + L"\" --control-child " + name;
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        require(CreateProcessW(executable, args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+            nullptr, nullptr, &startup, &process), "cannot start test process");
+        CloseHandle(process.hThread);
+    }
+    void finish() {
+        SetEvent(done);
+        require(WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0, "child did not exit");
+        DWORD code = 1;
+        require(GetExitCodeProcess(process.hProcess, &code) && !code, "test process failed");
+    }
+    ~TestProcess() { SetEvent(done); CloseHandle(done); CloseHandle(process.hProcess); }
+};
+
+Json commandFixture(const Json& grant, const std::string& action, DWORD pid, std::uint64_t start) {
+    std::string payload = "1\n" + action + "\n" + grant.at("installationId").get<std::string>() + "\n"
+        + grant.at("runtimeSha256").get<std::string>() + "\n" + std::to_string(pid) + "\n" + std::to_string(start);
+    auto key = unhex(grant.at("secret").get<std::string>());
+    BCRYPT_ALG_HANDLE algorithm{};
+    require(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0,
+        "cannot start test HMAC");
+    std::array<unsigned char, 32> digest{};
+    auto status = BCryptHash(algorithm, key.data(), static_cast<ULONG>(key.size()),
+        reinterpret_cast<PUCHAR>(payload.data()), static_cast<ULONG>(payload.size()), digest.data(), 32);
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    require(status >= 0, "cannot create test HMAC");
+    return Json{{"schema", 1}, {"action", action}, {"installationId", grant.at("installationId")},
+        {"runtimeSha256", grant.at("runtimeSha256")}, {"pid", pid}, {"startedMs", start},
+        {"mac", hex(digest.data(), digest.size())}};
+}
+
+void controlTests(const fs::path& temporary, const Signer& signer, const fs::path& jarFile) {
+    using Action = dash::RuntimeAction;
+    auto paths = dash::AppPaths::under(temporary / "control-data");
+    const auto& keys = signer.trust;
+    dash::Core core(paths, keys);
+    auto api = temporary / "fixtures" / "fabric-api.jar";
+    jar(api, "1.2.3", "fabric-api");
+    auto apiHash = dash::Core::sha256File(api);
+    auto cache = paths.cache / apiHash / "fabric-api.jar";
+    fs::create_directories(cache.parent_path());
+    fs::copy_file(api, cache);
+    auto releaseData = manifest(jarFile, "1.0.33", 1033);
+    releaseData["dependencies"].push_back(Json{{"file", "fabric-api.jar"}, {"role", "fabric-api"},
+        {"url", "https://maven.fabricmc.net/test/fabric-api.jar"}, {"sha256", apiHash}, {"size", fs::file_size(api)}});
+    auto release = core.verifyRelease(releaseData.dump(), signer.signature(releaseData.dump()));
+    auto game = temporary / L"instance \u0413\u0440\u0430";
+    auto other = temporary / "other instance";
+    auto mailbox = game / ".dash-loader";
+    auto pending = mailbox / "remove.json";
+    auto own = game / "mods" / "dash-client.jar";
+    fs::create_directories(other / "mods");
+    fs::create_directories(game / "mods");
+    fs::copy_file(jarFile, other / "mods" / "dash-client.jar");
+    rejects([&] { core.ensureControl(other); }, "unmanaged file adopted");
+    auto unrelated = game / "mods" / "unrelated.jar";
+    auto config = game / "config" / "dash-client.json";
+    auto log = game / "logs" / "latest.log";
+    for (auto path : {unrelated, config, log}) write(path, "untouched");
+    auto unchanged = [&] {
+        for (auto path : {unrelated, config, log})
+            require(dash::Core::sha256File(path) == dash::Core::sha256Bytes("untouched"), "unrelated file affected");
+        require(dash::Core::sha256File(other / "mods" / "dash-client.jar") == release.runtime.sha256, "wrong instance modified");
+    };
+    core.installRuntime(release, jarFile, game, false);
+    auto dependency = game / "mods" / "fabric-api.jar";
+    require(dash::Core::sha256File(dependency) == apiHash, "dependency fixture failed");
+    auto grant = readFixture(mailbox / "control.json");
+    auto registry = fs::directory_iterator(paths.root / "installations")->path();
+    core.ensureControl(game);
+    require(readFixture(mailbox / "control.json") == grant, "grant changed during idempotent initialization");
+    dash::Settings settings{};
+    settings.instanceDir = other;
+    core.saveSettings(settings);
+    TestProcess child;
+    auto pid = child.process.dwProcessId;
+    auto start = processStart(child.process.hProcess);
+    auto pause = commandFixture(grant, "pause", pid, start);
+    auto remove = commandFixture(grant, "remove", pid, start);
+    auto expect = [&](dash::Core& loader, Action action, const char* message) {
+        auto events = loader.processRuntimeRequests();
+        if (events.size() != 1 || events[0].action != action || events[0].instanceDir != fs::canonical(game)) {
+            for (const auto& event : events) std::cerr << event.message << "\n";
+            throw std::runtime_error(message);
+        }
+        return events[0];
+    };
+    write(mailbox / "pause.json", pause.dump());
+    require(expect(core, Action::Paused, "live pause missing").pid == pid, "wrong paused game");
+    require(core.processRuntimeRequests().empty() && core.verifyInstalled(game).verified, "pause repeated or removed runtime");
+    write(pending, pause.dump());
+    expect(core, Action::Rejected, "pause reinterpreted as removal");
+    auto bad = remove;
+    bad["mac"] = std::string(64, '0');
+    write(pending, bad.dump());
+    expect(core, Action::Rejected, "invalid authentication accepted");
+    bad = remove; bad["path"] = "mods/unrelated.jar";
+    write(pending, bad.dump());
+    expect(core, Action::Rejected, "command-supplied path accepted");
+    write(pending, commandFixture(grant, "remove", pid, start + 100000).dump());
+    expect(core, Action::Rejected, "future start time accepted");
+    write(pending, remove.dump());
+    expect(core, Action::Waiting, "live process did not postpone removal");
+    require(fs::exists(own), "file removed while process active");
+    rejects([&] { core.installRuntime(release, jarFile, game, false); }, "repair dropped a pending request");
+    rejects([&] { core.ensureControl(game); }, "pending removal allowed game start");
+    dash::Core restarted(paths, keys);
+    expect(restarted, Action::Waiting, "request lost after Loader restart");
+    child.finish();
+    HANDLE busy = CreateFileW(own.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(busy != INVALID_HANDLE_VALUE, "cannot open test lock");
+    expect(restarted, Action::Waiting, "active file was not protected");
+    CloseHandle(busy);
+    auto stored = readFixture(registry);
+    auto altered = stored;
+    altered["current"]["signature"] = "{}";
+    write(registry, altered.dump());
+    expect(restarted, Action::Rejected, "tampered signature accepted during removal");
+    write(registry, stored.dump());
+    auto original = game / "original.jar";
+    fs::rename(own, original);
+    fs::copy_file(original, own);
+    expect(restarted, Action::Rejected, "same-byte replacement deleted");
+    require(fs::exists(own), "replacement no longer exists");
+    fs::rename(own, game / "replacement.jar");
+    fs::rename(original, own);
+    auto alias = game / "alias.jar";
+    fs::create_hard_link(own, alias);
+    expect(restarted, Action::Rejected, "hardlinked JAR deleted");
+    fs::remove(alias);
+    write(own, "corrupt");
+    expect(restarted, Action::Rejected, "modified Runtime accepted");
+    std::ifstream bytes(jarFile, std::ios::binary);
+    write(own, std::string(std::istreambuf_iterator<char>(bytes), std::istreambuf_iterator<char>()));
+    expect(restarted, Action::Removed, "deferred removal failed");
+    require(!fs::exists(own) && !fs::exists(pending) && core.isUninstalled(game), "uninstall not durable");
+    require(!core.verifyInstalled(game).verified && core.processRuntimeRequests().empty(), "wrong status after removal");
+    rejects([&] { core.installRuntime(release, jarFile, game, false); }, "silent reinstall after removal");
+    rejects([&] { core.rollback(game, false); }, "rollback after removal");
+    unchanged();
+    fs::rename(dependency, game / "saved-api.jar");
+    write(dependency, "a different user's dependency");
+    rejects([&] { core.installRuntime(release, jarFile, game, false, true); }, "changed dependency was overwritten");
+    require(dash::Core::sha256File(dependency) == dash::Core::sha256Bytes("a different user's dependency"),
+        "changed dependency was modified");
+    fs::rename(dependency, game / "unmanaged-api.jar");
+    fs::rename(game / "saved-api.jar", dependency);
+    dash::Core race(paths, keys, [&](const dash::OperationProgress& progress) {
+        if (progress.stage == "installing") fs::copy_file(jarFile, own);
+    });
+    rejects([&] { race.installRuntime(release, jarFile, game, false, true); }, "late replacement was overwritten");
+    require(core.isUninstalled(game) && fs::exists(own), "late replacement was lost");
+    fs::rename(own, game / "late.jar");
+    // A shared-read lock prevents both rewriting and replacing this dependency.
+    HANDLE held = CreateFileW(dependency.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(held != INVALID_HANDLE_VALUE, "cannot lock retained API");
+    require(core.installRuntime(release, jarFile, game, false, true).verified, "explicit reinstall failed");
+    CloseHandle(held);
+    require(dash::Core::sha256File(dependency) == apiHash, "existing Fabric API was not preserved");
+    auto fresh = readFixture(mailbox / "control.json");
+    require(grant != fresh && !core.isUninstalled(game), "reinstall did not rotate grant");
+    auto interrupted = readFixture(registry);
+    interrupted["pending"] = Json{{"reinstallIdentity", interrupted.at("control").at("identity")},
+        {"manifestSha256", release.manifestSha256}};
+    interrupted.erase("control");
+    interrupted["removed"] = true;
+    write(registry, interrupted.dump());
+    require(restarted.isUninstalled(game) && restarted.processRuntimeRequests().empty(), "incomplete reinstall lost explicit consent requirement");
+    require(restarted.installRuntime(release, jarFile, game, false, true).verified, "interrupted reinstall failed");
+    fresh = readFixture(mailbox / "control.json");
+    write(pending, remove.dump());
+    expect(core, Action::Rejected, "old command replayed after reinstall");
+    require(fs::exists(own), "replay modified new installation");
+    // The recorded start time predates this process, simulating PID reuse.
+    auto oldPid = commandFixture(fresh, "remove", GetCurrentProcessId(), processStart(GetCurrentProcess()) - 10000);
+    write(pending, oldPid.dump());
+    expect(core, Action::Removed, "reused PID incorrectly locked removal");
+    unchanged();
+    std::cout << "PASS control, pause, exit wait, offline queue, exclusive lock, signed identity, replay, PID reuse, reinstall, unrelated files\n";
+}
+
 int run() {
     for (unsigned dpi : {96u, 120u, 144u, 192u, 288u}) {
         for (auto desktop : {std::pair{800, 560}, std::pair{1366, 728}, std::pair{1920, 1040}, std::pair{3840, 2100}}) {
@@ -217,6 +422,7 @@ int run() {
         {"recovery", interrupted.at("previous").at("recovery")}, {"new", interrupted.at("current")},
         {"recoveryState", interrupted.at("previous").at("state")}, {"clearPrevious", true}};
     write(recordPath, interrupted.dump());
+    require(!core.isUninstalled(instance), "uninstall status blocked interrupted install recovery");
     rejects([&] { core.verifyInstalled(instance); }, "interrupted transaction was reported as ready");
     auto repairedInterruption = core.installRuntime(release2, two, instance, false);
     require(repairedInterruption.verified && repairedInterruption.version == "1.0.34", "interrupted transaction repair failed");
@@ -283,6 +489,7 @@ int run() {
         && fs::exists(paths.staging / "runtime.jar") && fs::exists(instance / "mods" / "dash-client.jar"), "cleanup removed a protected file");
     require(core.verifyInstalled(instance).verified, "cleanup damaged installed runtime");
     shortPathCleanupRegression(temporary);
+    controlTests(temporary, signer, one);
     write(paths.root / "trusted-release-state.json", Json{{"schema", 1}, {"sequence", 9999},
         {"version", "9.9.9"}, {"manifestSha256", std::string(64, 'a')}}.dump());
     rejects([&] { core.installRuntime(release, one, instance, false); }, "older signed release bypassed anti-replay state");
@@ -296,6 +503,13 @@ int run() {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--control-child") {
+            auto done = OpenEventA(SYNCHRONIZE, FALSE, argv[2]);
+            if (!done) return 2;
+            auto result = WaitForSingleObject(done, 30000);
+            CloseHandle(done);
+            return result == WAIT_OBJECT_0 ? 0 : 3;
+        }
         if (argc == 4 && std::string(argv[1]) == "--verify-release") {
             auto read = [](const fs::path& path) {
                 std::ifstream input(path, std::ios::binary);

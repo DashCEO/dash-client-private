@@ -8,8 +8,12 @@ gradle.beforeProject { project ->
         def sourceSets = project.extensions.getByType(SourceSetContainer)
         def client = sourceSets.getByName('client')
         def smoke = sourceSets.create('dashHelperSmoke')
-        smoke.java.setSrcDirs([new File(fixture, 'src')])
-        smoke.resources.setSrcDirs([new File(fixture, 'resources')])
+        def suite = project.file('validation/helper-client').canonicalFile
+        if (fixture != suite && !fixture.toPath().startsWith(new File(suite, 'run').canonicalFile.toPath())) {
+            throw new GradleException('Private validation/helper-client fixture required')
+        }
+        smoke.java.setSrcDirs([new File(suite, 'src')])
+        smoke.resources.setSrcDirs([new File(suite, 'resources')])
         smoke.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(smoke.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
         client.runtimeClasspath += smoke.output

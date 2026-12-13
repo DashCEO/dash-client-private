@@ -27,9 +27,11 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.tutorial.TutorialSteps;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.BlockPos;
@@ -52,7 +54,7 @@ import org.lwjgl.glfw.GLFW;
 
 /** Separate test mod. Only a newly created unpublished flat world and private config directory are used. */
 public final class HelperClientSmoke implements ClientModInitializer {
-    private enum Stage { BASELINE, BOX, CIRCLE, UNKNOWN, CONFIG, GUI, COOLDOWN, CAPTURE, PAUSE, RESUME, DISABLED, DISCONNECT }
+    private enum Stage { BASELINE, BOX, CIRCLE, UNKNOWN, CONFIG, GUI, COOLDOWN, CAPTURE, DISABLED, PAUSE, DISCONNECT }
     private static HelperClientSmoke instance;
     private final Map<String, String> checks = new LinkedHashMap<>();
     private final Map<String, Integer> pixels = new LinkedHashMap<>();
@@ -98,7 +100,7 @@ public final class HelperClientSmoke implements ClientModInitializer {
                 return;
             }
             if (client.player == null || client.level == null || client.getOverlay() != null) return;
-            if (client.screen != null && stage != Stage.GUI) return;
+            if (client.screen != null && stage != Stage.GUI && stage != Stage.PAUSE) return;
             if (!initialized) {
                 if (!client.player.onGround() || ++readyTicks < 30) return;
                 initialize(client); initialized = true;
@@ -155,23 +157,40 @@ public final class HelperClientSmoke implements ClientModInitializer {
                     }
                 }
                 case PAUSE -> {
+                    if (ticks < 6) return;
+                    if (ticks == 6) {
+                        require(!FTHelper.lines().isEmpty(), "Helper was not enabled before pause");
+                        PauseManager.pause(client);
+                        require(client.screen instanceof DashPauseScreen, "Pause options unavailable");
+                        Path mailbox = fixture().resolve("run/.dash-loader");
+                        require(!Files.exists(mailbox.resolve("control.json")) && !Files.exists(mailbox.resolve("remove.json")),
+                                "Unmanaged fixture required to test removal refusal");
+                        press(client, "Remove DashClient");
+                        press(client, "Видалити", "Удалить", "Remove");
+                        for (String alias : List.of("save", "resume")) {
+                            require(ClientSendMessageEvents.ALLOW_COMMAND.invoker().allowSendCommandMessage(alias),
+                                    "Dash still intercepts /" + alias);
+                        }
+                    }
                     require(SaveMode.isPaused() && client.getConnection().getConnection().isConnected(), "Pause disconnected the test world");
                     require(FTHelper.lines().isEmpty(), "Pause left helper HUD/session data");
-                    captureAfter(12, "paused");
-                }
-                case RESUME -> {
-                    if (ticks >= 10) {
-                        require(!SaveMode.isPaused() && !FTHelper.lines().isEmpty(), "Resume did not restore helper observation");
-                        checks.put("pauseResume", "existing private-world Pause and /resume; session cleared then rebuilt");
-                        captureAfter(10, "resumed");
+                    if (client.screen instanceof DashPauseScreen screen) {
+                        if (field(screen, "status").toString().equals("WRITING") && ticks < 100) return;
+                        require(field(screen, "status").toString().equals("FAILED"), "Unmanaged removal was not refused");
+                        require(!Files.exists(fixture().resolve("run/.dash-loader/remove.json")), "Unmanaged removal was queued");
+                        checks.put("unmanagedRemoval", "real Remove and confirmation widgets; refusal shown, queue absent");
+                        screen.onClose();
                     }
+                    require(checks.containsKey("unmanagedRemoval"), "Removal dialog unexpectedly closed");
+                    checks.put("pause", "local world connected; helper cleared; both commands pass through");
+                    captureAfter(18, "paused");
                 }
                 case DISABLED -> {
                     require(!FTHelper.isEnabled() && FTHelper.lines().isEmpty(), "Disable left active helper data");
                     if (ticks >= 8) {
                         require(client.getWindow().getWidth() == 1000 && client.getWindow().getHeight() == 600, "Actual test window did not resize");
                         checks.put("resize", "rendered 1000x600 after 1280x720");
-                        checks.put("disabled", "HUD and session cleared"); FTHelper.toggle(); next(Stage.DISCONNECT);
+                        checks.put("disabled", "HUD and session cleared"); FTHelper.toggle(); next(Stage.PAUSE);
                     }
                 }
                 default -> { }
@@ -231,7 +250,6 @@ public final class HelperClientSmoke implements ClientModInitializer {
                     if (serverPlayer != null) serverPlayer.connection.send(new ClientboundCooldownPacket(group, 100));
                 });
             }
-            case PAUSE -> PauseManager.pause(client);
             case CAPTURE -> {
                 var opponent = new RemotePlayer(client.level, new GameProfile(UUID.fromString("8f770980-0010-4062-a465-672402474301"), "HelperFixture"));
                 opponent.setPos(client.player.getX() + .7, client.player.getY(), client.player.getZ() + .7);
@@ -247,10 +265,17 @@ public final class HelperClientSmoke implements ClientModInitializer {
                     }
                 });
             }
-            case RESUME -> require(!ClientSendMessageEvents.ALLOW_COMMAND.invoker().allowSendCommandMessage("resume"), "Existing /resume alias was not handled");
             case DISABLED -> { FTHelper.toggle(); GLFW.glfwSetWindowSize(client.getWindow().handle(), 1000, 600); }
             default -> { }
         }
+    }
+
+    private static void press(Minecraft client, String... labels) {
+        var names = Set.of(labels);
+        Button button = client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.visible && b.active && names.contains(b.getMessage().getString())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing button " + labels[0]));
+        button.onPress(new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0));
     }
 
     private static Object field(Object target, String name) throws Exception {
@@ -266,7 +291,7 @@ public final class HelperClientSmoke implements ClientModInitializer {
         if (stage == Stage.BASELINE) baseline = received.pixels();
         Set<Integer> changed = new LinkedHashSet<>(received.pixels()); changed.removeAll(baseline);
         pixels.put(received.name(), changed.size());
-        if (stage == Stage.BOX || stage == Stage.CIRCLE || stage == Stage.RESUME) {
+        if (stage == Stage.BOX || stage == Stage.CIRCLE) {
             require(changed.size() >= 25, "No actual colored world geometry in " + stage + ": " + changed.size());
         }
         if (stage == Stage.UNKNOWN || stage == Stage.PAUSE) require(changed.size() < 25, "World geometry remained visible in " + stage);

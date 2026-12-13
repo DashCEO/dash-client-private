@@ -10,6 +10,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
+#include "RuntimeSecurity.h"
 #include <nlohmann/json.hpp>
 #include <miniz.h>
 
@@ -281,11 +282,11 @@ private:
     HANDLE mutex_ = nullptr;
 };
 
-void writeAtomic(const fs::path& path, const std::string& data) {
+void writeAtomic(const fs::path& path, const std::string& data, SECURITY_ATTRIBUTES* security = nullptr) {
     noReparse(path);
     fs::create_directories(path.parent_path());
     fs::path temp = path.parent_path() / (L".dash-state-" + wide(randomId()) + L".tmp");
-    WinHandle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    WinHandle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot create metadata staging file");
     try {
         std::size_t offset = 0;
@@ -312,6 +313,11 @@ void writeAtomic(const fs::path& path, const std::string& data) {
 Json readOrEmpty(const fs::path& path) {
     if (!fs::exists(path)) return Json::object();
     return parseJson(readBounded(path, MetadataLimit));
+}
+
+void saveInstallation(const fs::path& path, const Json& record) {
+    runtime_security::PrivateSecurity security;
+    writeAtomic(path, record.dump(2), &security.attributes);
 }
 
 std::string pathKey(const fs::path& path) {
@@ -362,7 +368,7 @@ void verifyHandlePath(HANDLE file, const fs::path& expected) {
         throw CoreError("Opened file resolves outside its expected ownership path.");
     BY_HANDLE_FILE_INFORMATION identity{};
     if (!GetFileInformationByHandle(file, &identity) || identity.nNumberOfLinks != 1)
-        throw CoreError("Linked files are not eligible for temporary cleanup.");
+        throw CoreError("Linked files cannot be modified by DashClient Loader.");
     noReparse(expected);
 }
 
@@ -624,7 +630,8 @@ fs::path canonicalInstance(const fs::path& instance) {
     return canonical;
 }
 
-void atomicCopy(const fs::path& source, const fs::path& destination, const std::string& hash, std::uint64_t bytes) {
+void atomicCopy(const fs::path& source, const fs::path& destination, const std::string& hash, std::uint64_t bytes,
+                bool replace = true, const std::function<void(HANDLE, const fs::path&)>& beforeCommit = {}) {
     noReparse(source);
     noReparse(destination);
     if (!fs::is_regular_file(source) || fs::file_size(source) != bytes || Core::sha256File(source) != hash)
@@ -639,10 +646,11 @@ void atomicCopy(const fs::path& source, const fs::path& destination, const std::
         if (!GetFileSizeEx(staged.value, &length) || static_cast<std::uint64_t>(length.QuadPart) != bytes || hashHandle(staged.value) != hash)
             throw CoreError("Staged component failed integrity verification.");
         if (!FlushFileBuffers(staged.value)) winError("Cannot flush installed component");
+        if (beforeCommit) beforeCommit(staged.value, temp);
         CloseHandle(staged.value);
         staged.value = INVALID_HANDLE_VALUE;
         noReparse(destination);
-        if (!MoveFileExW(temp.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(temp.c_str(), destination.c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
             winError("Cannot replace installed component; close Minecraft and try again");
     } catch (...) {
         DeleteFileW(temp.c_str());
@@ -814,17 +822,46 @@ Release Core::discoverLatest() {
     auto signature = getBytes(assetUrl("dash-release.sig.json"), 8192);
     auto release = verifyRelease(manifest, signature);
     if (release.version != version) throw CoreError("Signed manifest version does not match GitHub release.");
+    rememberRelease(release);
+    return release;
+}
+
+// For a paired local distribution, use the same trust anchor, artifact checks
+// and anti-rollback state as GitHub. An incomplete bundle must fail closed.
+Release Core::readSignedBundle(const fs::path& directory, const std::string& loaderVersion, bool prepareInstall) {
+    Lock lock(paths_.root);
+    checkCancelled();
+    report("checking", "Перевіряю підпис локальної збірки DashClient.");
+    auto release = verifyRelease(readBounded(ownedPath(directory, L"dash-release.json"), MetadataLimit),
+                                 readBounded(ownedPath(directory, L"dash-release.sig.json"), 8192));
+    if (release.version != loaderVersion || release.sequence < pinnedSequence(paths_))
+        throw CoreError("Версія локального комплекту несумісна з Loader або старіша за перевірений реліз.");
+    auto stage = [&](const Artifact& artifact) {
+        checkCancelled();
+        auto source = ownedPath(directory, wide(artifact.file));
+        auto cache = ownedPath(paths_.cache, fs::path(wide(artifact.sha256)) / wide(artifact.file));
+        if (!fs::is_regular_file(source) || fs::file_size(source) != artifact.size || sha256File(source) != artifact.sha256)
+            throw CoreError("Перевірка SHA-256 локального компонента не пройдена.");
+        if (prepareInstall && (!fs::is_regular_file(cache) || fs::file_size(cache) != artifact.size || sha256File(cache) != artifact.sha256))
+            atomicCopy(source, cache, artifact.sha256, artifact.size);
+    };
+    stage(release.runtime);
+    for (const auto& artifact : release.dependencies) stage(artifact);
+    if (prepareInstall) rememberRelease(release);
+    return release;
+}
+
+void Core::rememberRelease(const Release& release) {
     auto previous = readOrEmpty(paths_.root / L"trusted-release-state.json");
     if (release.sequence < pinnedSequence(paths_)) throw CoreError("Rejected an older release manifest.");
     if (!previous.empty() && release.sequence == previous.at("sequence").get<std::uint64_t>()
         && release.manifestSha256 != previous.at("manifestSha256").get<std::string>())
         throw CoreError("A release sequence was reused with different metadata.");
-    writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".json"), manifest);
-    writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".sig.json"), signature);
+    writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".json"), release.manifestBytes);
+    writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".sig.json"), release.signatureBytes);
     writeAtomic(paths_.root / L"trusted-release-state.json", Json{{"schema", 1}, {"sequence", release.sequence},
         {"version", release.version}, {"manifestSha256", release.manifestSha256}}.dump(2));
     log(paths_, "verified signed release " + release.version);
-    return release;
 }
 
 std::string Core::sha256Bytes(const std::string& bytes) {
@@ -1053,18 +1090,278 @@ void checkedDelete(const fs::path& file, const std::string& hash) {
     if (!SetFileInformationByHandle(handle.value, FileDispositionInfo, &info, sizeof(info))) winError("Cannot remove previous owned component");
 }
 
-Json loadInstallation(const AppPaths& paths, const fs::path& instance) {
+// Never take a deletion target from Runtime. The registry fixes the instance,
+// signed release and installation generation. The command only carries intent.
+struct PrivateMailbox {
+    runtime_security::PrivateSecurity security;
+    WinHandle directory;
+
+    explicit PrivateMailbox(const fs::path& instance) {
+        auto path = ownedPath(instance, L".dash-loader");
+        if (!CreateDirectoryW(path.c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS)
+            winError("Cannot create Runtime control directory");
+        directory.value = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (directory.value == INVALID_HANDLE_VALUE) winError("Cannot inspect Runtime control directory");
+        runtime_security::requirePrivate(directory.value, security.sid);
+        noReparse(path);
+    }
+};
+
+bool hasRemoval(const Json& record, const fs::path& instance) {
+    return record.contains("removal") || fs::exists(ownedPath(instance, L".dash-loader/remove.json"));
+}
+
+void requireAvailable(const Json& record, const fs::path& instance, bool explicitReinstall = false) {
+    if (hasRemoval(record, instance)) throw CoreError("Finish the queued DashClient removal before launching or updating.");
+    if (record.value("removed", false)) {
+        if (!explicitReinstall) throw CoreError("DashClient was removed. Select Reinstall to install it again.");
+        if (fs::exists(ownedPath(instance, L"mods/dash-client.jar")) && record.at("pending").is_null())
+            throw CoreError("A file now occupies the removed DashClient path. It will not be overwritten.");
+    }
+}
+
+Json fileIdentity(HANDLE jar, const fs::path& path) {
+    verifyHandlePath(jar, path);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(jar, &info) || info.nNumberOfLinks != 1
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        || !(info.nFileIndexHigh || info.nFileIndexLow))
+        throw CoreError("Cannot establish unique DashClient JAR identity.");
+    return Json{{"volume", info.dwVolumeSerialNumber}, {"indexHigh", info.nFileIndexHigh},
+        {"indexLow", info.nFileIndexLow}, {"createdHigh", info.ftCreationTime.dwHighDateTime},
+        {"createdLow", info.ftCreationTime.dwLowDateTime}};
+}
+
+void bindControl(Json& record, const fs::path& instance, const Release& release) {
+    auto jar = ownedPath(instance, L"mods/dash-client.jar");
+    WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (file.value == INVALID_HANDLE_VALUE) winError("Cannot verify Runtime control ownership");
+    auto identity = fileIdentity(file.value, jar);
+    if (hashHandle(file.value) != release.runtime.sha256) throw CoreError("Installed Runtime failed ownership verification.");
+    record["control"] = Json{{"identity", identity}, {"grant", {
+        {"schema", 1}, {"installationId", randomId()}, {"runtimeSha256", release.runtime.sha256},
+        {"secret", runtime_security::randomHex(32)}}}};
+}
+
+void publishControl(const Json& record, const fs::path& instance) {
+    PrivateMailbox mailbox(instance);
+    auto path = ownedPath(instance, L".dash-loader/control.json");
+    writeAtomic(path, record.at("control").at("grant").dump(), &mailbox.security.attributes);
+}
+
+void validateGrant(const Json& grant, const Release& release) {
+    fields(grant, {"schema", "installationId", "runtimeSha256", "secret"});
+    if (integerField(grant, "schema", 1) != 1 || textField(grant, "runtimeSha256") != release.runtime.sha256
+        || !runtime_security::hexString(textField(grant, "installationId"), 32)
+        || !validHash(textField(grant, "secret"))) throw CoreError("Invalid installation control grant.");
+}
+
+// Keep the command handle locked until acknowledgement, so a newer request
+// can never accidentally be consumed using the previous command's filename.
+Json readCommand(WinHandle& file, const fs::path& path) {
+    file.value = CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file.value == INVALID_HANDLE_VALUE) winError("Cannot inspect pending Runtime command");
+    verifyHandlePath(file.value, path);
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.value, &size) || size.QuadPart <= 0 || size.QuadPart > 4096)
+        throw CoreError("Invalid Runtime command size.");
+    std::string bytes(static_cast<std::size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    if (!ReadFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read != bytes.size())
+        throw CoreError("Cannot read Runtime command.");
+    return parseJson(bytes, 4096);
+}
+
+void disposeHandle(HANDLE handle) {
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    if (!SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)))
+        winError("Cannot finalize DashClient removal");
+}
+
+void authenticateCommand(const Json& request, const Json& grant, const std::string& action) {
+    fields(request, {"schema", "action", "installationId", "runtimeSha256", "pid", "startedMs", "mac"});
+    auto pid = integerField(request, "pid", MAXDWORD);
+    auto start = integerField(request, "startedMs", UINT64_MAX);
+    auto mac = textField(request, "mac", 64);
+    if (!pid || !start || !validHash(mac) || integerField(request, "schema", 1) != 1
+        || textField(request, "action") != action || textField(request, "installationId") != textField(grant, "installationId")
+        || textField(request, "runtimeSha256") != textField(grant, "runtimeSha256"))
+        throw CoreError("Command belongs to another Runtime or installation.");
+    auto payload = "1\n" + action + "\n" + textField(grant, "installationId") + "\n"
+        + textField(grant, "runtimeSha256") + "\n" + std::to_string(pid) + "\n" + std::to_string(start);
+    if (!runtime_security::constantEqual(mac, runtime_security::hmac(textField(grant, "secret"), payload)))
+        throw CoreError("Runtime command authentication failed.");
+}
+
+bool processFinished(const Json& request) {
+    auto pid = static_cast<DWORD>(integerField(request, "pid", MAXDWORD));
+    WinHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+    if (!process.value) {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) return true; // PID no longer exists
+        winError("Cannot verify Minecraft process completion");
+    }
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(process.value, &created, &exited, &kernel, &user)) winError("Cannot verify Minecraft start time");
+    constexpr std::uint64_t epochOffset = 11644473600000ULL;
+    auto startedMs = ((static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime)
+        / 10000ULL - epochOffset;
+    auto expected = integerField(request, "startedMs", UINT64_MAX);
+    if (startedMs > expected) return true; // PID now belongs to a newer process
+    if (startedMs < expected) throw CoreError("Minecraft start time mismatch.");
+    DWORD status = WaitForSingleObject(process.value, 0);
+    if (status == WAIT_TIMEOUT) return false;
+    if (status != WAIT_OBJECT_0) winError("Cannot verify Minecraft process state");
+    return true;
+}
+
+Json loadInstallation(const AppPaths& paths, const fs::path& instance, bool allowPending = false) {
     auto record = readOrEmpty(installationRecord(paths, instance));
     if (record.empty()) return record;
-    fields(record, {"schema", "instance", "current", "previous", "pending"});
+    fields(record, {"schema", "instance", "current", "previous", "pending", "control", "removal", "removed"});
     if (integerField(record, "schema", 1) != 1 || textField(record, "instance", 32768) != utf8(instance.native()))
         throw CoreError("Installation registry belongs to another instance.");
-    if (record.contains("pending") && !record["pending"].is_null())
+    if (!record.contains("current") || (!record["current"].is_object() && !record["current"].is_null())
+        || (record.contains("removed") && !record["removed"].is_boolean()))
+        throw CoreError("Malformed installation state.");
+    if (record.contains("pending") && !record["pending"].is_null() && !record["pending"].is_object())
+        throw CoreError("Malformed installation journal.");
+    if (!allowPending && record.contains("pending") && !record["pending"].is_null())
         throw CoreError("An installation was interrupted. Use Repair before launching this instance.");
     return record;
 }
 
 } // namespace
+
+bool Core::isUninstalled(const fs::path& selected) const {
+    Lock lock(paths_.root);
+    // Reading the explicit opt-out must not prevent normal installation recovery.
+    return loadInstallation(paths_, canonicalInstance(selected), true).value("removed", false);
+}
+
+void Core::checkInstallIntent(const fs::path& selected, bool explicitReinstall) const {
+    Lock lock(paths_.root);
+    auto instance = canonicalInstance(selected);
+    auto record = loadInstallation(paths_, instance, true);
+    if (record.value("removed", false) != explicitReinstall)
+        throw CoreError(explicitReinstall ? "Стан інсталяції змінився. Перевірте вибраний профіль."
+                                         : "DashClient видалено. Для повернення натисніть «Встановити DashClient знову».");
+    requireAvailable(record, instance, explicitReinstall);
+}
+
+void Core::ensureControl(const fs::path& selected) {
+    Lock lock(paths_.root);
+    auto instance = canonicalInstance(selected);
+    Lock instanceLock(instance);
+    auto record = loadInstallation(paths_, instance);
+    requireAvailable(record, instance);
+    if (record.empty()) throw CoreError("Cannot issue a control grant for an unmanaged instance.");
+    const auto& state = record.at("current");
+    auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
+    validateStoredFiles(instance, state, release);
+    if (!record.contains("control")) {
+        // Migrate a previously installed, signed release. Never adopt an arbitrary JAR.
+        bindControl(record, instance, release);
+        saveInstallation(installationRecord(paths_, instance), record);
+    } else {
+        const auto& control = record.at("control");
+        validateGrant(control.at("grant"), release);
+        auto jar = ownedPath(instance, L"mods/dash-client.jar");
+        WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (file.value == INVALID_HANDLE_VALUE || fileIdentity(file.value, jar) != control.at("identity"))
+            throw CoreError("The managed DashClient JAR was replaced outside Loader.");
+    }
+    publishControl(record, instance);
+}
+
+std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
+    Lock lock(paths_.root);
+    std::vector<RuntimeActionResult> results;
+    auto registry = ownedPath(paths_.root, L"installations");
+    if (!fs::exists(registry)) return results;
+    for (const auto& entry : fs::directory_iterator(registry)) {
+        if (entry.path().extension() != L".json" || !validHash(utf8(entry.path().stem().native()))) continue;
+        fs::path instance;
+        try {
+            auto record = parseJson(readBounded(entry.path(), MetadataLimit));
+            auto stored = fs::path(wide(textField(record, "instance", 32768)));
+            if (!stored.is_absolute() || !sameComponent(entry.path(), installationRecord(paths_, stored)))
+                throw CoreError("Control record does not match the registered instance.");
+            instance = stored;
+            auto pausePath = ownedPath(instance, L".dash-loader/pause.json");
+            auto removePath = ownedPath(instance, L".dash-loader/remove.json");
+            bool pause = fs::exists(pausePath), remove = fs::exists(removePath);
+            if (!pause && !remove && !record.contains("removal")) continue;
+            if (canonicalInstance(instance) != instance) throw CoreError("The registered game directory changed.");
+            Lock instanceLock(instance);
+            record = loadInstallation(paths_, instance);
+            if (!record.contains("control") || record.value("removed", false)) throw CoreError("No active DashClient installation owns this request.");
+            PrivateMailbox mailbox(instance);
+            const auto& control = record.at("control");
+            const auto& grant = control.at("grant");
+            const auto& state = record.at("current");
+            auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
+            validateStoredShape(state, release);
+            validateGrant(grant, release);
+            if (pause) {
+                WinHandle file;
+                auto request = readCommand(file, pausePath);
+                authenticateCommand(request, grant, "pause");
+                auto pid = processFinished(request) ? 0u : request.at("pid").get<std::uint32_t>();
+                disposeHandle(file.value);
+                if (pid) results.push_back({instance, RuntimeAction::Paused, "DashClient призупинено до завершення гри.", pid});
+                log(paths_, "Runtime paused");
+            }
+            if (!remove && !record.contains("removal")) continue;
+            WinHandle command;
+            auto request = remove ? readCommand(command, removePath) : record.at("removal");
+            authenticateCommand(request, grant, "remove");
+            if (record.contains("removal") && request != record.at("removal"))
+                throw CoreError("Removal transaction does not match the queued command.");
+            if (!processFinished(request)) {
+                results.push_back({instance, RuntimeAction::Waiting, "Очікування завершення Minecraft."});
+                continue;
+            }
+
+            const auto jar = ownedPath(instance, L"mods/dash-client.jar");
+            // Only a durable, already verified deletion journal may account for
+            // an absent file after an interrupted operation.
+            if (!record.contains("removal") || fs::exists(jar)) {
+                WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+                if (file.value == INVALID_HANDLE_VALUE) {
+                    auto error = GetLastError();
+                    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) {
+                        results.push_back({instance, RuntimeAction::Waiting, "Файл DashClient ще зайнятий. Очікування звільнення."});
+                        continue;
+                    }
+                    winError("Cannot lock installed Runtime for removal");
+                }
+                if (fileIdentity(file.value, jar) != control.at("identity") || hashHandle(file.value) != release.runtime.sha256)
+                    throw CoreError("The original signed DashClient JAR is missing, changed or replaced.");
+                record["removal"] = request;
+                saveInstallation(entry.path(), record);
+                verifyHandlePath(file.value, jar);
+                disposeHandle(file.value);
+            }
+            if (fs::exists(jar)) throw CoreError("DashClient removal could not be verified.");
+            if (remove) disposeHandle(command.value);
+            record.erase("removal");
+            record.erase("control");
+            record["removed"] = true;
+            saveInstallation(entry.path(), record);
+            results.push_back({instance, RuntimeAction::Removed, "DashClient видалено з вибраного інстансу Minecraft."});
+            log(paths_, "removed verified Runtime after process exit");
+        } catch (const std::exception& error) {
+            results.push_back({instance, RuntimeAction::Rejected, std::string("Не вдалося обробити запит DashClient. ") + error.what()});
+        }
+    }
+    return results;
+}
 
 InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     Lock lock(paths_.root);
@@ -1074,6 +1371,11 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     result.runtimePath = instance / L"mods" / L"dash-client.jar";
     result.present = fs::is_regular_file(result.runtimePath);
     auto record = loadInstallation(paths_, instance);
+    if (record.value("removed", false)) {
+        result.message = "DashClient was removed. Select Reinstall to install it again.";
+        return result;
+    }
+    requireAvailable(record, instance);
     if (record.empty()) {
         result.message = result.present ? "An unmanaged DashClient JAR is present. Verify or select a clean instance." : "DashClient is not installed in this instance.";
         return result;
@@ -1089,7 +1391,8 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     return result;
 }
 
-InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cachedJar, const fs::path& selected, bool gameRunning) {
+InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cachedJar, const fs::path& selected,
+                                      bool gameRunning, bool explicitReinstall) {
     if (gameRunning) throw CoreError("Close Minecraft before installing or updating DashClient.");
     Lock lock(paths_.root);
     auto instance = canonicalInstance(selected);
@@ -1106,20 +1409,19 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         throw CoreError("Runtime cache failed its final integrity check.");
     inspectJar(cachedJar, "dash-client", release.version);
     auto recordPath = installationRecord(paths_, instance);
-    auto record = readOrEmpty(recordPath);
+    auto record = loadInstallation(paths_, instance, true);
+    requireAvailable(record, instance, explicitReinstall);
+    const bool reinstall = record.value("removed", false);
     Json old;
     bool oldUsable = false;
     if (!record.empty()) {
-        fields(record, {"schema", "instance", "current", "previous", "pending"});
-        if (integerField(record, "schema", 1) != 1 || textField(record, "instance", 32768) != utf8(instance.native()))
-            throw CoreError("Invalid installation registry.");
         if (record.contains("current") && !record["current"].is_null()) {
             old = record["current"];
             auto previousRelease = verifyReleaseImpl(textField(old, "manifest", MetadataLimit), textField(old, "signature", 8192), true);
             validateStoredShape(old, previousRelease);
         }
         // Recover a previously interrupted transaction from immutable, hash-checked backups.
-        if (record.contains("pending") && !record["pending"].is_null()) {
+        if (!reinstall && record.contains("pending") && !record["pending"].is_null()) {
             const auto pending = record.at("pending");
             const auto files = pending.at("recovery");
             auto interruptedNew = pending.at("new");
@@ -1146,9 +1448,10 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
                 }
             }
             record["current"] = recoveryState;
+            record.erase("control"); // A restored JAR has a new file identity.
             if (pending.value("clearPrevious", false)) record["previous"] = nullptr;
             record["pending"] = nullptr;
-            writeAtomic(recordPath, record.dump(2));
+            saveInstallation(recordPath, record);
             log(paths_, "recovered interrupted runtime installation");
         }
         if (record.contains("current") && !record["current"].is_null()) {
@@ -1165,7 +1468,14 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
     std::map<std::string, fs::path> sources{{"runtime", cachedJar}};
     for (const auto& artifact : release.dependencies) {
         checkCancelled();
-        sources[artifact.role] = fetchArtifact(artifact);
+        auto target = ownedPath(instance / L"mods", wide(artifact.file));
+        if (reinstall && fs::exists(target)) {
+            if (fs::file_size(target) != artifact.size || sha256File(target) != artifact.sha256)
+                throw CoreError("Reinstall cannot overwrite an existing, different dependency.");
+            sources[artifact.role] = target;
+        } else {
+            sources[artifact.role] = fetchArtifact(artifact);
+        }
         inspectJar(sources[artifact.role], roleModId(artifact.role));
     }
 
@@ -1182,7 +1492,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             auto expected = installedFilename(artifact);
             auto currentHash = sha256File(entry.path());
             if (filename != expected) {
-                if (old.is_null() || !tracked(old, filename, currentHash))
+                if (reinstall || old.is_null() || !tracked(old, filename, currentHash))
                     throw CoreError("Another " + artifact.role + " JAR is already installed. Select a dedicated instance or resolve this duplicate in its launcher.");
             } else if (!old.is_null() && trackedName(old, filename)) {
                 continue;
@@ -1196,10 +1506,57 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         files.push_back(Json{{"role", artifact.role}, {"file", installedFilename(artifact)}, {"sha256", artifact.sha256}, {"size", artifact.size}});
     }
     Json next = signedState(release, files);
+    if (reinstall) {
+        // Explicit reinstallation is additive only. Never restore old backups,
+        // replace an existing dependency, or clobber a late-arriving JAR.
+        PrivateMailbox mailbox(instance);
+        const auto target = ownedPath(instance, L"mods/dash-client.jar");
+        for (const auto& dependency : release.dependencies) {
+            auto destination = ownedPath(instance / L"mods", wide(dependency.file));
+            if (sources.at(dependency.role) == destination) continue;
+            checkCancelled();
+            requireAvailable(record, instance, true);
+            atomicCopy(sources.at(dependency.role), destination, dependency.sha256, dependency.size, false);
+        }
+        checkCancelled();
+        report("installing", "Installing " + release.runtime.file);
+        requireAvailable(record, instance, true);
+        if (!fs::exists(target)) {
+            atomicCopy(cachedJar, target, release.runtime.sha256, release.runtime.size, false,
+                [&](HANDLE staged, const fs::path& path) {
+                    record["pending"] = Json{{"reinstallIdentity", fileIdentity(staged, path)},
+                        {"manifestSha256", release.manifestSha256}};
+                    saveInstallation(recordPath, record);
+                });
+        }
+        const auto& pending = record.at("pending");
+        if (textField(pending, "manifestSha256") != release.manifestSha256)
+            throw CoreError("Interrupted reinstallation belongs to another release.");
+        validateStoredFiles(instance, next, release);
+        bindControl(record, instance, release);
+        const auto& installed = record.at("control").at("identity");
+        // An NTFS rename may inherit the previous creation time. The volume
+        // and file index must match the staged file across this one rename.
+        for (auto key : {"volume", "indexHigh", "indexLow"}) {
+            if (installed.at(key) != pending.at("reinstallIdentity").at(key))
+                throw CoreError("A different JAR appeared during reinstallation.");
+        }
+        record["pending"] = nullptr;
+        record["current"] = next;
+        record["previous"] = nullptr;
+        record.erase("removed");
+        saveInstallation(recordPath, record);
+        publishControl(record, instance);
+        log(paths_, "explicitly reinstalled runtime " + release.version);
+        return verifyInstalled(instance);
+    }
     if (!old.is_null() && old.value("manifestSha256", "") == release.manifestSha256) {
         bool intact = true;
         try { validateStoredFiles(instance, old, release); } catch (const CoreError&) { intact = false; }
-        if (intact) return verifyInstalled(instance);
+        if (intact) {
+            ensureControl(instance);
+            return verifyInstalled(instance);
+        }
     }
 
     // Prepare a complete rollback set before the first modification to mods.
@@ -1236,13 +1593,17 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         recovery.push_back(row);
     }
     if (record.empty()) record = Json{{"schema", 1}, {"instance", utf8(instance.native())}, {"current", nullptr}, {"previous", nullptr}};
+    requireAvailable(record, instance, explicitReinstall);
+    PrivateMailbox mailbox(instance);
+    auto recoveryRecord = record;
     record["pending"] = Json{{"operation", operation}, {"recovery", recovery}, {"new", next},
         {"recoveryState", old}, {"clearPrevious", false}};
-    writeAtomic(recordPath, record.dump(2));
+    saveInstallation(recordPath, record);
     try {
         for (const auto& artifact : artifacts) {
             checkCancelled();
             report("installing", "Installing " + artifact.file);
+            requireAvailable(record, instance, explicitReinstall);
             atomicCopy(sources.at(artifact.role), ownedPath(instance / L"mods", wide(installedFilename(artifact))), artifact.sha256, artifact.size);
         }
         if (!old.is_null() && old.contains("files")) {
@@ -1259,7 +1620,9 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         }
         record["current"] = next;
         record["pending"] = nullptr;
-        writeAtomic(recordPath, record.dump(2));
+        record.erase("removed");
+        bindControl(record, instance, release);
+        saveInstallation(recordPath, record);
         log(paths_, "installed runtime " + release.version);
     } catch (...) {
         bool recovered = true;
@@ -1275,12 +1638,14 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             } catch (...) { recovered = false; }
         }
         if (recovered) {
-            record["pending"] = nullptr;
-            writeAtomic(recordPath, record.dump(2));
+            recoveryRecord.erase("control");
+            recoveryRecord["pending"] = nullptr;
+            saveInstallation(recordPath, recoveryRecord);
         }
         log(paths_, recovered ? "installation failed; previous files restored" : "installation interrupted; recovery journal retained");
         throw;
     }
+    publishControl(record, instance);
     return verifyInstalled(instance);
 }
 
@@ -1290,6 +1655,7 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
     auto instance = canonicalInstance(selected);
     Lock instanceLock(instance);
     auto record = loadInstallation(paths_, instance);
+    requireAvailable(record, instance);
     if (record.empty() || !record.contains("previous") || record["previous"].is_null()) throw CoreError("No previous verified runtime is available.");
     auto current = record.at("current");
     auto currentRelease = verifyReleaseImpl(textField(current, "manifest", MetadataLimit), textField(current, "signature", 8192), true);
@@ -1309,9 +1675,11 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
                 || sha256File(source) != textField(row, "hash", 64)) throw CoreError("Rollback backup failed integrity verification.");
         }
     }
+    requireAvailable(record, instance);
+    PrivateMailbox mailbox(instance);
     record["pending"] = Json{{"operation", randomId()}, {"recovery", recovery}, {"new", current},
         {"recoveryState", previous}, {"clearPrevious", true}};
-    writeAtomic(installationRecord(paths_, instance), record.dump(2));
+    saveInstallation(installationRecord(paths_, instance), record);
     for (const auto& row : recovery) {
         auto destination = ownedPath(instance / L"mods", wide(textField(row, "file", 170)));
         if (row.at("existed").get<bool>()) {
@@ -1325,7 +1693,9 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
     record["current"] = previous;
     record["previous"] = nullptr;
     record["pending"] = nullptr;
-    writeAtomic(installationRecord(paths_, instance), record.dump(2));
+    bindControl(record, instance, previousRelease);
+    saveInstallation(installationRecord(paths_, instance), record);
+    publishControl(record, instance);
     log(paths_, "restored previous verified runtime " + previousRelease.version);
     return verifyInstalled(instance);
 }

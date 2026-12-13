@@ -17,8 +17,9 @@ MinecraftInstance configuredProfile(const Settings& settings) {
     return missing;
 }
 
-LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCallback progress,
-    Cancellation cancel, ReleaseProvider provider, std::chrono::milliseconds waitTimeout) {
+static LaunchOutcome prepare(Core& core, const Settings& settings, const ProgressCallback& progress,
+    const Cancellation& cancel, const ReleaseProvider& provider, std::chrono::milliseconds waitTimeout,
+    bool reinstallOnly) {
     auto stage = [&](const char* name, const std::string& text) {
         if (cancel && cancel()) throw CoreError("Запуск скасовано.");
         if (progress) progress({name, text, 0, 0});
@@ -27,6 +28,9 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
     LaunchOutcome outcome;
     outcome.instance = configuredProfile(settings);
     if (!outcome.instance.recognized) throw CoreError("Minecraft не знайдено. Виберіть директорію гри у налаштуваннях.");
+    // Only the UI worker consumes the queue. Recheck here without losing any
+    // new notifications between the user's click and release discovery.
+    core.checkInstallIntent(outcome.instance.directory, reinstallOnly);
     if (!outcome.instance.hasFabric || outcome.instance.versionId.empty())
         throw CoreError("Fabric-профіль не встановлено. Встановіть Fabric для Minecraft 1.21.11 у вибрану директорію та оберіть його в Loader.");
     if (!findRunningMinecraft().empty())
@@ -86,11 +90,13 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
         stage("downloading", "Завантажую й перевіряю Runtime DashClient.");
         auto jar = core.fetchRuntime(release);
         stage("installing", "Встановлюю DashClient у " + toUtf8((outcome.instance.directory / L"mods").wstring()));
-        outcome.installed = core.installRuntime(release, jar, outcome.instance.directory, !findRunningMinecraft().empty());
+        outcome.installed = core.installRuntime(release, jar, outcome.instance.directory, !findRunningMinecraft().empty(), reinstallOnly);
     }
     outcome.installed = core.verifyInstalled(outcome.instance.directory);
     if (!outcome.installed.verified || outcome.installed.sha256 != release.runtime.sha256)
         throw CoreError("Перевірка встановленого Runtime не пройдена; запуск зупинено.");
+    core.ensureControl(outcome.instance.directory);
+    if (reinstallOnly) return outcome;
     if (!findRunningMinecraft().empty()) throw CoreError("Minecraft запущено під час підготовки. Закрийте його та повторіть запуск.");
     RuntimeExpectation expected{outcome.instance.directory, release.requirements.minecraft, release.requirements.fabricLoader,
         release.version, release.runtime.sha256, minimumJava, release.requirements.javaMax};
@@ -127,5 +133,15 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
     }
     stage("running", "DashClient підтвердив завантаження у перевіреному процесі Minecraft.");
     return outcome;
+}
+
+LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCallback progress,
+    Cancellation cancel, ReleaseProvider provider, std::chrono::milliseconds waitTimeout) {
+    return prepare(core, settings, progress, cancel, provider, waitTimeout, false);
+}
+
+LaunchOutcome reinstallDashClient(Core& core, const Settings& settings, ProgressCallback progress,
+    Cancellation cancel, ReleaseProvider provider) {
+    return prepare(core, settings, progress, cancel, provider, std::chrono::milliseconds::zero(), true);
 }
 }

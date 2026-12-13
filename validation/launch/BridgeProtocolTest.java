@@ -3,10 +3,15 @@ package com.dash.client.client.runtime;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Set;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Production parser/HMAC/pipe checks; synthetic receipt tests are not Fabric initialization proof. */
 public final class BridgeProtocolTest {
@@ -77,7 +82,64 @@ public final class BridgeProtocolTest {
         require(mac.equals("5c27d265fc66192650d8dd75409189cf50d5ed936149f141194940f15ef9e554"), "Match independent .NET HMAC-SHA256 golden vector");
         require(!mac.equals(LoaderRuntimeBridge.calculateMac(key, "ac".repeat(32), payload)), "Challenge changes authenticate differently");
         require(!mac.equals(LoaderRuntimeBridge.calculateMac(key, challenge, payload + "A")), "Payload changes authenticate differently");
+        controlQueue(Files.createTempDirectory(directory, "Черга тест "));
         System.out.println("LoaderRuntimeBridge: " + checks + " assertions passed");
+    }
+
+    private static void controlQueue(Path game) throws Exception {
+        Path control = Files.createDirectory(game.resolve(".dash-loader"));
+        Path grant = control.resolve("control.json");
+        Path pause = control.resolve("pause.json"), remove = control.resolve("remove.json");
+        Path mods = Files.createDirectory(game.resolve("mods"));
+        Path jar = Files.writeString(mods.resolve("dash-client.jar"), "fixture, not executable");
+        Path other = Files.copy(jar, mods.resolve("other.jar"));
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar)));
+        var json = new JsonObject();
+        json.addProperty("schema", 1); json.addProperty("installationId", SESSION);
+        json.addProperty("runtimeSha256", sha); json.addProperty("secret", SECRET);
+        reject(() -> LoaderControl.publish(game, jar, "remove"), "No grant");
+        for (String invalid : new String[] { json.toString().replace(sha, "f".repeat(64)),
+                json.toString().replace(SECRET, SECRET.toUpperCase()), json.toString().replace(SESSION, "f"),
+                json.toString().replaceFirst("\\{", "{\"schema\":1,"), json.toString().replace(":1,", ":\"1\","),
+                json + "{}", " ".repeat(8193) }) {
+            Files.writeString(grant, invalid);
+            reject(() -> LoaderControl.publish(game, jar, "remove"), "Invalid control record or wrong runtime digest");
+        }
+        Files.writeString(grant, json.toString());
+        reject(() -> LoaderControl.publish(game, other, "remove"), "Same bytes, different Fabric origin");
+        reject(() -> LoaderControl.publish(game, jar, "../remove"), "Unexpected action");
+        require(!Files.exists(pause) && !Files.exists(remove), "Rejected requests left messages");
+        LoaderControl.publish(game, jar, "pause");
+        require(Files.exists(pause) && !Files.exists(remove), "Pause must never request removal");
+        String pauseText = Files.readString(pause);
+        LoaderControl.publish(game, jar, "remove");
+        String removeText = Files.readString(remove);
+        LoaderControl.publish(game, jar, "pause");
+        require(Files.readString(pause).equals(pauseText) && Files.readString(remove).equals(removeText),
+                "Repeated notifications are idempotent and independent");
+        for (String action : new String[] { "pause", "remove" }) {
+            String raw = Files.readString(control.resolve(action + ".json"));
+            var packet = JsonParser.parseString(raw).getAsJsonObject();
+            require(packet.keySet().equals(Set.of("schema", "action", "installationId", "runtimeSha256", "pid", "startedMs", "mac"))
+                    && !raw.contains(SECRET), "Request must not contain paths or secrets");
+            ProcessHandle process = ProcessHandle.current();
+            long start = process.info().startInstant().orElseThrow().toEpochMilli();
+            require(packet.get("pid").getAsLong() == process.pid() && packet.get("startedMs").getAsLong() == start,
+                    "Bind request to the game process and actual creation time");
+            require(action.equals(packet.get("action").getAsString()) && packet.get("schema").getAsInt() == 1
+                    && sha.equals(packet.get("runtimeSha256").getAsString()) && SESSION.equals(packet.get("installationId").getAsString()),
+                    "Installation and action must match");
+            Mac hmac = Mac.getInstance("HmacSHA256");
+            hmac.init(new SecretKeySpec(HexFormat.of().parseHex(SECRET), "HmacSHA256"));
+            String body = String.join("\n", "1", action, SESSION, sha, Long.toString(process.pid()), Long.toString(start));
+            require(HexFormat.of().formatHex(hmac.doFinal(body.getBytes(StandardCharsets.US_ASCII))).equals(packet.get("mac").getAsString()),
+                    "HMAC covers canonical body");
+        }
+        require(Files.mismatch(jar, other) == -1 && Files.readString(grant).equals(json.toString()),
+                "Java leaves the managed JAR, other mods and grant untouched");
+        try (var files = Files.list(control)) {
+            require(files.count() == 3, "No staging file after publication");
+        }
     }
 
     private static void pipeClient(Path intentFile, String mode) throws Exception {

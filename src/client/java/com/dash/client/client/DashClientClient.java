@@ -293,7 +293,7 @@ public class DashClientClient implements ClientModInitializer {
                         case COMBAT -> "Combat";
                         case MOVEMENT -> "Movement";
                         case VISUALS -> switch (id) {
-                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur", "RadiusVisualizer" -> "Render";
+                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur" -> "Render";
                             default -> "Visual";
                         };
                         case UTILITY -> switch (id) {
@@ -442,7 +442,6 @@ public class DashClientClient implements ClientModInitializer {
         ConsumableBind.register();
         WardenModule.register();
         AIM_ASSIST.register();
-        PauseManager.register();
         DashCombat.load();
         CombatSuiteSettings.load();
         CombatActionAssist.register();
@@ -455,7 +454,6 @@ public class DashClientClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashCombat::reset);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> DashCombat.reset(client));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-            PauseManager.clearResumeContext();
             dashSprintOwner = null;
             AIM_ASSIST.reset();
             AimCritTiming.markTick(null);
@@ -2229,7 +2227,7 @@ public class DashClientClient implements ClientModInitializer {
             }
 
             String displayName() {
-                return text(ukrainian, russian, label);
+                return label.equals("RadiusVisualizer") ? "Radius" : text(ukrainian, russian, label);
             }
 
             boolean matchesPrefix(String prefix) {
@@ -2279,7 +2277,6 @@ public class DashClientClient implements ClientModInitializer {
                     Module.combat("Tape Mouse", "Повтор кліку", "Повтор клика", CombatSuiteSettings.Feature.TAPE_MOUSE),
                     Module.combat("Auto Explosion", "Кристали в одиночній грі", "Кристаллы в одиночной игре", CombatSuiteSettings.Feature.AUTO_EXPLOSION)),
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
-                    new Module("RadiusVisualizer", "Радіуси предметів", "Радиусы предметов", RadiusVisualizer::isEnabled, RadiusVisualizer::toggle),
                     new Module("Jump Circles", "Кола стрибка", "Круги прыжка", JumpCircles::isEnabled, JumpCircles::toggle),
                     new Module("Motion Blur", "Розмиття руху", "Размытие движения", MotionBlur::isEnabled, MotionBlur::toggle),
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",
@@ -2380,6 +2377,7 @@ public class DashClientClient implements ClientModInitializer {
                     "Предмети, перезарядки, 3D-зони й TNT", "Предметы, перезарядки, 3D-зоны и TNT", "Items, cooldowns, 3D zones and TNT",
                     new Module("FTHelper", "FT Helper", "FT Helper", com.dash.client.client.helper.FTHelper::isEnabled,
                             com.dash.client.client.helper.FTHelper::toggle),
+                    new Module("RadiusVisualizer", "Radius", "Radius", RadiusVisualizer::isEnabled, RadiusVisualizer::toggle),
                     new Module("TNT Timer", "Таймер TNT", "Таймер TNT", TntTimer::isEnabled, TntTimer::toggle)),
             INFO("Інфо", "Инфо", "Info", "Віджети мережі й світу", "Виджеты сети и мира", "Network and world widgets",
                     new Module("Ping", "Пінг", "Пинг", () -> pingHudEnabled, () -> pingHudEnabled = !pingHudEnabled),

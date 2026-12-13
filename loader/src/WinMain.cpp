@@ -1,5 +1,3 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
 #include <d2d1.h>
@@ -87,7 +85,7 @@ WindowPlacement placeWindow(int width, int height, UINT dpi, HWND nearby, const 
     RECT anchor{};
     if (suggested) anchor = *suggested;
     else if (nearby) GetWindowRect(nearby, &anchor);
-    MONITORINFO monitor{sizeof(monitor)};
+    MONITORINFO monitor{}; monitor.cbSize = sizeof(monitor);
     RECT work{};
     if (GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor)) work = monitor.rcWork;
     else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -144,8 +142,8 @@ private:
     T* pointer_ = nullptr;
 };
 
-enum class State { Missing, Found, FabricChecking, RuntimeChecking, Downloading, Installing, Starting, Waiting, Success, Error };
-enum class Job { Scan, Check, Download, Install, Verify, Launch, Rollback, CleanupPreview, Cleanup };
+enum class State { Missing, Found, FabricChecking, RuntimeChecking, Downloading, Installing, Starting, Waiting, Success, Paused, Removing, Removed, Rejected, Error };
+enum class Job { Scan, Check, Download, Install, Verify, Launch, Reinstall, Rollback, CleanupPreview, Cleanup, Poll };
 
 struct WorkerResult {
     Job job = Job::Scan;
@@ -162,6 +160,28 @@ struct WorkerResult {
     std::optional<CleanupPlan> cleanup;
     std::optional<CleanupResult> cleaned;
     std::wstring updateWarning;
+    std::vector<RuntimeActionResult> actions;
+    std::optional<RuntimeActionResult> currentAction;
+    std::optional<bool> removed;
+    std::wstring otherNotice;
+
+    void inspectControl(Core& core) {
+        for (const auto& update : actions) {
+            std::error_code ec;
+            if (!settings.instanceDir.empty() && fs::equivalent(settings.instanceDir, update.instanceDir, ec)) {
+                if (!currentAction || update.action != RuntimeAction::Paused) currentAction = update;
+            } else if (update.action == RuntimeAction::Removed || update.action == RuntimeAction::Rejected) {
+                otherNotice += update.instanceDir.wstring() + L"\n" + fromUtf8(update.message) + L"\n";
+            }
+        }
+        removed = !settings.instanceDir.empty() && fs::is_directory(settings.instanceDir)
+            && core.isUninstalled(settings.instanceDir);
+    }
+
+    bool holdInstance() const {
+        if (currentAction) return true;
+        return removed.value_or(false) && job != Job::Reinstall;
+    }
 };
 
 std::wstring formatBytes(std::uint64_t bytes) {
@@ -402,7 +422,7 @@ struct SettingsDialog : DialogSizing {
     }
 
     static bool show(HWND parent, Settings& settings, const std::vector<MinecraftInstance>& instances) {
-        WNDCLASSEXW wc{sizeof(wc)};
+        WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = procedure;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpszClassName = L"DashClientSettings";
@@ -545,7 +565,7 @@ struct CleanupDialog : DialogSizing {
     }
 
     static bool show(HWND parent, const CleanupPlan& plan) {
-        WNDCLASSEXW wc{sizeof(wc)};
+        WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = procedure;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpszClassName = L"DashCleanupPreview";
@@ -581,11 +601,18 @@ struct CleanupDialog : DialogSizing {
 
 class Application {
 public:
-    explicit Application(HINSTANCE instance, fs::path dataRoot) : instance_(instance), paths_(AppPaths::under(dataRoot)) {}
+    explicit Application(HINSTANCE instance, fs::path dataRoot) : instance_(instance), paths_(AppPaths::under(dataRoot)) {
+        std::wstring executable(32768, L'\0');
+        auto length = GetModuleFileNameW(instance, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!length || length >= executable.size()) throw CoreError("Не вдалося визначити каталог Loader.");
+        executable.resize(length);
+        auto bundle = fs::path(executable).parent_path() / L"SignedRuntime";
+        if (fs::exists(bundle)) bundle_ = bundle;
+    }
     ~Application() { cancelled_.store(true); if (worker_.joinable()) worker_.join(); if (buttonFont_) DeleteObject(buttonFont_); }
 
     int run(int show) {
-        WNDCLASSEXW wc{sizeof(wc)};
+        WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = procedure;
         wc.hInstance = instance_;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -620,6 +647,7 @@ private:
     HWND primary_ = nullptr, settingsButton_ = nullptr, cleanupButton_ = nullptr, minButton_ = nullptr, closeButton_ = nullptr;
     HFONT buttonFont_ = nullptr;
     AppPaths paths_;
+    fs::path bundle_;
     Settings settings_;
     MinecraftInstance selected_;
     std::vector<MinecraftInstance> instances_;
@@ -634,6 +662,11 @@ private:
     std::atomic<bool> cancelled_{false};
     std::thread worker_;
     bool busy_ = false, closing_ = false;
+    bool polling_ = false, removed_ = false;
+    DWORD pausedPid_ = 0;
+    std::optional<RuntimeActionResult> blocked_;
+    std::wstring lastOtherNotice_;
+    WPARAM deferredCommand_ = 0;
     float dpi_ = 96;
     float animation_ = 0;
     ComPtr<ID2D1Factory> factory_;
@@ -732,6 +765,10 @@ private:
         case State::Starting: return L"Запуск Minecraft";
         case State::Waiting: return L"Очікування завантаження DashClient";
         case State::Success: return L"DashClient успішно запущено";
+        case State::Paused: return L"DashClient призупинено";
+        case State::Removing: return L"Очікування видалення";
+        case State::Removed: return L"DashClient видалено";
+        case State::Rejected: return L"Запит відхилено";
         case State::Error: return L"Помилка запуску";
         }
         return L"Перевірка DashClient";
@@ -778,7 +815,7 @@ private:
                 if (installed_ && installed_->verified) runtime += L"   ·   Dash " + fromUtf8(installed_->version);
                 text(runtime, small_.get(), D2D1::RectF(38, h - 126, w - 38, h - 102), D2D1::ColorF(.45f, .59f, .51f), true);
             }
-            if (busy_) {
+            if (busy_ && !polling_) {
                 float left = 170, right = w - 170, y = h - 184;
                 brush_->SetColor(D2D1::ColorF(.11f, .19f, .15f));
                 target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, y, right, y + 4), 2, 2), brush_.get());
@@ -819,10 +856,11 @@ private:
     }
 
     void controls() {
-        SetWindowTextW(primary_, L"Запустити DashClient");
-        EnableWindow(primary_, !busy_);
-        EnableWindow(settingsButton_, !busy_);
-        EnableWindow(cleanupButton_, !busy_);
+        SetWindowTextW(primary_, removed_ ? L"Встановити DashClient знову" : L"Запустити DashClient");
+        bool idle = !busy_ || polling_;
+        EnableWindow(primary_, idle && !blocked_ && !pausedPid_);
+        EnableWindow(settingsButton_, idle);
+        EnableWindow(cleanupButton_, idle);
         InvalidateRect(window_, nullptr, FALSE);
     }
 
@@ -830,16 +868,18 @@ private:
         if (busy_) return;
         if (worker_.joinable()) worker_.join();
         busy_ = true;
+        polling_ = job == Job::Poll;
         cancelled_.store(false);
-        progress_ = {};
-        state_ = job == Job::Download ? State::Downloading : (job == Job::Install || job == Job::Verify || job == Job::Launch ? State::RuntimeChecking : State::RuntimeChecking);
-        detail_ = L"Зачекайте, триває перевірка.";
-        controls();
+        if (!polling_) {
+            progress_ = {};
+            state_ = job == Job::Download ? State::Downloading : State::RuntimeChecking;
+            detail_ = L"Зачекайте, триває перевірка.";
+            controls();
+        }
         Settings settings = settings_;
-        auto latest = release_;
+        auto latest = polling_ ? std::nullopt : release_;
         auto cached = cachedJar_;
-        auto currentInstances = instances_;
-        worker_ = std::thread([this, job, settings, latest, cached, cleanup, currentInstances]() {
+        worker_ = std::thread([this, job, settings, latest, cached, cleanup]() {
             auto result = std::make_unique<WorkerResult>();
             result->job = job;
             result->settings = settings;
@@ -848,6 +888,9 @@ private:
                     auto pointer = std::make_unique<OperationProgress>(progress);
                     if (PostMessageW(window_, WM_PROGRESS, 0, reinterpret_cast<LPARAM>(pointer.get()))) pointer.release();
                 }, [this] { return cancelled_.load(); });
+                // Check all managed instances, including ones no longer selected. No network
+                // requests or automatic repairs may precede a queued removal at startup.
+                result->actions = core.processRuntimeRequests();
                 if (job == Job::Scan) {
                     result->settings = core.loadSettings();
                     result->instances = findMinecraftInstances();
@@ -872,76 +915,94 @@ private:
                         auto launchers = findMinecraftLaunchers();
                         if (!launchers.empty()) result->settings.launcherPath = launchers.front();
                     }
-                } else result->instances = currentInstances;
-                try { result->selected = configuredProfile(result->settings); }
-                catch (const CoreError&) { result->selected = inspectMinecraftInstance(result->settings.metadataRoot.empty() ? result->settings.instanceDir : result->settings.metadataRoot); }
+                }
+                result->inspectControl(core);
                 result->processes = findRunningMinecraft();
-                if (job == Job::Scan || job == Job::Check) {
-                    int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
-                    if (!result->settings.manualLaunch && !result->settings.javaPath.empty())
-                        result->runtimes = {inspectJavaRuntime(result->settings.javaPath, minimum, 0, [this] { return cancelled_.load(); })};
-                    else result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
-                    if (result->selected.recognized) {
-                        try { result->installed = core.verifyInstalled(result->selected.directory); }
-                        catch (const CoreError&) { result->installed = InstalledRuntime{}; }
+                auto runJob = [&] {
+                    if (job == Job::Poll) return;
+                    try { result->selected = configuredProfile(result->settings); }
+                    catch (const CoreError&) {
+                        result->selected = inspectMinecraftInstance(result->settings.metadataRoot.empty() ? result->settings.instanceDir : result->settings.metadataRoot);
+                        result->selected.directory = result->settings.instanceDir;
                     }
-                }
-                if (job == Job::Scan || job == Job::Check) {
-                    try {
-                        result->release = core.discoverLatest();
-                    } catch (const std::exception& error) {
-                        if (job == Job::Check || !result->installed || !result->installed->verified) throw;
-                        result->updateWarning = fromUtf8(error.what());
-                    }
-                }
-                if ((job == Job::Scan || job == Job::Check) && result->release) {
-                    int required = std::max(result->release->requirements.javaMin, result->selected.javaMajor);
-                    int maximum = result->release->requirements.javaMax;
-                    for (auto& java : result->runtimes)
-                        java.compatible = java.x64 && java.major >= required && (maximum <= 0 || java.major <= maximum);
-                }
-                if (job == Job::Launch) {
-                    auto notify = [this](const OperationProgress& progress) {
-                        auto pointer = std::make_unique<OperationProgress>(progress);
-                        if (PostMessageW(window_, WM_PROGRESS, 0, reinterpret_cast<LPARAM>(pointer.get()))) pointer.release();
+                    if (result->holdInstance() && job != Job::Cleanup && job != Job::CleanupPreview) return;
+                    auto provider = [&] {
+                        return bundle_.empty() ? core.discoverLatest() : core.readSignedBundle(bundle_, DASH_LOADER_VERSION,
+                            job == Job::Launch || job == Job::Reinstall);
                     };
-                    result->launched = prepareAndLaunch(core, result->settings, notify, [this] { return cancelled_.load(); });
-                    result->selected = result->launched->instance;
-                    result->installed = result->launched->installed;
-                    result->runtimes = {result->launched->java};
-                    core.saveSettings(result->settings);
-                } else if (job == Job::Download) {
-                    if (!latest) throw CoreError("Перевірте наявність оновлень.");
-                    result->cachedJar = core.fetchRuntime(*latest);
-                } else if (job == Job::Install) {
-                    if (!latest) throw CoreError("Спочатку перевірте реліз.");
-                    if (!result->processes.empty()) throw CoreError("Закрийте Minecraft перед встановленням.");
-                    if (!result->selected.recognized || !result->selected.hasFabric)
-                        throw CoreError("Виберіть Minecraft Fabric instance.");
-                    if (result->selected.minecraftVersion != latest->requirements.minecraft)
-                        throw CoreError("Версія Minecraft не відповідає вимогам Runtime.");
-                    if (!fabricVersionAtLeast(result->selected.fabricVersion, latest->requirements.fabricLoader))
-                        throw CoreError("Версія Fabric Loader не відповідає вимогам Runtime.");
-                    auto java = findJavaRuntimes(result->selected, std::max(latest->requirements.javaMin, result->selected.javaMajor),
-                        latest->requirements.javaMax, [this] { return cancelled_.load(); });
-                    result->runtimes = java;
-                    if (std::none_of(java.begin(), java.end(), [](const auto& value) { return value.compatible; }))
-                        throw CoreError("Сумісний Java x64 runtime не знайдено. Перевірте Java у вашому лаунчері.");
-                    result->cachedJar = cached.empty() ? core.fetchRuntime(*latest) : cached;
-                    result->installed = core.installRuntime(*latest, result->cachedJar, result->selected.directory, !findRunningMinecraft().empty());
-                } else if (job == Job::Verify) {
-                    if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
-                    result->installed = core.verifyInstalled(result->selected.directory);
+                    if (job == Job::Scan || job == Job::Check) {
+                        int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
+                        if (!result->settings.manualLaunch && !result->settings.javaPath.empty())
+                            result->runtimes = {inspectJavaRuntime(result->settings.javaPath, minimum, 0, [this] { return cancelled_.load(); })};
+                        else result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
+                        if (result->selected.recognized) {
+                            try { result->installed = core.verifyInstalled(result->selected.directory); }
+                            catch (const CoreError&) { result->installed = InstalledRuntime{}; }
+                        }
+                    }
+                    if (job == Job::Scan || job == Job::Check) {
+                        try {
+                            result->release = provider();
+                        } catch (const std::exception& error) {
+                            if (!bundle_.empty() || job == Job::Check || !result->installed || !result->installed->verified) throw;
+                            result->updateWarning = fromUtf8(error.what());
+                        }
+                    }
+                    if ((job == Job::Scan || job == Job::Check) && result->release) {
+                        int required = std::max(result->release->requirements.javaMin, result->selected.javaMajor);
+                        int maximum = result->release->requirements.javaMax;
+                        for (auto& java : result->runtimes)
+                            java.compatible = java.x64 && java.major >= required && (maximum <= 0 || java.major <= maximum);
+                    }
+                    if (job == Job::Launch || job == Job::Reinstall) {
+                        auto notify = [this](const OperationProgress& progress) {
+                            auto pointer = std::make_unique<OperationProgress>(progress);
+                            if (PostMessageW(window_, WM_PROGRESS, 0, reinterpret_cast<LPARAM>(pointer.get()))) pointer.release();
+                        };
+                        auto cancel = [this] { return cancelled_.load(); };
+                        auto prepared = job == Job::Reinstall
+                            ? reinstallDashClient(core, result->settings, notify, cancel, provider)
+                            : prepareAndLaunch(core, result->settings, notify, cancel, provider);
+                        result->selected = prepared.instance;
+                        result->installed = prepared.installed;
+                        result->runtimes = {prepared.java};
+                        if (job == Job::Launch) result->launched = std::move(prepared);
+                        else result->removed = false;
+                        core.saveSettings(result->settings);
+                    } else if (job == Job::Download) {
+                        if (!latest) throw CoreError("Перевірте наявність оновлень.");
+                        result->cachedJar = core.fetchRuntime(*latest);
+                    } else if (job == Job::Install) {
+                        if (!latest) throw CoreError("Спочатку перевірте реліз.");
+                        if (!result->processes.empty()) throw CoreError("Закрийте Minecraft перед встановленням.");
+                        if (!result->selected.recognized || !result->selected.hasFabric)
+                            throw CoreError("Виберіть Minecraft Fabric instance.");
+                        if (result->selected.minecraftVersion != latest->requirements.minecraft)
+                            throw CoreError("Версія Minecraft не відповідає вимогам Runtime.");
+                        if (!fabricVersionAtLeast(result->selected.fabricVersion, latest->requirements.fabricLoader))
+                            throw CoreError("Версія Fabric Loader не відповідає вимогам Runtime.");
+                        auto java = findJavaRuntimes(result->selected, std::max(latest->requirements.javaMin, result->selected.javaMajor),
+                            latest->requirements.javaMax, [this] { return cancelled_.load(); });
+                        result->runtimes = java;
+                        if (std::none_of(java.begin(), java.end(), [](const auto& value) { return value.compatible; }))
+                            throw CoreError("Сумісний Java x64 runtime не знайдено. Перевірте Java у вашому лаунчері.");
+                        result->cachedJar = cached.empty() ? core.fetchRuntime(*latest) : cached;
+                        result->installed = core.installRuntime(*latest, result->cachedJar, result->selected.directory, !findRunningMinecraft().empty());
+                    } else if (job == Job::Verify) {
+                        if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
+                        result->installed = core.verifyInstalled(result->selected.directory);
 
-                } else if (job == Job::Rollback) {
-                    if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
-                    result->installed = core.rollback(result->selected.directory, !findRunningMinecraft().empty());
-                } else if (job == Job::CleanupPreview) {
-                    result->cleanup = core.previewCleanup();
-                } else if (job == Job::Cleanup) {
-                    if (!cleanup) throw CoreError("План очищення відсутній.");
-                    result->cleaned = core.clean(*cleanup);
-                }
+                    } else if (job == Job::Rollback) {
+                        if (!result->selected.recognized) throw CoreError("Виберіть Minecraft instance.");
+                        result->installed = core.rollback(result->selected.directory, !findRunningMinecraft().empty());
+                    } else if (job == Job::CleanupPreview) {
+                        result->cleanup = core.previewCleanup();
+                    } else if (job == Job::Cleanup) {
+                        if (!cleanup) throw CoreError("План очищення відсутній.");
+                        result->cleaned = core.clean(*cleanup);
+                    }
+                };
+                runJob();
             } catch (const std::exception& error) {
                 result->error = fromUtf8(error.what());
             } catch (...) {
@@ -970,10 +1031,70 @@ private:
         if (SUCCEEDED(TaskDialogIndirect(&config, &chosen, nullptr, nullptr)) && chosen == IDYES) start(Job::Cleanup, plan);
     }
 
+    static bool stillRunning(DWORD pid) {
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (!process) return false;
+        bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        return alive;
+    }
+
+    bool applyControl(const WorkerResult& result) {
+        const auto previouslyRemoved = removed_;
+        const auto previouslyPaused = pausedPid_;
+        const auto previousBlock = std::move(blocked_);
+        blocked_.reset();
+        if (result.removed) removed_ = *result.removed;
+        if (result.currentAction) {
+            const auto& action = *result.currentAction;
+            if (action.action == RuntimeAction::Waiting || action.action == RuntimeAction::Rejected)
+                blocked_ = action;
+            if (action.action == RuntimeAction::Paused) pausedPid_ = action.pid;
+        }
+        if (pausedPid_ && (removed_ || !stillRunning(pausedPid_))) pausedPid_ = 0;
+        if (removed_) {
+            receipt_.reset();
+            installed_.reset();
+            cachedJar_.clear();
+        }
+        return previouslyRemoved != removed_ || previouslyPaused != pausedPid_ ||
+            previousBlock.has_value() != blocked_.has_value() ||
+            (blocked_ && (previousBlock->action != blocked_->action || previousBlock->message != blocked_->message));
+    }
+
     void completed(std::unique_ptr<WorkerResult> result) {
         if (worker_.joinable()) worker_.join();
-        busy_ = false;
+        busy_ = polling_ = false;
         if (closing_) { DestroyWindow(window_); return; }
+        const auto pending = deferredCommand_;
+        deferredCommand_ = 0;
+        const bool controlChanged = result->removed && applyControl(*result);
+        const bool processChanged = processes_.empty() != result->processes.empty();
+        if (result->removed) processes_ = result->processes;
+        if (result->job == Job::Scan) {
+            settings_ = result->settings;
+            instances_ = result->instances;
+            selected_ = result->selected;
+        }
+        if (result->otherNotice != lastOtherNotice_) {
+            lastOtherNotice_ = result->otherNotice;
+            if (!lastOtherNotice_.empty())
+                MessageBoxW(window_, lastOtherNotice_.c_str(), L"DashClient · Інший профіль", MB_OK | MB_ICONINFORMATION);
+        }
+        if (result->job == Job::Poll) {
+            if (!result->error.empty()) {
+                state_ = State::Error;
+                detail_ = result->error.substr(0, 400);
+                controls();
+            } else if (controlChanged || processChanged) {
+                refreshState();
+                controls();
+            }
+            // A click on Launch while polling must never turn into consent to reinstall.
+            if (pending && (LOWORD(pending) != ID_PRIMARY || (!controlChanged && result->error.empty())))
+                SendMessageW(window_, WM_COMMAND, pending, 0);
+            return;
+        }
         if (!result->error.empty()) {
             if (result->installed) installed_ = result->installed;
             state_ = State::Error;
@@ -983,16 +1104,18 @@ private:
             return;
         }
         settings_ = result->settings;
-        if (result->job == Job::Scan) instances_ = result->instances;
         selected_ = result->selected;
-        processes_ = result->processes;
         if (result->job == Job::Scan || result->job == Job::Check || !result->runtimes.empty()) runtimes_ = result->runtimes;
         if (result->release) { release_ = result->release; cachedJar_.clear(); }
         if (!result->cachedJar.empty()) cachedJar_ = result->cachedJar;
         if (result->installed) installed_ = result->installed;
         refreshState();
         if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити DashClient».";
-        if (result->job == Job::Check && release_) detail_ = L"Доступна версія " + fromUtf8(release_->version) + L". Маніфест релізу перевірено.";
+        if (result->job == Job::Check && result->release) detail_ = L"Доступна версія " + fromUtf8(release_->version) + L". Маніфест релізу перевірено.";
+        if (result->job == Job::Scan && !bundle_.empty() && result->release && state_ == State::Found && processes_.empty())
+            detail_ = L"Локальний комплект " + fromUtf8(release_->version) + L" перевірено. Зберігайте папку SignedRuntime поруч із Loader.";
+        if (result->job == Job::Reinstall && result->installed && result->installed->verified)
+            detail_ = L"DashClient встановлено повторно. Перевірку JAR пройдено. Тепер можна запустити гру.";
         if (!result->updateWarning.empty()) detail_ = L"Локальний Runtime перевірено. Перевірка нової версії зараз недоступна.";
         if (result->job == Job::Cleanup) {
             cachedJar_.clear();
@@ -1012,12 +1135,23 @@ private:
     }
 
     void refreshState() {
+        if (blocked_) {
+            state_ = blocked_->action == RuntimeAction::Waiting ? State::Removing : State::Rejected;
+            detail_ = fromUtf8(blocked_->message);
+            return;
+        }
+        if (removed_) {
+            state_ = State::Removed;
+            detail_ = L"JAR вилучено з вибраного профілю. Інші моди та налаштування збережено.";
+            return;
+        }
+        if (pausedPid_) {
+            state_ = State::Paused;
+            detail_ = L"Функції вимкнено до перезапуску Minecraft. Мод залишається встановленим.";
+            return;
+        }
         if (receipt_) {
-            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, receipt_->pid);
-            DWORD code = 0;
-            bool alive = process && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
-            if (process) CloseHandle(process);
-            if (alive) { state_ = State::Success; return; }
+            if (stillRunning(receipt_->pid)) { state_ = State::Success; return; }
             receipt_.reset();
         }
         if (!processes_.empty()) {
@@ -1038,6 +1172,11 @@ private:
         if (!SettingsDialog::show(window_, updated, instances_)) return;
         try {
             Core(paths_, releaseTrustStore()).saveSettings(updated);
+            if (settings_.instanceDir != updated.instanceDir) {
+                removed_ = false;
+                pausedPid_ = 0;
+                blocked_.reset();
+            }
             settings_ = updated;
             try { selected_ = configuredProfile(settings_); }
             catch (const CoreError&) { selected_ = inspectMinecraftInstance(settings_.metadataRoot.empty() ? settings_.instanceDir : settings_.metadataRoot); }
@@ -1054,10 +1193,10 @@ private:
     }
 
     void primary() {
-        if (busy_) return;
+        if (busy_ || blocked_ || pausedPid_) return;
         receipt_.reset();
-        if (!selected_.recognized || (!settings_.manualLaunch && settings_.launcherPath.empty()) || settings_.versionId.empty()) { openSettings(); return; }
-        start(Job::Launch);
+        if (!selected_.recognized || (!removed_ && !settings_.manualLaunch && settings_.launcherPath.empty()) || settings_.versionId.empty()) { openSettings(); return; }
+        start(removed_ ? Job::Reinstall : Job::Launch);
     }
 
     LRESULT dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -1093,16 +1232,17 @@ private:
         case WM_TIMER:
             animation_ += .035f;
             if (animation_ > 1) animation_ = 0;
-            if (busy_) InvalidateRect(window_, nullptr, FALSE);
-            else if (++idleTicks_ >= 45) {
+            if (busy_ && !polling_) InvalidateRect(window_, nullptr, FALSE);
+            else if (!busy_ && IsWindowEnabled(window_) && ++idleTicks_ >= 45) {
                 idleTicks_ = 0;
-                auto running = findRunningMinecraft();
-                bool changed = running.empty() != processes_.empty();
-                processes_ = std::move(running);
-                if (changed) { refreshState(); controls(); }
+                start(Job::Poll);
             }
             return 0;
         case WM_COMMAND:
+            if (polling_ && LOWORD(wparam) != ID_MINIMIZE && LOWORD(wparam) != ID_CLOSE) {
+                deferredCommand_ = wparam;
+                return 0;
+            }
             switch (LOWORD(wparam)) {
             case ID_PRIMARY: primary(); break;
             case ID_SETTINGS: openSettings(); break;

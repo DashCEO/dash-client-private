@@ -5,10 +5,11 @@ $cp = (Get-Content -LiteralPath (Join-Path $repo 'validation/helper/classpath.tx
 $classes = Join-Path $PSScriptRoot 'classes'
 New-Item -ItemType Directory -Path $classes -Force | Out-Null
 $source = (Join-Path $repo 'src/client/java/com/dash/client/client/runtime/LoaderRuntimeBridge.java').Replace('\', '/')
+$control = (Join-Path $repo 'src/client/java/com/dash/client/client/runtime/LoaderControl.java').Replace('\', '/')
 $test = (Join-Path $PSScriptRoot 'BridgeProtocolTest.java').Replace('\', '/')
 $compile = Join-Path $PSScriptRoot 'compile.args'
 $utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText($compile, "-encoding`nUTF-8`n--release`n21`n-cp`n`"$cp`"`n-d`n`"$($classes.Replace('\','/'))`"`n`"$source`"`n`"$test`"", $utf8)
+[IO.File]::WriteAllText($compile, "-encoding`nUTF-8`n--release`n21`n-cp`n`"$cp`"`n-d`n`"$($classes.Replace('\','/'))`"`n`"$source`"`n`"$control`"`n`"$test`"", $utf8)
 & (Join-Path $javaBin 'javac.exe') ('@' + $compile)
 if ($LASTEXITCODE -ne 0) { throw 'Bridge protocol test compilation failed' }
 $runtimeCp = $classes.Replace('\','/') + ';' + $cp

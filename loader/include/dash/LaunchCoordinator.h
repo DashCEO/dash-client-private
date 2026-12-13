@@ -16,6 +16,9 @@ struct LaunchOutcome {
     bool manualFallback = false;
 };
 MinecraftInstance configuredProfile(const Settings& settings);
+// Explicit reinstall is a separate user action. It never starts a launcher or opens a session.
+LaunchOutcome reinstallDashClient(Core& core, const Settings& settings,
+    ProgressCallback progress = {}, Cancellation cancel = {}, ReleaseProvider releaseProvider = {});
 LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings,
     ProgressCallback progress = {}, Cancellation cancel = {}, ReleaseProvider releaseProvider = {},
     std::chrono::milliseconds waitTimeout = std::chrono::minutes(3));

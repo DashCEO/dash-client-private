@@ -86,6 +86,15 @@ struct InstalledRuntime {
     std::string message;
 };
 
+enum class RuntimeAction { Paused, Waiting, Removed, Rejected };
+
+struct RuntimeActionResult {
+    fs::path instanceDir;
+    RuntimeAction action;
+    std::string message;
+    std::uint32_t pid = 0;
+};
+
 struct Settings {
     fs::path instanceDir;
     fs::path launcherPath;
@@ -129,14 +138,19 @@ public:
     void saveSettings(const Settings& settings);
 
     Release discoverLatest();
+    Release readSignedBundle(const fs::path& directory, const std::string& loaderVersion, bool prepareInstall);
     // A detached signature authenticates the exact manifest bytes before JSON is read.
     Release verifyRelease(const std::string& manifestBytes,
                           const std::string& signatureBytes) const;
     fs::path fetchRuntime(const Release& release);
     InstalledRuntime installRuntime(const Release& release, const fs::path& cachedJar,
-                                    const fs::path& instanceDir, bool gameRunning);
+                                    const fs::path& instanceDir, bool gameRunning, bool explicitReinstall = false);
     InstalledRuntime verifyInstalled(const fs::path& instanceDir) const;
     InstalledRuntime rollback(const fs::path& instanceDir, bool gameRunning);
+    void ensureControl(const fs::path& instanceDir);
+    std::vector<RuntimeActionResult> processRuntimeRequests();
+    bool isUninstalled(const fs::path& instanceDir) const;
+    void checkInstallIntent(const fs::path& instanceDir, bool explicitReinstall) const;
     CleanupPlan previewCleanup() const;
     CleanupResult clean(const CleanupPlan& confirmedPlan);
 
@@ -154,6 +168,7 @@ private:
     void report(const std::string& stage, const std::string& message,
                 std::uint64_t completed = 0, std::uint64_t total = 0) const;
     void checkCancelled() const;
+    void rememberRelease(const Release& release);
     fs::path fetchArtifact(const Artifact& artifact);
     Release verifyReleaseImpl(const std::string& manifestBytes,
                               const std::string& signatureBytes, bool allowExpired) const;

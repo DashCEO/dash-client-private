@@ -16,12 +16,16 @@ These vanilla item types exist in the target API. The values are preserved as **
 ## Integration
 
 - Module ID/class: `com.dash.client.client.RadiusVisualizer`.
-- Dashboard category: **Render**, using the existing module registry. The legacy Dash tab remains **Visuals** as with the other Render entries; no separate module/category framework is introduced.
+- Open **FT Helper → Radius** in either ClickGUI. Both views use the same module ID, `RadiusVisualizer`, retaining prior keybinds and configuration. There is no Render entry.
 - The existing `com.dash.client.client.helper.RadiusVisualizer` remains unchanged. That helper has a different job: evidence/configuration-driven FTHelper areas.
 - The existing optional keybind registry automatically adds `key.dash-client.module.radiusvisualizer`; default is unbound.
-- The module starts disabled. There are 21 real GUI controls: master enable and show/radius scale/fill opacity/outline thickness/color for each of the four item types.
+- The module starts disabled. Its 20 controls include the master toggle, measurement toggle, visibility, fill opacity, outline thickness and color for each item, and two adjustable scales.
 - Both hands are checked safely. Source precedence is preserved: Ender Eye, Sugar, Fire Charge, Phantom Membrane. One highest-priority enabled match is rendered, including when that match is in the offhand. Hiding an item allows the other held item to match.
-- Radius scale: 0.1–3. Fill opacity: 0–1, default `34/255`. Outline width: 0.5–6, default 3. RGB is independently configurable; the source's `0x88` outline alpha is preserved.
+- Ender Eye (`minecraft:ender_eye`) and Sugar (`minecraft:sugar`) always draw a **10-block radius**. A diameter across the whole ring measures 20 blocks. Ender Pearls are excluded. Fire Charge and Phantom Membrane retain their adjustable scales of 0.1–3. Fill opacity ranges from 0 to 1, default `34/255`. Outline width ranges from 0.5 to 6, default 3. RGB is independently configurable and the source's `0x88` outline alpha is preserved.
+
+## Measuring the ring
+
+Enable **Виміряти радіус / Measure radius**, hold either item in either hand and look down in third person. A yellow marker shows the center and four spokes end on the rim. The readout uses the minimum and maximum horizontal distances measured from all 360 unique emitted rim vertices. The renderer skips the repeated closure point. Measurements are in world blocks before camera projection. Switch the diagnostic off to remove the markers and measurement overhead.
 
 The production renderer uses the same `preview()` parameters and `interpolatedCenter()` coordinates exposed by the module. The latter interpolates old/current player XYZ, then applies the source offset `player height - 1.4`. No target block or camera yaw is used to infer a placement point. The source's yaw rotation is redundant for a circular shape and is not carried into the new world matrix.
 
@@ -29,11 +33,11 @@ The production renderer uses the same `preview()` parameters and `interpolatedCe
 
 `WorldRenderEvents.AFTER_ENTITIES` adds a bounded 360-segment Gizmo with a filled triangle fan and outline. Unit-circle trigonometry, item previews and styles are cached. Only the active ring's translated world vertices are submitted. Minecraft owns camera transforms, depth/blend pipelines, batched buffers and GPU resource lifetime; the module performs no direct OpenGL state mutations and allocates no GPU resources.
 
-There is no cross-world geometry history to clear. No circle is submitted without a world/player, with an uninitialized camera, while the module is disabled, or while Dash is paused. Existing PauseManager, movement, combat, HUD and renderer engines are not changed. The source remains world-relative through normal camera rotation, window resize and GUI scale changes.
+No circle is submitted without a world/player, with an uninitialized camera, while the module is disabled, or while Dash is paused. Each frame supplies world coordinates directly to Minecraft. The renderer applies the inverse camera transform once. There is no radius multiplier from FOV, GUI scale or frame size.
 
 ## Persistence
 
-`config/dash-radius-visualizer.properties` stores the enabled state and individual settings. Writes use existing atomic `InventoryBindSupport.save`. Configs capture/apply the twenty per-item properties under `radius.*`; the existing module-state section captures the master enabled state. Invalid boolean/integer syntax is rejected, numeric bounds are enforced and non-finite slider values return to safe defaults. Old profiles without `radius.*` leave these settings alone.
+`config/dash-radius-visualizer.properties` stores the enabled state and individual settings. Writes use existing atomic `InventoryBindSupport.save`. Configs capture the twenty per-item properties under `radius.*` plus `radius.measure`. The existing module-state section captures the master enabled state. Previous Eye and Sugar scale values round-trip through the same format, while the renderer uses their fixed radii. Invalid boolean/integer syntax is rejected, numeric bounds are enforced and non-finite slider values return to safe defaults. Old profiles without `radius.*` leave these settings alone.
 
 ## Validation scope
 

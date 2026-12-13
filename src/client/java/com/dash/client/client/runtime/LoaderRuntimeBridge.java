@@ -2,33 +2,27 @@ package com.dash.client.client.runtime;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.Strictness;
-import com.google.gson.stream.JsonReader;
-import com.google.gson.stream.JsonToken;
 import com.mojang.logging.LogUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.AsynchronousFileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -45,13 +39,14 @@ import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.metadata.ModOrigin;
 import org.slf4j.Logger;
 
-/** One-use receipt for a normally loaded Fabric mod. Never attaches to or modifies another JVM. */
+import static com.dash.client.client.runtime.LoaderControl.readObject;
+
+/** Startup receipt and independent installation-bound Pause/Remove requests. */
 public final class LoaderRuntimeBridge {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final int MAX_LINE = 8192;
     private static final int MAX_PAYLOAD = 6144;
-    private static final long MAX_JAR_BYTES = 512L * 1024 * 1024;
     private static final AtomicBoolean REGISTERED = new AtomicBoolean();
     private static final AtomicBoolean STARTED = new AtomicBoolean();
     private static final AtomicBoolean STOPPING = new AtomicBoolean();
@@ -61,6 +56,11 @@ public final class LoaderRuntimeBridge {
     private static volatile ThreadPoolExecutor ioWorker;
     private static volatile ScheduledThreadPoolExecutor watchdog;
     private static volatile Future<?> operation;
+    // Kept separate from the ephemeral pipe and its watchdog. Drain accepted requests on normal exit.
+    private static final ThreadPoolExecutor CONTROL = new ThreadPoolExecutor(0, 1, 100, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(2), task -> {
+                Thread thread = new Thread(task, "Dash-Loader-Control"); thread.setDaemon(false); return thread;
+            });
 
     record Intent(String sessionId, String pipeName, String secret, long expiresUnix, Path gameDirectory, long loaderPid) {}
     record Receipt(int schema, String sessionId, long pid, String gameDirectory, String minecraftVersion,
@@ -75,6 +75,34 @@ public final class LoaderRuntimeBridge {
             if (client.getWindow() != null) start();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stop());
+    }
+
+    public static void notifyPaused() {
+        publish("pause");
+    }
+
+    public static CompletableFuture<Boolean> requestRemoval() {
+        return publish("remove");
+    }
+
+    private static CompletableFuture<Boolean> publish(String action) {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    FabricLoader loader = FabricLoader.getInstance();
+                    LoaderControl.publish(loader.getGameDir(), runtimeOrigin(loader), action);
+                    LOGGER.info("Dash Loader request queued ({})", action);
+                    return true;
+                } catch (IOException | RuntimeException error) {
+                    // Never log control file contents, keys or user paths.
+                    LOGGER.warn("Dash Loader request not queued ({}: {})", action, error.getClass().getSimpleName());
+                    return false;
+                }
+            }, CONTROL);
+        } catch (java.util.concurrent.RejectedExecutionException closed) {
+            LOGGER.warn("Dash Loader request queue unavailable ({})", action);
+            return CompletableFuture.completedFuture(false);
+        }
     }
 
     private static void start() {
@@ -113,6 +141,7 @@ public final class LoaderRuntimeBridge {
     }
 
     private static void stop() {
+        CONTROL.shutdown();
         STOPPING.set(true);
         Future<?> task = operation;
         if (task != null) task.cancel(true);
@@ -123,6 +152,12 @@ public final class LoaderRuntimeBridge {
         }
         var executor = worker;
         if (executor != null) executor.shutdownNow();
+        // Minecraft may exit explicitly rather than waiting for non-daemon workers.
+        try {
+            if (!CONTROL.awaitTermination(10, TimeUnit.SECONDS)) LOGGER.warn("Dash control queue still busy at shutdown");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     static Intent loadIntent(Path file, Path actualDirectory, long now) throws IOException {
@@ -132,14 +167,7 @@ public final class LoaderRuntimeBridge {
                 || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
                 || !parent.toRealPath().equals(parent)
                 || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new BridgeException("invalid intent location");
-        ByteBuffer buffer = ByteBuffer.allocate(MAX_LINE + 1);
-        Set<OpenOption> options = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
-        try (var channel = Files.newByteChannel(file, options)) {
-            while (buffer.hasRemaining() && channel.read(buffer) >= 0) { }
-        }
-        if (buffer.position() > MAX_LINE) throw new BridgeException("intent exceeds limit");
-        String text = StandardCharsets.UTF_8.newDecoder().decode(buffer.flip()).toString();
-        return parseIntent(text, directory, now);
+        return parseIntent(LoaderControl.readFile(file), directory, now);
     }
 
     static Intent parseIntent(String text, Path actualDirectory, long now) throws IOException {
@@ -159,26 +187,6 @@ public final class LoaderRuntimeBridge {
         return new Intent(session, fields.get("pipeName"), secret, expires, actualDirectory.toRealPath(), loaderPid);
     }
 
-    private static Map<String, String> readObject(String text, Set<String> allowed) throws IOException {
-        if (text == null || text.getBytes(StandardCharsets.UTF_8).length > MAX_LINE) throw new BridgeException("JSON exceeds limit");
-        Map<String, String> values = new LinkedHashMap<>();
-        try (JsonReader reader = new JsonReader(new StringReader(text))) {
-            reader.setStrictness(Strictness.STRICT);
-            reader.beginObject();
-            while (reader.hasNext()) {
-                String key = reader.nextName();
-                if (!allowed.contains(key) || values.containsKey(key)) throw new BridgeException("invalid JSON field");
-                JsonToken token = reader.peek();
-                boolean numeric = key.equals("schema") || key.equals("expiresUnix") || key.equals("loaderPid");
-                if (token != (numeric ? JsonToken.NUMBER : JsonToken.STRING)) throw new BridgeException("invalid JSON value");
-                values.put(key, reader.nextString());
-            }
-            reader.endObject();
-            if (reader.peek() != JsonToken.END_DOCUMENT || !values.keySet().equals(allowed)) throw new BridgeException("incomplete JSON object");
-        } catch (IllegalStateException error) { throw new BridgeException("invalid JSON object"); }
-        return values;
-    }
-
     private static long integer(String value) throws IOException {
         if (value == null || !value.matches("[0-9]{1,18}")) throw new BridgeException("invalid integer field");
         try { return Long.parseLong(value); } catch (NumberFormatException ignored) { throw new BridgeException("integer out of range"); }
@@ -188,31 +196,26 @@ public final class LoaderRuntimeBridge {
         return value != null && value.length() == length && value.matches("[0-9a-f]+");
     }
 
-    private static Receipt collectReceipt(Intent intent) throws IOException, GeneralSecurityException {
-        checkCancelled();
-        FabricLoader loader = FabricLoader.getInstance();
+    private static Path runtimeOrigin(FabricLoader loader) throws IOException {
         ModContainer mod = loader.getModContainer("dash-client").orElseThrow(() -> new BridgeException("runtime mod unavailable"));
         ModOrigin origin = mod.getOrigin();
         if (origin.getKind() != ModOrigin.Kind.PATH || origin.getPaths().size() != 1) throw new BridgeException("runtime must load from one installed JAR");
-        Path jar = origin.getPaths().getFirst().toRealPath();
-        if (!Files.isRegularFile(jar) || !jar.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")
-                || Files.size(jar) <= 0 || Files.size(jar) > MAX_JAR_BYTES) throw new BridgeException("runtime JAR unavailable");
-        MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        byte[] block = new byte[65536];
-        long total = 0;
-        try (var input = Files.newInputStream(jar)) {
-            int count;
-            while ((count = input.read(block)) >= 0) {
-                checkCancelled(); total += count;
-                if (total > MAX_JAR_BYTES) throw new BridgeException("runtime JAR exceeds limit");
-                sha.update(block, 0, count);
-            }
+        return origin.getPaths().getFirst();
+    }
+
+    private static Receipt collectReceipt(Intent intent) throws IOException, GeneralSecurityException {
+        checkCancelled();
+        FabricLoader loader = FabricLoader.getInstance();
+        Path jar = runtimeOrigin(loader).toRealPath();
+        if (!Files.isRegularFile(jar) || !jar.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            throw new BridgeException("runtime JAR unavailable");
         }
+        String hash = LoaderControl.sha256(jar, STOPPING::get);
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         if (!arch.equals("amd64") && !arch.equals("x86_64")) throw new BridgeException("runtime JVM is not x64");
         return new Receipt(1, intent.sessionId(), ProcessHandle.current().pid(), intent.gameDirectory().toString(),
                 version(loader, "minecraft"), version(loader, "fabricloader"), version(loader, "dash-client"),
-                HexFormat.of().formatHex(sha.digest()), Runtime.version().feature(), "x64", true);
+                hash, Runtime.version().feature(), "x64", true);
     }
 
     private static String version(FabricLoader loader, String id) throws IOException {
