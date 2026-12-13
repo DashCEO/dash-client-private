@@ -231,15 +231,18 @@ final class TargetEsp {
         values.setProperty("enabled", Boolean.toString(enabled));
         settings.write(values);
         try {
-            InventoryBindSupport.save(config(), values, "Dash Client Target ESP");
+            Path target = DashConfigSession.fileForSave(FILE_NAME);
+            if (target == null) return;
+            InventoryBindSupport.save(target, values, "Dash Client Target ESP");
             dirty = false;
         } catch (IOException error) {
             LOGGER.warn("Could not save Dash Target ESP settings", error);
         }
     }
 
+    private static final String FILE_NAME = "dash-target-esp.properties";
     private static Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-target-esp.properties");
+        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
     }
 
     static void recordAttack(LivingEntity target) {

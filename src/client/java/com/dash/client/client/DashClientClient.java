@@ -416,6 +416,7 @@ public class DashClientClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         DashRenderManager.register();
+        DashConfigSession.capture();
         HudSettings.load();
         Atmosphere.initialize();
         Atmosphere.registerCommands();
@@ -497,18 +498,18 @@ public class DashClientClient implements ClientModInitializer {
         }
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             ManualHitFeedback.clear();
-            HudSettings.save();
-            DashAppearance.save();
-            DashHudLayout.save();
+            DashConfigSession.saveOnExit("HUD", HudSettings::save);
+            DashConfigSession.saveOnExit("appearance", DashAppearance::save);
+            DashConfigSession.saveOnExit("HUD layout", DashHudLayout::save);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-            TriggerBot.saveSettings();
+            DashConfigSession.saveOnExit("Trigger Bot", TriggerBot::saveSettings);
             TriggerBot.resetRotations(client);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashIntroVideo::finish);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             Playlist.shutdown();
-            TargetEsp.save();
+            DashConfigSession.saveOnExit("Target ESP", TargetEsp::save);
         });
         AttackEntityCallback.EVENT.register((player, level, hand, target, hitResult) -> {
             var client = Minecraft.getInstance();

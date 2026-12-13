@@ -76,14 +76,15 @@ final class HudSettings {
         properties.setProperty("watermarkVersion", "2");
         properties.setProperty("theme", theme.name());
         properties.setProperty("language", language.code());
-        Path file = file();
+        Path file = DashConfigSession.fileForSave(FILE_NAME);
+        if (file == null) return;
         Path temporary = null;
         try {
-            Files.createDirectories(file.getParent());
             temporary = Files.createTempFile(file.getParent(), "dash-hud-", ".tmp");
             try (var output = Files.newBufferedWriter(temporary)) {
                 properties.store(output, "Dash Client HUD");
             }
+            DashConfigSession.checkWrite();
             try {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException exception) {
@@ -95,7 +96,7 @@ final class HudSettings {
         } finally {
             if (temporary != null) {
                 try {
-                    Files.deleteIfExists(temporary);
+                    DashConfigSession.discardTemporary(temporary);
                 } catch (IOException exception) {
                     LOGGER.debug("Could not remove temporary Dash HUD settings", exception);
                 }
@@ -103,8 +104,9 @@ final class HudSettings {
         }
     }
 
+    private static final String FILE_NAME = "dash-hud.properties";
     private static Path file() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-hud.properties");
+        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
     }
 
     private static float readFloat(Properties properties, String key, float fallback, float min, float max) {

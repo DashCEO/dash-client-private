@@ -2,8 +2,8 @@
 1 ICON "DashClient.ico"
 1 RT_MANIFEST "loader.manifest"
 1 VERSIONINFO
-FILEVERSION 1,0,38,0
-PRODUCTVERSION 1,0,38,0
+FILEVERSION 1,0,39,0
+PRODUCTVERSION 1,0,39,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -15,11 +15,11 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "DashClient\0"
    VALUE "FileDescription", "DashClient Loader\0"
-   VALUE "FileVersion", "1.0.38\0"
+   VALUE "FileVersion", "1.0.39\0"
    VALUE "InternalName", "DashClientLoader\0"
    VALUE "OriginalFilename", "DashClientLoader.exe\0"
    VALUE "ProductName", "DashClient Loader\0"
-   VALUE "ProductVersion", "1.0.38\0"
+   VALUE "ProductVersion", "1.0.39\0"
   END
  END
  BLOCK "VarFileInfo"

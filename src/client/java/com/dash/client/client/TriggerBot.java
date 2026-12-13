@@ -239,12 +239,13 @@ final class TriggerBot {
         values.setProperty("weaponOnly", Boolean.toString(config.weaponOnly()));
         values.setProperty("attackSkipMask", Integer.toString(config.attackFilters().skipMask()));
         values.setProperty("attackTargetMask", Integer.toString(config.attackFilters().targetMask()));
-        Path path = settingsFile();
+        Path path = DashConfigSession.fileForSave(FILE_NAME);
+        if (path == null) return false;
         Path temporary = null;
         try {
-            Files.createDirectories(path.getParent());
             temporary = Files.createTempFile(path.getParent(), "dash-trigger-bot-", ".tmp");
             try (var output = Files.newBufferedWriter(temporary)) { values.store(output, "Dash Client Trigger Bot"); }
+            DashConfigSession.checkWrite();
             try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException exception) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
             settingsDirty = false;
@@ -254,13 +255,14 @@ final class TriggerBot {
             return false;
         } finally {
             if (temporary != null) {
-                try { Files.deleteIfExists(temporary); }
+                try { DashConfigSession.discardTemporary(temporary); }
                 catch (IOException exception) { LOGGER.debug("Could not remove temporary Trigger Bot settings", exception); }
             }
         }
     }
+    private static final String FILE_NAME = "dash-trigger-bot.properties";
     private static Path settingsFile() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-trigger-bot.properties");
+        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
     }
     static void handleInput(Minecraft client) {
         while (toggleKey.consumeClick()) if (canInteract(client)) toggle();

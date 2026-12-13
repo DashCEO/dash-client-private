@@ -183,19 +183,21 @@ final class InventoryBindSupport {
     }
 
     static void save(Path path, Properties properties, String comment) throws IOException {
-        Files.createDirectories(path.getParent());
+        if (!SaveMode.isPaused()) Files.createDirectories(path.getParent());
+        DashConfigSession.checkWrite();
         Path temporary = Files.createTempFile(path.getParent(), path.getFileName().toString(), ".tmp");
         try {
             try (var writer = Files.newBufferedWriter(temporary)) {
                 properties.store(writer, comment);
             }
+            DashConfigSession.checkWrite();
             try {
                 Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
-            Files.deleteIfExists(temporary);
+            DashConfigSession.discardTemporary(temporary);
         }
     }
 

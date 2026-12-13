@@ -297,7 +297,8 @@ public final class DashHudLayout {
 
     private static Entry entry(Widget widget) { return ENTRIES[widget.ordinal()]; }
     private static RuntimeBounds bounds(Widget widget) { return BOUNDS[widget.ordinal()]; }
-    private static Path file() { return InventoryBindSupport.configFile("dash-hud-layout.properties"); }
+    private static final String FILE_NAME = "dash-hud-layout.properties";
+    private static Path file() { return InventoryBindSupport.configFile(FILE_NAME); }
 
     static void load() {
         try {
@@ -312,7 +313,9 @@ public final class DashHudLayout {
         var properties = new Properties();
         capture(properties);
         try {
-            InventoryBindSupport.save(file(), properties, "Dash HUD layout");
+            Path target = DashConfigSession.fileForSave(FILE_NAME);
+            if (target == null) return;
+            InventoryBindSupport.save(target, properties, "Dash HUD layout");
             dirty = false;
         } catch (IOException exception) {
             LOGGER.warn("Could not save the Dash HUD layout", exception);

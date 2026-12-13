@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DashClientLoader VERSION 1.0.38 LANGUAGES C CXX RC)
+project(DashClientLoader VERSION 1.0.39 LANGUAGES C CXX RC)
 if(NOT WIN32)
   message(FATAL_ERROR "DashClientLoader requires the Windows SDK or a Windows cross toolchain.")
 endif()

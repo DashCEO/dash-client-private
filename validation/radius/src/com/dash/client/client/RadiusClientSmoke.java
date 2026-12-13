@@ -42,6 +42,7 @@ import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL33C;
 
 /** Fixture-only test mod. Never reads or launches a third-party server or account store. */
 public final class RadiusClientSmoke implements ClientModInitializer {
@@ -244,6 +245,35 @@ public final class RadiusClientSmoke implements ClientModInitializer {
         client.player.setItemInHand(InteractionHand.MAIN_HAND, main == null ? ItemStack.EMPTY : new ItemStack(main));
         client.player.setItemInHand(InteractionHand.OFF_HAND, off == null ? ItemStack.EMPTY : new ItemStack(off));
     }
+    private void verifyAssetReload(Minecraft client) throws Exception {
+        require(DashRenderManager.ownsCurrentContext(client), "Wrong GL context");
+        int[] names = {GL33C.GL_UNPACK_ROW_LENGTH, GL33C.GL_UNPACK_SKIP_PIXELS,
+                       GL33C.GL_UNPACK_SKIP_ROWS, GL33C.GL_UNPACK_ALIGNMENT};
+        int[] values = {13, 3, 4, 8};
+        int[] before = new int[names.length];
+        for (int i = 0; i < names.length; i++) before[i] = GL33C.glGetInteger(names[i]);
+        int saved = GL33C.glGetInteger(GL33C.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        int probe = GL33C.glGenBuffers();
+        try {
+            GL33C.glBindBuffer(GL33C.GL_PIXEL_UNPACK_BUFFER, probe);
+            for (int i = 0; i < names.length; i++) GL33C.glPixelStorei(names[i], values[i]);
+            Field atlas = DashIconManager.class.getDeclaredField("atlas");
+            atlas.setAccessible(true);
+            Object previous = atlas.get(null);
+            var reload = DashRenderManager.class.getDeclaredMethod("reloadAssets");
+            reload.setAccessible(true);
+            reload.invoke(null);
+            require(atlas.get(null) != null && atlas.get(null) != previous, "Icon atlas reload failed");
+            require(GL33C.glGetInteger(GL33C.GL_PIXEL_UNPACK_BUFFER_BINDING) == probe, "Unpack buffer lost");
+            for (int i = 0; i < names.length; i++)
+                require(GL33C.glGetInteger(names[i]) == values[i], "Pixel store not restored: " + names[i]);
+            checks.put("reload", "unpack buffer + 4 pixel store parameters restored");
+        } finally {
+            GL33C.glBindBuffer(GL33C.GL_PIXEL_UNPACK_BUFFER, saved);
+            for (int i = 0; i < names.length; i++) GL33C.glPixelStorei(names[i], before[i]);
+            GL33C.glDeleteBuffers(probe);
+        }
+    }
     private void enter(Minecraft client) throws Exception {
         switch (stage) {
             case MAIN -> { client.options.setCameraType(CameraType.FIRST_PERSON); RadiusVisualizer.setEnabled(true); client.options.fov().set(70); }
@@ -277,6 +307,7 @@ public final class RadiusClientSmoke implements ClientModInitializer {
                 require(RadiusVisualizer.update(ItemKind.PHANTOM_MEMBRANE, new ItemSettings(true, .75, s.fillOpacity(), s.outlineThickness(), s.color())), "Membrane render scale failed");
             }
             case GUI -> {
+                verifyAssetReload(client);
                 client.options.guiScale().set(1); client.resizeDisplay();
                 var screen = new DashDashboardScreen(); client.setScreen(screen);
                 require(!navigateToRadius(screen, "RENDER"), "Radius still listed in Render");

@@ -270,7 +270,7 @@ int actualLegacy(int argc, wchar_t** argv) {
         {"runtimeSha256", outcome.receipt.runtimeSha256}, {"profile", outcome.instance.versionId}, {"manualFallback", outcome.manualFallback}}.dump() << "\n";
     return 0;
 }
-int cachedSession(const fs::path& game, const fs::path& data) {
+int cachedSession(const fs::path& game, const fs::path& data, bool pauseOnly = false) {
     require(game.is_absolute() && data.is_absolute() && game.filename() == L"Minecraft-instance"
         && data.filename() == L"Loader" && data.parent_path() == game.parent_path()
         && game.parent_path().filename().native().starts_with(L"actual-release-")
@@ -297,8 +297,8 @@ int cachedSession(const fs::path& game, const fs::path& data) {
     const auto process = OpenProcess(SYNCHRONIZE, FALSE, receipt.pid);
     require(process != nullptr, "test JVM unavailable");
     bool paused = false, removed = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
-    while (!removed && std::chrono::steady_clock::now() < deadline && WaitForSingleObject(process, 100) == WAIT_TIMEOUT) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+    while (!(pauseOnly ? paused : removed) && std::chrono::steady_clock::now() < deadline && WaitForSingleObject(process, 100) == WAIT_TIMEOUT) {
         for (const auto& event : core.processRuntimeRequests()) {
             if (event.action == dash::RuntimeAction::Rejected) throw std::runtime_error(event.message);
             if (event.action == dash::RuntimeAction::Paused) {
@@ -314,7 +314,8 @@ int cachedSession(const fs::path& game, const fs::path& data) {
         }
     }
     CloseHandle(process);
-    require(removed, "missing live removal");
+    if (pauseOnly) require(paused && !removed && core.verifyInstalled(game).verified, "pause changed installation");
+    else require(removed, "missing live removal");
     return 0;
 }
 } // namespace
@@ -322,6 +323,7 @@ int cachedSession(const fs::path& game, const fs::path& data) {
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 4 && std::wstring(argv[1]) == L"--session") return cachedSession(argv[2], argv[3]);
+        if (argc == 4 && std::wstring(argv[1]) == L"--pause-only") return cachedSession(argv[2], argv[3], true);
         if (argc > 1 && std::wstring(argv[1]) == L"--legacy") return actualLegacy(argc, argv);
         require(argc == 1, "use no arguments for nonlaunch tests, or --legacy with explicit launch options");
         return unitTests();

@@ -36,9 +36,9 @@ final class DashPauseScreen extends Screen {
             case QUEUED -> text("Запит збережено. Відкрийте Loader, якщо він закритий. Він видалить JAR із mods, щойно файл звільниться.",
                     "Запрос сохранён. Откройте Loader, если он закрыт. Он удалит JAR из mods, как только файл освободится.",
                     "Request saved. Open Loader if closed. It will remove the JAR from mods as soon as the file is free.");
-            case REMOVED -> text("Перевірено. DashClient JAR видалено з mods. Модулі вимкнені, завантажений код залишиться в пам’яті до виходу з гри.",
-                    "Проверено. DashClient JAR удалён из mods. Модули отключены, загруженный код останется в памяти до выхода из игры.",
-                    "Verified. The DashClient JAR is gone from mods. Modules are off. Loaded code remains in memory until you quit.");
+            case REMOVED -> text("JAR видалено з mods. Dash призупинено до виходу з гри. Залиште папку config на місці, її використовують інші моди.",
+                    "JAR удалён из mods. Dash приостановлен до выхода из игры. Оставьте папку config на месте, её используют другие моды.",
+                    "JAR removed from mods. Dash is paused until you quit. Leave the config folder in place. Other mods use it too.");
             case FAILED -> text("Запит не збережено. Перевірте, чи Loader встановив цей JAR і чи доступна папка гри для запису.",
                     "Запрос не сохранён. Проверьте, что Loader установил этот JAR и папка игры доступна для записи.",
                     "Request not saved. Check that Loader installed this JAR and the game folder is writable.");
@@ -71,9 +71,9 @@ final class DashPauseScreen extends Screen {
                 else client.gui.getChat().addMessage(Component.literal("[Dash] ").append(description()));
             }));
         }, Component.literal(text("Видалити DashClient із Minecraft?", "Удалить DashClient из Minecraft?", "Remove DashClient from Minecraft?")),
-                Component.literal(text("Loader видалить тільки mods/dash-client.jar, щойно він буде вільним. Інші моди, налаштування та кеш залишаться.",
-                        "Loader удалит только mods/dash-client.jar, как только он освободится. Другие моды, настройки и кеш останутся.",
-                        "Loader will remove only mods/dash-client.jar once it is free. Other mods, settings and the cache will remain.")),
+                Component.literal(text("Loader видалить лише mods/dash-client.jar, щойно файл звільниться. Не видаляйте спільну папку config під час гри.",
+                        "Loader удалит только mods/dash-client.jar, когда файл освободится. Не удаляйте общую папку config во время игры.",
+                        "Loader will remove only mods/dash-client.jar when it is free. Keep the shared config folder in place while playing.")),
                 Component.literal(text("Видалити", "Удалить", "Remove")),
                 Component.literal(text("Скасувати", "Отмена", "Cancel"))) {
             @Override protected void setInitialFocus() { setInitialFocus(noButton); }

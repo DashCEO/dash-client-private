@@ -333,17 +333,19 @@ public final class DashWaypoints {
     }
 
     static void writeJson(Path file, String json) throws IOException {
-        Files.createDirectories(file.getParent());
+        if (!SaveMode.isPaused()) Files.createDirectories(file.getParent());
+        DashConfigSession.checkWrite();
         Path temporary = Files.createTempFile(file.getParent(), "dash-point-", ".tmp");
         try {
             Files.writeString(temporary, json);
+            DashConfigSession.checkWrite();
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException unsupported) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
-            Files.deleteIfExists(temporary);
+            DashConfigSession.discardTemporary(temporary);
         }
     }
 

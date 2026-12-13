@@ -62,7 +62,10 @@ public final class DashVisualEffects {
         registered = true;
         ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloader(DashClient.id("ported_visual_effects"),
                 (ResourceManagerReloadListener) resources -> reload = true);
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> close());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            if (DashRenderManager.ownsCurrentContext(client)) close();
+            else resetHistory();
+        });
     }
 
     public static void beginFrame(ClientLevel currentLevel, Camera camera, Matrix4fc modelView, Matrix4fc proj) {
@@ -71,6 +74,7 @@ public final class DashVisualEffects {
         if (currentLevel == null || camera == null || !camera.isInitialized() || SaveMode.isPaused()
                 || (!JumpCircles.isEnabled() && !MotionBlur.isEnabled())
                 || !(RenderSystem.getDevice() instanceof GlDevice)) {
+            if (currentLevel == null || SaveMode.isPaused()) level = null;
             resetHistory();
             if (!JumpCircles.ACTIVE.isEmpty()) JumpCircles.reset();
             return;
@@ -280,7 +284,14 @@ public final class DashVisualEffects {
         lastFrame = 0;
     }
 
-    static void releaseResourcesSoon() { reload = true; }
+    static void releaseResourcesSoon() {
+        reload = true;
+        if (SaveMode.isPaused()) {
+            level = null;
+            frameReady = false;
+            resetHistory();
+        }
+    }
 
     private static void close() {
         RenderSystem.assertOnRenderThread();

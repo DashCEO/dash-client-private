@@ -452,7 +452,9 @@ final class DashAppearance {
     static boolean save() {
         if (!dirty) return true;
         try {
-            DashWaypoints.writeJson(file(), GSON.toJson(new Store(snapshot(), themes, favorites)));
+            Path target = DashConfigSession.fileForSave(FILE_NAME);
+            if (target == null) return false;
+            DashWaypoints.writeJson(target, GSON.toJson(new Store(snapshot(), themes, favorites)));
             dirty = false;
             return true;
         } catch (IOException problem) {
@@ -480,7 +482,8 @@ final class DashAppearance {
     }
 
     private static boolean validFavorite(String id) { return id != null && !id.isBlank() && id.length() <= 160; }
-    private static Path file() { return FabricLoader.getInstance().getConfigDir().resolve("dash-appearance.json"); }
+    private static final String FILE_NAME = "dash-appearance.json";
+    private static Path file() { return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME); }
     private static int alpha(int rgb, int alpha) { return (alpha << 24) | (rgb & 0xFFFFFF); }
 
     private static float[] defaultMetrics() {

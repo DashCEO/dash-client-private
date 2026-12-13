@@ -1,9 +1,10 @@
 package com.dash.client.client.render;
 
 import com.dash.client.DashClient;
+import com.dash.client.client.DashConfigSession;
+import com.dash.client.client.SaveMode;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -15,6 +16,7 @@ import java.util.function.Consumer;
 
 /** Persists local rendering preferences and publishes snapshots for the render passes. */
 public final class DashGraphicsSettings {
+    private static final String FILE_NAME = "dash-client-graphics.json";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final long MAX_BYTES = 16 * 1024L;
     private static volatile Values values = new Values();
@@ -249,11 +251,11 @@ public final class DashGraphicsSettings {
     }
 
     public static void load() {
-        Path file = file();
-        if (!Files.isRegularFile(file)) {
-            return;
-        }
         try {
+            Path file = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+            if (!Files.isRegularFile(file)) {
+                return;
+            }
             if (Files.size(file) > MAX_BYTES) {
                 throw new IOException("Graphics settings exceed the size limit");
             }
@@ -265,7 +267,7 @@ public final class DashGraphicsSettings {
                 }
             }
             dirty = false;
-        } catch (IOException | JsonParseException error) {
+        } catch (IOException | RuntimeException error) {
             DashClient.LOGGER.warn("Could not read Dash graphics settings", error);
         }
     }
@@ -274,34 +276,36 @@ public final class DashGraphicsSettings {
         if (!dirty) {
             return;
         }
-        Path target = file();
         Path temporary = null;
         try {
-            Files.createDirectories(target.getParent());
+            Path target = DashConfigSession.fileForSave(FILE_NAME);
+            if (target == null) {
+                return;
+            }
+            if (!SaveMode.isPaused()) {
+                Files.createDirectories(target.getParent());
+            }
             temporary = Files.createTempFile(target.getParent(), "dash-graphics-", ".tmp");
             try (var writer = Files.newBufferedWriter(temporary)) {
                 GSON.toJson(values, writer);
             }
+            DashConfigSession.checkWrite();
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException error) {
                 Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
             }
             dirty = false;
-        } catch (IOException error) {
+        } catch (IOException | RuntimeException error) {
             DashClient.LOGGER.warn("Could not save Dash graphics settings", error);
         } finally {
             if (temporary != null) {
                 try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException error) {
+                    DashConfigSession.discardTemporary(temporary);
+                } catch (IOException | SecurityException error) {
                     DashClient.LOGGER.debug("Could not remove temporary graphics settings", error);
                 }
             }
         }
-    }
-
-    private static Path file() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-client-graphics.json");
     }
 }

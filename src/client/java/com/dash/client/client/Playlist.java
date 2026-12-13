@@ -242,9 +242,14 @@ final class Playlist {
 
     private static Path settings() { return folder().resolve("playlist.properties"); }
     private static Path folder() { return FabricLoader.getInstance().getConfigDir().resolve("dash-playlist"); }
-    private static Path conversions() { return folder().resolve("converted").toAbsolutePath().normalize(); }
+    private static Path conversions() throws IOException {
+        Path root = DashConfigSession.fileForSave("dash-playlist");
+        if (root == null) throw new IOException("Playlist directory unavailable after pause");
+        return root.resolve("converted").toAbsolutePath().normalize();
+    }
 
     private static boolean saveOrReport() {
+        if (SaveMode.isPaused()) return false;
         Properties file = new Properties();
         if (configuredFfmpeg != null) file.setProperty("ffmpeg", configuredFfmpeg.toString());
         file.setProperty("volume", Float.toString(volume));
@@ -263,6 +268,7 @@ final class Playlist {
             try (OutputStream output = Files.newOutputStream(temp)) {
                 file.store(output, "Dash Playlist");
             }
+            DashConfigSession.checkWrite();
             move(temp, settings());
             return true;
         } catch (IOException exception) {
@@ -284,11 +290,14 @@ final class Playlist {
 
     private static void deleteConverted(Track track) {
         Path audio = track.audio();
-        if (!audio.equals(track.source()) && conversions().equals(audio.getParent())
+        if (audio.equals(track.source())) return;
+        Path root = DashConfigSession.fileForSave("dash-playlist");
+        if (root != null && root.resolve("converted").toAbsolutePath().normalize().equals(audio.getParent())
                 && audio.getFileName().toString().matches("[0-9a-f-]{36}\\.mp3")) deleteFile(audio);
     }
 
     private static void deleteFile(Path file) {
+        if (!DashConfigSession.canSave()) return;
         try {
             Files.deleteIfExists(file);
         } catch (IOException exception) {
@@ -413,8 +422,10 @@ final class Playlist {
             boolean complete = false;
             try {
                 if (isMp4(source)) {
-                    Files.createDirectories(conversions());
-                    audio = conversions().resolve(UUID.randomUUID() + ".mp3");
+                    Path directory = conversions();
+                    if (cancelled || SaveMode.isPaused()) throw new InterruptedException("Playlist paused");
+                    Files.createDirectories(directory);
+                    audio = directory.resolve(UUID.randomUUID() + ".mp3");
                     ProcessBuilder converter = new ProcessBuilder(binary.toString(), "-hide_banner", "-nostdin",
                             "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", source.toString(),
                             "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "libmp3lame", "-q:a", "2",

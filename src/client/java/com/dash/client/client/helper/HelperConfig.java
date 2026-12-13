@@ -2,6 +2,8 @@ package com.dash.client.client.helper;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.dash.client.client.DashConfigSession;
+import com.dash.client.client.SaveMode;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -63,7 +65,8 @@ public final class HelperConfig {
     private HelperConfig() {}
     public static Values get() { return values; }
     public static String status() { return status; }
-    public static Path file() { return FabricLoader.getInstance().getConfigDir().resolve("dash-helper.json"); }
+    private static final String FILE_NAME = "dash-helper.json";
+    public static Path file() { return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME); }
 
     private static boolean finiteRange(double value, double min, double max) {
         return Double.isFinite(value) && value >= min && value <= max;
@@ -90,9 +93,11 @@ public final class HelperConfig {
         final long before;
         synchronized (HelperConfig.class) { before = revision; }
         worker().execute(() -> {
-            ItemRegistry.reload();
-            Path path = file();
             try {
+                if (SaveMode.isPaused()) return;
+                ItemRegistry.reload();
+                if (SaveMode.isPaused()) return;
+                Path path = file();
                 if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
                     if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 65536)
                         throw new IOException("Settings must be a regular file up to 64 KiB");
@@ -142,7 +147,7 @@ public final class HelperConfig {
                 try {
                     write(values);
                     status = "Settings saved";
-                } catch (IOException error) {
+                } catch (IOException | RuntimeException error) {
                     status = "Settings could not be saved";
                     LogUtils.getLogger().warn("Could not save helper settings", error);
                 }
@@ -193,28 +198,35 @@ public final class HelperConfig {
         revision++;
         worker().execute(() -> {
             try { write(values); }
-            catch (IOException error) { LogUtils.getLogger().warn("Could not save imported helper settings", error); }
+            catch (IOException | RuntimeException error) { LogUtils.getLogger().warn("Could not save imported helper settings", error); }
         });
     }
 
-    public static void reloadRegistry() { worker().execute(ItemRegistry::reload); }
+    public static void reloadRegistry() {
+        worker().execute(() -> {
+            if (SaveMode.isPaused()) return;
+            try { ItemRegistry.reload(); }
+            catch (RuntimeException error) { LogUtils.getLogger().warn("Could not refresh helper registry", error); }
+        });
+    }
 
     public static synchronized void stopWorker() {
         if (worker != null) worker.shutdown();
     }
 
     static void write(Values data) throws IOException {
-        Path target = file();
-        Files.createDirectories(target.getParent());
+        Path target = DashConfigSession.fileForSave(FILE_NAME);
+        if (target == null) throw new IOException("Helper config directory unavailable after Pause");
         if (Files.isSymbolicLink(target)) throw new IOException("Refusing symbolic-link configuration");
         Path temporary = Files.createTempFile(target.getParent(), ".dash-helper-", ".tmp");
         try {
             Files.writeString(temporary, JSON.toJson(data));
+            DashConfigSession.checkWrite();
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
             }
-        } finally { Files.deleteIfExists(temporary); }
+        } finally { DashConfigSession.discardTemporary(temporary); }
     }
 }
