@@ -14,6 +14,8 @@
 #include "dash/ReleaseTrust.h"
 #include "dash/LaunchCoordinator.h"
 #include "dash/DisplayLayout.h"
+#include "dash/SelfUpdate.h"
+#include "dash/WindowsPath.h"
 
 #include <algorithm>
 #include <atomic>
@@ -142,10 +144,12 @@ private:
     T* pointer_ = nullptr;
 };
 
-enum class State { Missing, Found, FabricChecking, RuntimeChecking, Downloading, Installing, Starting, Waiting, Success, Paused, Removing, Removed, Rejected, Error };
+enum class State { Missing, Found, FabricChecking, RuntimeChecking, UpdatingLoader, Downloading, Installing, Starting, Waiting, Success, Paused, Removing, Removed, Rejected, Error };
 enum class Job { Scan, Check, Download, Install, Verify, Launch, Reinstall, Rollback, CleanupPreview, Cleanup, Poll };
 
 struct WorkerResult {
+    bool restarted = false;
+    bool offlineBundle = false;
     Job job = Job::Scan;
     std::wstring error;
     Settings settings;
@@ -168,13 +172,13 @@ struct WorkerResult {
     void inspectControl(Core& core) {
         for (const auto& update : actions) {
             std::error_code ec;
-            if (!settings.instanceDir.empty() && fs::equivalent(settings.instanceDir, update.instanceDir, ec)) {
+            if (!settings.instanceDir.empty() && fs::equivalent(winpath::io(settings.instanceDir), winpath::io(update.instanceDir), ec)) {
                 if (!currentAction || update.action != RuntimeAction::Paused) currentAction = update;
             } else if (update.action == RuntimeAction::Removed || update.action == RuntimeAction::Rejected) {
                 otherNotice += update.instanceDir.wstring() + L"\n" + fromUtf8(update.message) + L"\n";
             }
         }
-        removed = !settings.instanceDir.empty() && fs::is_directory(settings.instanceDir)
+        removed = !settings.instanceDir.empty() && winpath::is_directory(settings.instanceDir)
             && core.isUninstalled(settings.instanceDir);
     }
 
@@ -376,24 +380,24 @@ struct SettingsDialog : DialogSizing {
                 }
                 auto launcher = fs::path(windowText(self->launcherPath));
                 std::error_code error;
-                if (!launcher.empty() && (!fs::is_regular_file(launcher, error) || _wcsicmp(launcher.extension().c_str(), L".exe") != 0)) {
+                if (!launcher.empty() && (!winpath::is_regular_file(launcher, error) || _wcsicmp(launcher.extension().c_str(), L".exe") != 0)) {
                     MessageBoxW(hwnd, L"Виберіть наявний EXE Minecraft-лаунчера або залиште поле порожнім.", L"DashClient", MB_OK | MB_ICONWARNING);
                     return 0;
                 }
                 auto game = fs::path(windowText(self->gamePath));
                 if (game.empty()) game = selected.directory;
-                if (!fs::is_directory(game)) {
+                if (!winpath::is_directory(game)) {
                     MessageBoxW(hwnd, L"Виберіть наявну фактичну директорію гри.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
                 }
                 const auto java = fs::path(windowText(self->javaPath));
-                if (!java.empty() && (!java.is_absolute() || !fs::is_regular_file(java))) {
+                if (!java.empty() && (!java.is_absolute() || !winpath::is_regular_file(java))) {
                     MessageBoxW(hwnd, L"Виберіть наявний java.exe або залиште поле порожнім для автоматичного пошуку.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
                 }
                 const auto ram = windowText(self->memory);
                 if (ram.empty() || ram.size() > 7 || ram.find_first_not_of(L"0123456789") != std::wstring::npos || std::stoull(ram) > 1048576) {
                     MessageBoxW(hwnd, L"Вкажіть RAM у MiB або 0 для автоматичного бюджету.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
                 }
-                self->settings.instanceDir = fs::weakly_canonical(game);
+                self->settings.instanceDir = winpath::canonical(game);
                 self->settings.metadataRoot = selected.directory;
                 self->settings.versionId.clear();
                 auto index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
@@ -606,8 +610,8 @@ public:
         auto length = GetModuleFileNameW(instance, executable.data(), static_cast<DWORD>(executable.size()));
         if (!length || length >= executable.size()) throw CoreError("Не вдалося визначити каталог Loader.");
         executable.resize(length);
-        auto bundle = fs::path(executable).parent_path() / L"SignedRuntime";
-        if (fs::exists(bundle)) bundle_ = bundle;
+        auto bundle = winpath::normal(executable).parent_path() / L"SignedRuntime";
+        if (winpath::is_directory(bundle)) bundle_ = bundle;
     }
     ~Application() { cancelled_.store(true); if (worker_.joinable()) worker_.join(); if (buttonFont_) DeleteObject(buttonFont_); }
 
@@ -630,6 +634,7 @@ public:
         if (!window_) return 1;
         ShowWindow(window_, show);
         UpdateWindow(window_);
+        acknowledgeSelfUpdate();
         start(Job::Scan);
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -761,6 +766,7 @@ private:
         case State::FabricChecking: return L"Перевірка Fabric";
         case State::RuntimeChecking: return L"Перевірка DashClient";
         case State::Downloading: return L"Завантаження Runtime";
+        case State::UpdatingLoader: return L"Оновлення DashClient Loader";
         case State::Installing: return L"Встановлення DashClient";
         case State::Starting: return L"Запуск Minecraft";
         case State::Waiting: return L"Очікування завантаження DashClient";
@@ -787,7 +793,7 @@ private:
             brush_->SetColor(D2D1::ColorF(0.11f, 0.15f, 0.13f));
             target_->DrawLine(D2D1::Point2F(22, 68), D2D1::Point2F(w - 22, 68), brush_.get());
             text(L"DashClient", normal_.get(), D2D1::RectF(54, 24, 270, 48), D2D1::ColorF(.90f, .95f, .92f));
-            text(L"LOADER", small_.get(), D2D1::RectF(143, 27, 280, 48), D2D1::ColorF(.40f, .52f, .46f));
+            text(L"LOADER " + fromUtf8(DASH_LOADER_VERSION), small_.get(), D2D1::RectF(143, 27, 280, 48), D2D1::ColorF(.40f, .52f, .46f));
             brush_->SetColor(D2D1::ColorF(.36f, .80f, .58f));
             target_->DrawLine(D2D1::Point2F(28, 28), D2D1::Point2F(43, 28), brush_.get(), 3);
             target_->DrawLine(D2D1::Point2F(43, 28), D2D1::Point2F(43, 41), brush_.get(), 3);
@@ -927,26 +933,38 @@ private:
                     }
                     if (result->holdInstance() && job != Job::Cleanup && job != Job::CleanupPreview) return;
                     auto provider = [&] {
-                        return bundle_.empty() ? core.discoverLatest() : core.readSignedBundle(bundle_, DASH_LOADER_VERSION,
-                            job == Job::Launch || job == Job::Reinstall);
+                        try { return core.discoverLatest(); }
+                        catch (const CoreError&) {
+                            if (bundle_.empty() || cancelled_.load()) throw;
+                            auto release = core.readSignedBundle(bundle_, DASH_LOADER_VERSION,
+                                job == Job::Launch || job == Job::Reinstall);
+                            result->offlineBundle = true;
+                            return release;
+                        }
                     };
                     if (job == Job::Scan || job == Job::Check) {
-                        int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
-                        if (!result->settings.manualLaunch && !result->settings.javaPath.empty())
-                            result->runtimes = {inspectJavaRuntime(result->settings.javaPath, minimum, 0, [this] { return cancelled_.load(); })};
-                        else result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
                         if (result->selected.recognized) {
                             try { result->installed = core.verifyInstalled(result->selected.directory); }
                             catch (const CoreError&) { result->installed = InstalledRuntime{}; }
                         }
-                    }
-                    if (job == Job::Scan || job == Job::Check) {
                         try {
                             result->release = provider();
                         } catch (const std::exception& error) {
                             if (!bundle_.empty() || job == Job::Check || !result->installed || !result->installed->verified) throw;
                             result->updateWarning = fromUtf8(error.what());
                         }
+                        if (result->release && !result->offlineBundle) {
+                            auto next = core.fetchLoaderUpdate(*result->release, DASH_LOADER_VERSION);
+                            if (next && !cancelled_.load()) {
+                                result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.root);
+                                if (result->restarted) return;
+                            }
+                        }
+                        // A missing or incompatible JVM must not prevent the Loader itself updating.
+                        int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
+                        if (!result->settings.manualLaunch && !result->settings.javaPath.empty())
+                            result->runtimes = {inspectJavaRuntime(result->settings.javaPath, minimum, 0, [this] { return cancelled_.load(); })};
+                        else result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
                     }
                     if ((job == Job::Scan || job == Job::Check) && result->release) {
                         int required = std::max(result->release->requirements.javaMin, result->selected.javaMajor);
@@ -1065,7 +1083,7 @@ private:
     void completed(std::unique_ptr<WorkerResult> result) {
         if (worker_.joinable()) worker_.join();
         busy_ = polling_ = false;
-        if (closing_) { DestroyWindow(window_); return; }
+        if (closing_ || result->restarted) { DestroyWindow(window_); return; }
         const auto pending = deferredCommand_;
         deferredCommand_ = 0;
         const bool controlChanged = result->removed && applyControl(*result);
@@ -1112,8 +1130,8 @@ private:
         refreshState();
         if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити DashClient».";
         if (result->job == Job::Check && result->release) detail_ = L"Доступна версія " + fromUtf8(release_->version) + L". Маніфест релізу перевірено.";
-        if (result->job == Job::Scan && !bundle_.empty() && result->release && state_ == State::Found && processes_.empty())
-            detail_ = L"Локальний комплект " + fromUtf8(release_->version) + L" перевірено. Зберігайте папку SignedRuntime поруч із Loader.";
+        if (result->offlineBundle && result->release && state_ == State::Found && processes_.empty())
+            detail_ = L"Використано перевірений локальний комплект " + fromUtf8(release_->version) + L".";
         if (result->job == Job::Reinstall && result->installed && result->installed->verified)
             detail_ = L"DashClient встановлено повторно. Перевірку JAR пройдено. Тепер можна запустити гру.";
         if (!result->updateWarning.empty()) detail_ = L"Локальний Runtime перевірено. Перевірка нової версії зараз недоступна.";
@@ -1261,6 +1279,8 @@ private:
             std::unique_ptr<OperationProgress> update(reinterpret_cast<OperationProgress*>(lparam));
             progress_ = *update;
             if (update->stage == "fabric") state_ = State::FabricChecking;
+            else if (update->stage == "loader" || (update->stage == "downloading" && update->message == "DashClientLoader.exe"))
+                state_ = State::UpdatingLoader;
             else if (update->stage == "downloading") state_ = State::Downloading;
             else if (update->stage == "installing") state_ = State::Installing;
             else if (update->stage == "launching") state_ = State::Starting;

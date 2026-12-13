@@ -1,4 +1,5 @@
 #include "dash/RuntimeSession.h"
+#include "dash/WindowsPath.h"
 #include "core/RuntimeSecurity.h"
 
 #include <windows.h>
@@ -38,10 +39,11 @@ std::string utf8(const std::wstring& value) {
     return result;
 }
 void noReparse(const fs::path& path) {
-    fs::path current;
-    for (const auto& component : fs::absolute(path).lexically_normal()) {
+    const auto absolute = winpath::absolute(path);
+    auto current = absolute.root_path();
+    for (const auto& component : absolute.relative_path()) {
         current /= component;
-        DWORD attributes = GetFileAttributesW(current.c_str());
+        DWORD attributes = GetFileAttributesW(winpath::io(current).c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES) {
             DWORD error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
@@ -57,13 +59,11 @@ std::wstring finalPath(HANDLE handle) {
     DWORD used = GetFinalPathNameByHandleW(handle, result.data(), count, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!used || used >= count) failure("Cannot canonicalize runtime session path");
     result.resize(used);
-    if (result.rfind(L"\\\\?\\UNC\\", 0) == 0) result = L"\\\\" + result.substr(8);
-    else if (result.rfind(L"\\\\?\\", 0) == 0) result.erase(0, 4);
-    return fs::path(result).lexically_normal().native();
+    return winpath::normal(result).lexically_normal().native();
 }
 fs::path canonicalDirectory(const fs::path& path) {
     noReparse(path);
-    Handle directory(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    Handle directory(CreateFileW(winpath::io(path).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (directory.value == INVALID_HANDLE_VALUE) failure("Cannot open runtime game directory");
     BY_HANDLE_FILE_INFORMATION info{};
@@ -241,8 +241,8 @@ struct RuntimeSession::Impl {
         expected.gameDirectory = canonicalDirectory(expected.gameDirectory);
         auto directory = expected.gameDirectory / L".dash-loader";
         noReparse(directory);
-        if (!CreateDirectoryW(directory.c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS) failure("Cannot create private runtime session directory");
-        Handle directoryHandle(CreateFileW(directory.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        if (!CreateDirectoryW(winpath::io(directory).c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS) failure("Cannot create private runtime session directory");
+        Handle directoryHandle(CreateFileW(winpath::io(directory).c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (directoryHandle.value == INVALID_HANDLE_VALUE) failure("Cannot inspect private runtime session directory");
         requirePrivate(directoryHandle.value, security.sid);
@@ -259,7 +259,7 @@ struct RuntimeSession::Impl {
         std::string bytes = Json{{"schema", 1}, {"application", "DashClientLoader"}, {"sessionId", id}, {"secret", secret},
             {"pipeName", utf8(name)}, {"gameDirectory", utf8(expected.gameDirectory.native())}, {"expiresUnix", expires},
             {"loaderPid", GetCurrentProcessId()}}.dump();
-        Handle file(CreateFileW(intent.c_str(), GENERIC_WRITE | READ_CONTROL, 0, &security.attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Handle file(CreateFileW(winpath::io(intent).c_str(), GENERIC_WRITE | READ_CONTROL, 0, &security.attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (file.value == INVALID_HANDLE_VALUE) failure("Cannot create private runtime launch intent");
         try {
             requirePrivate(file.value, security.sid);
@@ -268,7 +268,7 @@ struct RuntimeSession::Impl {
             intentHash = Core::sha256Bytes(bytes);
         } catch (...) {
             CloseHandle(file.value); file.value = INVALID_HANDLE_VALUE;
-            DeleteFileW(intent.c_str());
+            DeleteFileW(winpath::io(intent).c_str());
             throw;
         }
         SecureZeroMemory(bytes.data(), bytes.size());
@@ -278,10 +278,10 @@ struct RuntimeSession::Impl {
         SecureZeroMemory(secret.data(), secret.size());
     }
     void removeStaleIntent() {
-        DWORD attributes = GetFileAttributesW(intent.c_str());
+        DWORD attributes = GetFileAttributesW(winpath::io(intent).c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return;
         noReparse(intent);
-        Handle file(CreateFileW(intent.c_str(), GENERIC_READ | DELETE | READ_CONTROL, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        Handle file(CreateFileW(winpath::io(intent).c_str(), GENERIC_READ | DELETE | READ_CONTROL, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (file.value == INVALID_HANDLE_VALUE) throw CoreError("Another runtime launch session is active or its intent is unavailable.");
         requirePrivate(file.value, security.sid);
         BY_HANDLE_FILE_INFORMATION info{};
@@ -304,7 +304,7 @@ struct RuntimeSession::Impl {
         if (intentHash.empty()) return;
         try {
             noReparse(intent);
-            Handle file(CreateFileW(intent.c_str(), GENERIC_READ | DELETE | READ_CONTROL, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            Handle file(CreateFileW(winpath::io(intent).c_str(), GENERIC_READ | DELETE | READ_CONTROL, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
             if (file.value == INVALID_HANDLE_VALUE) return;
             requirePrivate(file.value, security.sid);
             BY_HANDLE_FILE_INFORMATION info{};

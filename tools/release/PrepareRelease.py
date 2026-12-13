@@ -41,7 +41,17 @@ def main():
     for name in (runtime["file"], "DashClientLoader.exe"):
         digest = hashlib.file_digest((args.directory / name).open("rb"), "sha256").hexdigest()
         (args.directory / (name + ".sha256")).write_text(digest + "  " + name + "\n", encoding="utf-8")
-    print("Prepared manifest and checksums. Sign and verify before publication.")
+    # Existing Runtime verifiers reject extra fields. Bind a separate EXE
+    # envelope to the exact bytes (including line endings) of this manifest.
+    exe = args.directory / "DashClientLoader.exe"
+    loader = {
+        "schema": 1, "product": "DashClientLoader", "version": args.version, "releaseSequence": args.sequence,
+        "runtimeManifestSha256": hashlib.sha256((args.directory / "dash-release.json").read_bytes()).hexdigest(),
+        "architecture": "x64", "file": exe.name, "size": exe.stat().st_size,
+        "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+    }
+    (args.directory / "dash-loader.json").write_text(json.dumps(loader, indent=2) + "\n", encoding="utf-8")
+    print("Prepared Runtime and Loader manifests and checksums. Sign and verify both before publication.")
 
 if __name__ == "__main__":
     main()

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,6 +55,11 @@ struct Requirements {
     int javaMin = 0;
     int javaMax = 0;
     std::string architecture;
+};
+
+struct LoaderUpdate {
+    fs::path executable;
+    std::string sha256;
 };
 
 struct Release {
@@ -138,6 +144,9 @@ public:
     void saveSettings(const Settings& settings);
 
     Release discoverLatest();
+    Artifact verifyLoaderManifest(const Release& release, const std::string& body,
+                                  const std::string& signature) const;
+    std::optional<LoaderUpdate> fetchLoaderUpdate(const Release& release, const std::string& runningVersion);
     Release readSignedBundle(const fs::path& directory, const std::string& loaderVersion, bool prepareInstall);
     // A detached signature authenticates the exact manifest bytes before JSON is read.
     Release verifyRelease(const std::string& manifestBytes,

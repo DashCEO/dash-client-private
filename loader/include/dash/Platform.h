@@ -78,6 +78,8 @@ struct LaunchRequest {
     std::filesystem::path settingsPath;
     std::uint32_t memoryMiB = 0; // zero selects the current machine's conservative recommendation
     int javaMinimum = 0, javaMaximum = 0; // signed Runtime bounds supplied by the coordinator
+    // CreateProcessW requires a short current directory even on long-path-aware systems.
+    std::filesystem::path bootstrapFallback;
 };
 
 struct LaunchResult {

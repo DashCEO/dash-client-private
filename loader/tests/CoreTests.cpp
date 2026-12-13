@@ -8,6 +8,7 @@
 #include <bcrypt.h>
 #include <wincrypt.h>
 #include "dash/Core.h"
+#include "dash/WindowsPath.h"
 #include "dash/ReleaseTrust.h"
 #include "dash/DisplayLayout.h"
 #include <nlohmann/json.hpp>
@@ -22,6 +23,7 @@
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+namespace wp = dash::winpath;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -32,8 +34,8 @@ void rejects(const std::function<void()>& operation, const char* message) {
     require(rejected, message);
 }
 void write(const fs::path& file, const std::string& text) {
-    fs::create_directories(file.parent_path());
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    wp::create_directories(file.parent_path());
+    std::ofstream output(wp::io(file), std::ios::binary | std::ios::trunc);
     output << text;
     require(output.good(), "test fixture write failed");
 }
@@ -81,16 +83,19 @@ private:
 };
 
 void jar(const fs::path& file, const std::string& version, const std::string& mod = "dash-client") {
-    fs::create_directories(file.parent_path());
     mz_zip_archive archive{};
-    auto path = file.string();
-    require(mz_zip_writer_init_file(&archive, path.c_str(), 0) != 0, "cannot create test jar");
+    require(mz_zip_writer_init_heap(&archive, 0, 0) != 0, "cannot create test jar");
     std::string metadata = Json{{"schemaVersion", 1}, {"id", mod}, {"version", version},
         {"depends", {{"minecraft", "1.21.11"}, {"fabricloader", ">=0.19.5"}, {"java", ">=21"}}}}.dump();
     bool added = mz_zip_writer_add_mem(&archive, "fabric.mod.json", metadata.data(), metadata.size(), MZ_BEST_SPEED) != 0;
-    bool finalized = added && mz_zip_writer_finalize_archive(&archive);
+    void* data = nullptr;
+    size_t size = 0;
+    bool finalized = added && mz_zip_writer_finalize_heap_archive(&archive, &data, &size);
     mz_zip_writer_end(&archive);
     require(finalized, "cannot finalize test jar");
+    std::string bytes(static_cast<const char*>(data), size);
+    mz_free(data);
+    write(file, bytes);
 }
 
 Json manifest(const fs::path& jarPath, const std::string& version, int sequence) {
@@ -101,7 +106,7 @@ Json manifest(const fs::path& jarPath, const std::string& version, int sequence)
         {"requirements", {{"minecraft", "1.21.11"}, {"fabricLoader", "0.19.5"}, {"javaMin", 21}, {"javaMax", 25}, {"architecture", "x64"}}},
         {"runtime", {{"role", "runtime"}, {"file", "dash-client-" + version + ".jar"},
             {"url", "https://github.com/DashCEO/dash-client-private/releases/download/v" + version + "/dash-client-" + version + ".jar"},
-            {"size", fs::file_size(jarPath)}, {"sha256", dash::Core::sha256File(jarPath)}}},
+            {"size", wp::file_size(jarPath)}, {"sha256", dash::Core::sha256File(jarPath)}}},
         {"dependencies", Json::array()}
     };
 }
@@ -138,7 +143,7 @@ void shortPathCleanupRegression(const fs::path& temporary) {
 }
 
 Json readFixture(const fs::path& path) {
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(wp::io(path), std::ios::binary);
     return Json::parse(stream);
 }
 
@@ -342,6 +347,116 @@ void controlTests(const fs::path& temporary, const Signer& signer, const fs::pat
     std::cout << "PASS control, pause, exit wait, offline queue, exclusive lock, signed identity, replay, PID reuse, reinstall, unrelated files\n";
 }
 
+void loaderManifestTests(dash::Core& core, const Signer& signer, const dash::Release& release) {
+    const auto hash = dash::Core::sha256Bytes("fixture loader");
+    const Json manifestData{
+        {"schema", 1}, {"product", "DashClientLoader"}, {"version", release.version},
+        {"releaseSequence", release.sequence}, {"runtimeManifestSha256", release.manifestSha256},
+        {"architecture", "x64"}, {"file", "DashClientLoader.exe"}, {"size", 14}, {"sha256", hash}
+    };
+    const auto body = manifestData.dump(), sig = signer.signature(body);
+    auto artifact = core.verifyLoaderManifest(release, body, sig);
+    require(artifact.role == "loader" && artifact.file == "DashClientLoader.exe" && artifact.size == 14
+        && artifact.sha256 == hash && artifact.url == "https://github.com/DashCEO/dash-client-private/releases/download/v"
+            + release.version + "/DashClientLoader.exe", "wrong signed Loader selection");
+
+    rejects([&] { core.verifyLoaderManifest(release, body + " ", sig); }, "changed Loader manifest accepted");
+    rejects([&] { core.verifyLoaderManifest(release, body, Signer{}.signature(body)); }, "wrong Loader key accepted");
+    auto other = release;
+    other.manifestBytes += " ";
+    rejects([&] { core.verifyLoaderManifest(other, body, sig); }, "unverified Runtime accepted");
+    other.signatureBytes = signer.signature(other.manifestBytes);
+    rejects([&] { core.verifyLoaderManifest(other, body, sig); }, "different signed Runtime with same version accepted");
+    auto rejectField = [&](const char* key, Json value) {
+        auto changed = manifestData;
+        changed[key] = value;
+        auto text = changed.dump();
+        rejects([&] { core.verifyLoaderManifest(release, text, signer.signature(text)); }, key);
+    };
+    rejectField("schema", 2);
+    rejectField("product", "AnotherLoader");
+    rejectField("version", "9.9.9");
+    rejectField("releaseSequence", release.sequence + 1);
+    rejectField("runtimeManifestSha256", hash);
+    rejectField("architecture", "x86");
+    rejectField("file", "../DashClientLoader.exe");
+    rejectField("url", "https://example.invalid/other.exe");
+    rejectField("size", 0);
+    rejectField("size", 64 * 1024 * 1024 + 1);
+    rejectField("sha256", std::string(64, 'z'));
+    require(!core.fetchLoaderUpdate(release, release.version) && !core.fetchLoaderUpdate(release, "9.9.9"),
+        "already current or newer Loader selected for update");
+    std::cout << "PASS Loader signature, Runtime binding, strict release fields and version checks\n";
+}
+
+void longPathRegression(const fs::path& temporary, const Signer& signer) {
+    auto root = wp::canonical(temporary) / L"wide";
+    while (root.native().size() < 350) root /= L"Користувач з довгим ім'ям і пробілами";
+    const auto game = root / L"Профілі гри" / L"Fabric 1.21.11";
+    const auto data = root / L"Локальні дані" / L"DashClient";
+    require(wp::normal(wp::io(game / L"mods" / L"..")) == game / L"", "long path normalization failed");
+    const auto unc = fs::path(LR"(\\host\share)") / std::wstring(120, L'x') / std::wstring(140, L'y');
+    require(wp::io(unc).native().starts_with(LR"(\\?\UNC\host\share\)") && wp::normal(wp::io(unc)) == unc,
+            "UNC path conversion failed");
+    rejects([] { wp::io(LR"(\\?\GLOBALROOT\Device)"); }, "device namespace accepted");
+    std::error_code ec;
+    require(!wp::is_directory(LR"(\\.\Device)", ec) && ec, "invalid probe should report an error");
+
+    dash::Core core(dash::AppPaths::under(data), signer.trust);
+    const auto& paths = core.paths();
+    const auto other = game / L"mods" / L"інший мод.jar";
+    write(other, "unrelated");
+    dash::Settings settings{};
+    settings.instanceDir = wp::io(game);
+    core.saveSettings(settings);
+    require(core.loadSettings().instanceDir == game && wp::canonical(game) == game,
+            "long selection identity changed");
+    auto fixture = [&](const std::string& version, int sequence) {
+        const auto file = root / L"Файли" / ("dash-client-" + version + ".jar");
+        jar(file, version);
+        const auto json = manifest(file, version, sequence).dump();
+        const auto release = core.verifyRelease(json, signer.signature(json));
+        const auto cached = paths.cache / release.runtime.sha256 / release.runtime.file;
+        const auto staged = paths.downloads / (release.runtime.sha256 + ".part");
+        fs::copy_file(wp::io(file), wp::io(staged));
+        require(core.fetchRuntime(release) == cached && !wp::exists(staged), "long download not promoted");
+        require(core.fetchRuntime(release) == cached, "long cache path not reused");
+        return release;
+    };
+    auto first = fixture("1.0.33", 1033);
+    auto second = fixture("1.0.34", 1034);
+    auto cached = core.fetchRuntime(first);
+    require(core.installRuntime(first, cached, game, false).verified, "long path install failed");
+    require(core.installRuntime(first, cached, wp::io(game), false).verified, "extended path reinstall failed");
+    const auto update = core.installRuntime(second, core.fetchRuntime(second), game, false);
+    require(update.verified && update.version == second.version && update.canRollback, "long backup or staging failed");
+    require(core.rollback(game, false).version == first.version && core.verifyInstalled(game).verified,
+            "long path rollback failed");
+    core.ensureControl(game);
+    const auto grant = readFixture(game / L".dash-loader" / L"control.json");
+    write(game / L".dash-loader" / L"pause.json",
+        commandFixture(grant, "pause", GetCurrentProcessId(), processStart(GetCurrentProcess())).dump());
+    const auto events = core.processRuntimeRequests();
+    require(events.size() == 1 && events.front().action == dash::RuntimeAction::Paused && events.front().instanceDir == game,
+            "long-path control identity mismatch");
+
+    auto partial = paths.downloads / L"file.part";
+    write(partial, "owned");
+    write(paths.logs / L"keep.log", "protected");
+    write(paths.root / L"temporary-ownership.json", Json{{"schema", 1}, {"files", {
+        {"downloads/file.part", {{"id", "long-file"}, {"category", "download"}}},
+        {"logs/keep.log", {{"id", "forged"}, {"category", "download"}}},
+        {"../other.part", {{"id", "forged"}, {"category", "download"}}}
+    }}}.dump());
+    auto plan = core.previewCleanup();
+    require(plan.entries.size() == 1 && core.clean(plan).deletedFiles == 1 && !wp::exists(partial)
+        && wp::exists(paths.logs / L"keep.log") && core.verifyInstalled(game).verified
+        && dash::Core::sha256File(other) == dash::Core::sha256Bytes("unrelated"),
+        "long-path cleanup identity or isolation failed");
+    std::cout << "PASS long Unicode profile (" << game.native().size()
+              << " chars), cache, staging, replacement, rollback, IPC, cleanup and UNC conversion\n";
+}
+
 int run() {
     for (unsigned dpi : {96u, 120u, 144u, 192u, 288u}) {
         for (auto desktop : {std::pair{800, 560}, std::pair{1366, 728}, std::pair{1920, 1040}, std::pair{3840, 2100}}) {
@@ -379,6 +494,7 @@ int run() {
     auto second = manifest(two, "1.0.34", 1034);
     auto release = core.verifyRelease(first.dump(), signer.signature(first.dump()));
     require(release.version == "1.0.33", "signed release was not read");
+    loaderManifestTests(core, signer, release);
     require(dash::Core::sha256Bytes("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA256 vector failed");
     auto invalidSignature = signer.signature(first.dump());
     rejects([&] { core.verifyRelease(first.dump() + " ", invalidSignature); }, "modified manifest accepted");
@@ -433,7 +549,9 @@ int run() {
     rejects([&] { core.verifyInstalled(instance); }, "corrupt runtime accepted");
     installed = core.installRuntime(release, one, instance, false);
     require(installed.verified, "repair failed");
-    dash::Settings settings{instance, {}, "uk"};
+    dash::Settings settings{};
+    settings.instanceDir = instance;
+    settings.language = "uk";
     settings.metadataRoot = instance;
     settings.javaPath = temporary / L"java fixture.exe";
     write(settings.javaPath, "settings identity fixture, never executed");
@@ -490,12 +608,14 @@ int run() {
     require(core.verifyInstalled(instance).verified, "cleanup damaged installed runtime");
     shortPathCleanupRegression(temporary);
     controlTests(temporary, signer, one);
+    longPathRegression(temporary, signer);
     write(paths.root / "trusted-release-state.json", Json{{"schema", 1}, {"sequence", 9999},
         {"version", "9.9.9"}, {"manifestSha256", std::string(64, 'a')}}.dump());
     rejects([&] { core.installRuntime(release, one, instance, false); }, "older signed release bypassed anti-replay state");
 
     std::cout << "PASS core crypto, strict manifests, JAR identity, install/idempotency/update/rollback/repair/interrupted recovery, settings, cleanup ownership/identity/active files, anti-replay\n";
-    std::cout << "Fixture directory: " << temporary.string() << "\n";
+    const auto fixtureUtf8 = temporary.u8string();
+    std::cout << "Fixture directory: " << reinterpret_cast<const char*>(fixtureUtf8.c_str()) << "\n";
     // Preserve test output for audit. Only the test runner owns this temporary directory.
     return 0;
 }

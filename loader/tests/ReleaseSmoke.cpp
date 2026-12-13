@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <dash/Core.h>
+#include <dash/WindowsPath.h>
 #include <dash/ReleaseTrust.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -32,13 +33,23 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directories(root);
         dash::Core core(dash::AppPaths::under(root / L"Loader"), dash::releaseTrustStore());
         auto release = core.verifyRelease(read(releaseDir / L"dash-release.json"), read(releaseDir / L"dash-release.sig.json"));
+        if (fs::exists(releaseDir / L"dash-loader.json") || fs::exists(releaseDir / L"dash-loader.sig.json")) {
+            const auto loader = core.verifyLoaderManifest(release, read(releaseDir / L"dash-loader.json"),
+                                                        read(releaseDir / L"dash-loader.sig.json"));
+            const auto exe = releaseDir / loader.file;
+            if (fs::file_size(exe) != loader.size || dash::Core::sha256File(exe) != loader.sha256)
+                throw std::runtime_error("Loader integrity check failed");
+            if (core.fetchLoaderUpdate(release, release.version))
+                throw std::runtime_error("Same-version Loader update requested");
+            std::cout << "PASS Loader manifest signature, binding, size, SHA-256 and same-version check\n";
+        }
         for (const auto& artifact : release.dependencies) {
             fs::path source = releaseDir / artifact.file;
             if (fs::file_size(source) != artifact.size || dash::Core::sha256File(source) != artifact.sha256)
                 throw std::runtime_error("Dependency integrity check failed");
             auto destination = core.paths().cache / artifact.sha256 / artifact.file;
-            fs::create_directories(destination.parent_path());
-            fs::copy_file(source, destination);
+            dash::winpath::create_directories(destination.parent_path());
+            fs::copy_file(dash::winpath::io(source), dash::winpath::io(destination));
         }
         auto instance = root / L"Minecraft-instance";
         fs::create_directories(instance / L"mods");

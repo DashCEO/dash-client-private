@@ -1,4 +1,5 @@
 #include "dash/Core.h"
+#include "dash/WindowsPath.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -80,11 +81,11 @@ std::string utf8(const std::wstring& value) {
 }
 
 void noReparse(const fs::path& path) {
-    fs::path absolute = fs::absolute(path).lexically_normal();
-    fs::path current;
-    for (const auto& part : absolute) {
+    fs::path absolute = winpath::absolute(path);
+    fs::path current = absolute.root_path();
+    for (const auto& part : absolute.relative_path()) {
         current /= part;
-        DWORD attributes = GetFileAttributesW(current.c_str());
+        DWORD attributes = GetFileAttributesW(winpath::io(current).c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES) {
             DWORD error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
@@ -99,8 +100,8 @@ bool sameComponent(const fs::path& left, const fs::path& right) {
 }
 
 bool beneath(const fs::path& root, const fs::path& candidate) {
-    auto a = fs::absolute(root).lexically_normal();
-    auto b = fs::absolute(candidate).lexically_normal();
+    auto a = winpath::absolute(root);
+    auto b = winpath::absolute(candidate);
     auto it = b.begin();
     for (const auto& part : a) {
         if (it == b.end() || !sameComponent(part, *it)) return false;
@@ -124,10 +125,10 @@ fs::path ownedPath(const fs::path& root, const fs::path& relative) {
 
 std::string readBounded(const fs::path& path, std::uint64_t limit) {
     noReparse(path);
-    if (!fs::is_regular_file(path) || fs::file_size(path) > limit) throw CoreError("Missing or oversized metadata file.");
-    std::ifstream stream(path, std::ios::binary);
+    if (!winpath::is_regular_file(path) || winpath::file_size(path) > limit) throw CoreError("Missing or oversized metadata file.");
+    std::ifstream stream(winpath::io(path), std::ios::binary);
     if (!stream) throw CoreError("Cannot open metadata file.");
-    std::string data(static_cast<std::size_t>(fs::file_size(path)), '\0');
+    std::string data(static_cast<std::size_t>(winpath::file_size(path)), '\0');
     stream.read(data.data(), static_cast<std::streamsize>(data.size()));
     if (stream.gcount() != static_cast<std::streamsize>(data.size()) || stream.bad())
         throw CoreError("Cannot read metadata file.");
@@ -267,7 +268,7 @@ std::string randomId() {
 class Lock {
 public:
     explicit Lock(const fs::path& root) {
-        std::wstring name = L"Local\\DashClient-" + wide(Core::sha256Bytes(utf8(fs::absolute(root).lexically_normal().native())));
+        std::wstring name = L"Local\\DashClient-" + wide(Core::sha256Bytes(utf8(winpath::absolute(root).native())));
         mutex_ = CreateMutexW(nullptr, FALSE, name.c_str());
         if (!mutex_) winError("Cannot create installation lock");
         DWORD wait = WaitForSingleObject(mutex_, 0);
@@ -284,9 +285,9 @@ private:
 
 void writeAtomic(const fs::path& path, const std::string& data, SECURITY_ATTRIBUTES* security = nullptr) {
     noReparse(path);
-    fs::create_directories(path.parent_path());
+    winpath::create_directories(path.parent_path());
     fs::path temp = path.parent_path() / (L".dash-state-" + wide(randomId()) + L".tmp");
-    WinHandle file(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    WinHandle file(CreateFileW(winpath::io(temp).c_str(), GENERIC_WRITE, 0, security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot create metadata staging file");
     try {
         std::size_t offset = 0;
@@ -301,17 +302,17 @@ void writeAtomic(const fs::path& path, const std::string& data, SECURITY_ATTRIBU
         CloseHandle(file.value);
         file.value = INVALID_HANDLE_VALUE;
         noReparse(path);
-        if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(winpath::io(temp).c_str(), winpath::io(path).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             winError("Cannot commit metadata");
     } catch (...) {
         if (file.value != INVALID_HANDLE_VALUE) { CloseHandle(file.value); file.value = INVALID_HANDLE_VALUE; }
-        DeleteFileW(temp.c_str());
+        DeleteFileW(winpath::io(temp).c_str());
         throw;
     }
 }
 
 Json readOrEmpty(const fs::path& path) {
-    if (!fs::exists(path)) return Json::object();
+    if (!winpath::exists(path)) return Json::object();
     return parseJson(readBounded(path, MetadataLimit));
 }
 
@@ -321,7 +322,7 @@ void saveInstallation(const fs::path& path, const Json& record) {
 }
 
 std::string pathKey(const fs::path& path) {
-    std::wstring normalized = fs::absolute(path).lexically_normal().native();
+    std::wstring normalized = winpath::absolute(path).native();
     std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     return Core::sha256Bytes(utf8(normalized));
 }
@@ -329,7 +330,7 @@ std::string pathKey(const fs::path& path) {
 void log(const AppPaths& paths, const std::string& event) {
     try {
         noReparse(paths.logs / L"loader.log");
-        std::ofstream stream(paths.logs / L"loader.log", std::ios::app);
+        std::ofstream stream(winpath::io(paths.logs / L"loader.log"), std::ios::app);
         auto seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         stream << seconds << " " << event << "\n";
     } catch (...) {}
@@ -352,18 +353,19 @@ void verifyHandlePath(HANDLE file, const fs::path& expected) {
     DWORD used = GetFinalPathNameByHandleW(file, finalPath.data(), count, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!used || used >= count) winError("Cannot resolve opened file identity");
     finalPath.resize(used);
-    if (finalPath.rfind(L"\\\\?\\", 0) == 0) finalPath.erase(0, 4);
+    finalPath = winpath::normal(finalPath).native();
     // GetFinalPathNameByHandle expands DOS 8.3 aliases. Expand the expected
     // ownership path too, otherwise e.g. RUNNER~1 in TEMP is a false mismatch.
     // This does not resolve links: the checks before and after still reject
     // every reparse component, and the actual opened handle remains decisive.
-    auto absolute = fs::absolute(expected).lexically_normal().native();
+    auto absolute = winpath::io(expected);
     DWORD longCount = GetLongPathNameW(absolute.c_str(), nullptr, 0);
     if (!longCount || longCount > 32768) winError("Cannot resolve owned file path");
     std::wstring longExpected(longCount, L'\0');
     DWORD longUsed = GetLongPathNameW(absolute.c_str(), longExpected.data(), longCount);
     if (!longUsed || longUsed >= longCount) winError("Cannot resolve owned file path");
     longExpected.resize(longUsed);
+    longExpected = winpath::normal(longExpected).native();
     if (_wcsicmp(finalPath.c_str(), longExpected.c_str()) != 0)
         throw CoreError("Opened file resolves outside its expected ownership path.");
     BY_HANDLE_FILE_INFORMATION identity{};
@@ -379,7 +381,7 @@ void ownTemp(const AppPaths& paths, const fs::path& path, const std::string& cat
     if (!state.empty() && (!state.contains("schema") || state["schema"] != 1 || !state.contains("files") || !state["files"].is_object()))
         throw CoreError("Invalid temporary-file registry.");
     if (state.empty()) state = Json{{"schema", 1}, {"files", Json::object()}};
-    auto relative = utf8(fs::relative(path, paths.root).generic_wstring());
+    auto relative = utf8(path.lexically_relative(paths.root).generic_wstring());
     state["files"][relative] = Json{{"id", id}, {"category", category}};
     writeAtomic(paths.root / L"temporary-ownership.json", state.dump(2));
 }
@@ -387,7 +389,7 @@ void ownTemp(const AppPaths& paths, const fs::path& path, const std::string& cat
 void disownTemp(const AppPaths& paths, const fs::path& path) {
     auto state = readOrEmpty(paths.root / L"temporary-ownership.json");
     if (state.empty()) return;
-    auto relative = utf8(fs::relative(path, paths.root).generic_wstring());
+    auto relative = utf8(path.lexically_relative(paths.root).generic_wstring());
     state.at("files").erase(relative);
     writeAtomic(paths.root / L"temporary-ownership.json", state.dump(2));
 }
@@ -623,8 +625,8 @@ fs::path installationRecord(const AppPaths& paths, const fs::path& instance) {
 
 fs::path canonicalInstance(const fs::path& instance) {
     noReparse(instance);
-    if (!fs::is_directory(instance)) throw CoreError("Selected Minecraft directory does not exist.");
-    auto canonical = fs::canonical(instance);
+    if (!winpath::is_directory(instance)) throw CoreError("Selected Minecraft directory does not exist.");
+    auto canonical = winpath::canonical(instance);
     if (canonical == canonical.root_path()) throw CoreError("Select a Minecraft instance, not a drive root.");
     noReparse(canonical / L"mods");
     return canonical;
@@ -634,13 +636,13 @@ void atomicCopy(const fs::path& source, const fs::path& destination, const std::
                 bool replace = true, const std::function<void(HANDLE, const fs::path&)>& beforeCommit = {}) {
     noReparse(source);
     noReparse(destination);
-    if (!fs::is_regular_file(source) || fs::file_size(source) != bytes || Core::sha256File(source) != hash)
+    if (!winpath::is_regular_file(source) || winpath::file_size(source) != bytes || Core::sha256File(source) != hash)
         throw CoreError("Source artifact failed its final integrity check.");
-    fs::create_directories(destination.parent_path());
+    winpath::create_directories(destination.parent_path());
     fs::path temp = destination.parent_path() / (L".dash-install-" + wide(randomId()) + L".part");
     try {
-        if (!CopyFileW(source.c_str(), temp.c_str(), TRUE)) winError("Cannot stage installed component");
-        WinHandle staged(CreateFileW(temp.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!CopyFileW(winpath::io(source).c_str(), winpath::io(temp).c_str(), TRUE)) winError("Cannot stage installed component");
+        WinHandle staged(CreateFileW(winpath::io(temp).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (staged.value == INVALID_HANDLE_VALUE) winError("Cannot lock staged component");
         LARGE_INTEGER length{};
         if (!GetFileSizeEx(staged.value, &length) || static_cast<std::uint64_t>(length.QuadPart) != bytes || hashHandle(staged.value) != hash)
@@ -650,16 +652,16 @@ void atomicCopy(const fs::path& source, const fs::path& destination, const std::
         CloseHandle(staged.value);
         staged.value = INVALID_HANDLE_VALUE;
         noReparse(destination);
-        if (!MoveFileExW(temp.c_str(), destination.c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(winpath::io(temp).c_str(), winpath::io(destination).c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
             winError("Cannot replace installed component; close Minecraft and try again");
     } catch (...) {
-        DeleteFileW(temp.c_str());
+        DeleteFileW(winpath::io(temp).c_str());
         throw;
     }
 }
 
 bool availableExclusive(const fs::path& path) {
-    WinHandle handle(CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+    WinHandle handle(CreateFileW(winpath::io(path).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL, nullptr));
     return handle.value != INVALID_HANDLE_VALUE;
 }
@@ -667,7 +669,7 @@ bool availableExclusive(const fs::path& path) {
 } // namespace
 
 AppPaths AppPaths::under(const fs::path& path) {
-    auto root = fs::absolute(path).lexically_normal();
+    auto root = winpath::absolute(path);
     if (root == root.root_path()) throw CoreError("DashClient data directory cannot be a drive root.");
     noReparse(root);
     return {root, root / L"downloads", root / L"cache", root / L"staging", root / L"backups", root / L"logs", root / L"manifests"};
@@ -677,7 +679,7 @@ Core::Core(AppPaths paths, TrustStore trustedKeys, ProgressCallback progress, Ca
     : paths_(std::move(paths)), trustedKeys_(std::move(trustedKeys)), progress_(std::move(progress)), cancellation_(std::move(cancellation)) {
     for (const auto& path : {paths_.root, paths_.downloads, paths_.cache, paths_.staging, paths_.backups, paths_.logs, paths_.manifests, paths_.root / L"temp", paths_.root / L"installations"}) {
         noReparse(path);
-        fs::create_directories(path);
+        winpath::create_directories(path);
     }
 }
 
@@ -698,12 +700,12 @@ Settings Core::loadSettings() const {
     fields(data, {"schema", "instanceDir", "launcherPath", "language", "metadataRoot", "versionId", "javaPath", "memoryMiB", "manualLaunch"});
     if (integerField(data, "schema", 1) != 1) throw CoreError("Unsupported loader settings version.");
     Settings settings;
-    if (data.contains("instanceDir") && data["instanceDir"].is_string()) settings.instanceDir = fs::path(wide(data["instanceDir"].get<std::string>()));
-    if (data.contains("launcherPath") && data["launcherPath"].is_string()) settings.launcherPath = fs::path(wide(data["launcherPath"].get<std::string>()));
+    if (data.contains("instanceDir") && data["instanceDir"].is_string()) settings.instanceDir = winpath::normal(wide(data["instanceDir"].get<std::string>()));
+    if (data.contains("launcherPath") && data["launcherPath"].is_string()) settings.launcherPath = winpath::normal(wide(data["launcherPath"].get<std::string>()));
     if (data.contains("language")) settings.language = textField(data, "language", 8);
-    if (data.contains("metadataRoot") && data["metadataRoot"].is_string()) settings.metadataRoot = fs::path(wide(data["metadataRoot"].get<std::string>()));
+    if (data.contains("metadataRoot") && data["metadataRoot"].is_string()) settings.metadataRoot = winpath::normal(wide(data["metadataRoot"].get<std::string>()));
     if (data.contains("versionId") && data["versionId"].is_string()) settings.versionId = data["versionId"].get<std::string>();
-    if (data.contains("javaPath") && data["javaPath"] != "") settings.javaPath = fs::path(wide(textField(data, "javaPath", 32768)));
+    if (data.contains("javaPath") && data["javaPath"] != "") settings.javaPath = winpath::normal(wide(textField(data, "javaPath", 32768)));
     if (data.contains("memoryMiB")) settings.memoryMiB = static_cast<std::uint32_t>(integerField(data, "memoryMiB", 1048576));
     if (data.contains("manualLaunch")) {
         if (!data["manualLaunch"].is_boolean()) throw CoreError("Invalid manual-launch setting.");
@@ -720,21 +722,22 @@ void Core::saveSettings(const Settings& settings) {
     if (settings.memoryMiB > 1048576) throw CoreError("Invalid Java memory allocation.");
     if (!settings.javaPath.empty()) {
         noReparse(settings.javaPath);
-        if (!settings.javaPath.is_absolute() || !fs::is_regular_file(settings.javaPath))
+        if (!settings.javaPath.is_absolute() || !winpath::is_regular_file(settings.javaPath))
             throw CoreError("Select an existing absolute Java executable path or use automatic detection.");
     }
     if (settings.versionId.size() > 160 || settings.versionId.find_first_of("/\\:\r\n") != std::string::npos
             || settings.versionId.find("..") != std::string::npos) throw CoreError("Invalid exact Minecraft profile ID.");
     if (!settings.launcherPath.empty()) {
         noReparse(settings.launcherPath);
-        if (!fs::is_regular_file(settings.launcherPath) || _wcsicmp(settings.launcherPath.extension().c_str(), L".exe") != 0)
+        if (!winpath::is_regular_file(settings.launcherPath) || _wcsicmp(settings.launcherPath.extension().c_str(), L".exe") != 0)
             throw CoreError("Select an existing launcher EXE.");
     }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") throw CoreError("Unsupported interface language.");
-    writeAtomic(paths_.root / L"settings.json", Json{{"schema", 1}, {"instanceDir", utf8(settings.instanceDir.native())},
-        {"launcherPath", utf8(settings.launcherPath.native())}, {"language", settings.language},
-        {"metadataRoot", utf8(settings.metadataRoot.native())}, {"versionId", settings.versionId},
-        {"javaPath", utf8(settings.javaPath.native())}, {"memoryMiB", settings.memoryMiB}, {"manualLaunch", settings.manualLaunch}}.dump(2));
+    auto encodePath = [](const fs::path& path) { return utf8(winpath::normal(path).native()); };
+    writeAtomic(paths_.root / L"settings.json", Json{{"schema", 1}, {"instanceDir", encodePath(settings.instanceDir)},
+        {"launcherPath", encodePath(settings.launcherPath)}, {"language", settings.language},
+        {"metadataRoot", encodePath(settings.metadataRoot)}, {"versionId", settings.versionId},
+        {"javaPath", encodePath(settings.javaPath)}, {"memoryMiB", settings.memoryMiB}, {"manualLaunch", settings.manualLaunch}}.dump(2));
 }
 
 Release Core::verifyRelease(const std::string& manifestBytes, const std::string& signatureBytes) const {
@@ -779,6 +782,60 @@ Release Core::verifyReleaseImpl(const std::string& manifestBytes, const std::str
     release.signatureBytes = signatureBytes;
     release.manifestSha256 = sha256Bytes(manifestBytes);
     return release;
+}
+
+// Loader metadata is detached so existing clients can continue to validate
+// the strict v1 Runtime schema. Both signatures must refer to the same release.
+Artifact Core::verifyLoaderManifest(const Release& input, const std::string& body,
+                                    const std::string& signature) const {
+    const auto release = verifyRelease(input.manifestBytes, input.signatureBytes);
+    if (body.size() > 16384 || signature.size() > 8192)
+        throw CoreError("Loader metadata exceeds the allowed size.");
+    verifySignature(body, signature, trustedKeys_);
+    const auto manifest = parseJson(body, 16384);
+    fields(manifest, {"schema", "product", "version", "releaseSequence", "runtimeManifestSha256",
+                      "architecture", "file", "size", "sha256"});
+    if (integerField(manifest, "schema", 1) != 1 ||
+        textField(manifest, "product", 64) != "DashClientLoader" ||
+        textField(manifest, "version", 32) != release.version ||
+        integerField(manifest, "releaseSequence", UINT64_MAX) != release.sequence ||
+        textField(manifest, "runtimeManifestSha256", 64) != release.manifestSha256 ||
+        textField(manifest, "architecture", 8) != "x64" ||
+        textField(manifest, "file", 64) != "DashClientLoader.exe")
+        throw CoreError("The signed Loader does not match this Runtime release.");
+    Artifact artifact;
+    artifact.role = "loader";
+    artifact.file = "DashClientLoader.exe";
+    artifact.size = integerField(manifest, "size", 64ULL * 1024 * 1024);
+    artifact.sha256 = textField(manifest, "sha256", 64);
+    if (!artifact.size || !validHash(artifact.sha256)) throw CoreError("Invalid signed Loader artifact.");
+    artifact.url = "https://github.com/" + std::string(Repository) + "/releases/download/v"
+        + release.version + "/" + artifact.file;
+    return artifact;
+}
+
+std::optional<LoaderUpdate> Core::fetchLoaderUpdate(const Release& input, const std::string& runningVersion) {
+    Lock lock(paths_.root);
+    const auto release = verifyRelease(input.manifestBytes, input.signatureBytes);
+    if (versionParts(release.version) <= versionParts(runningVersion)) return std::nullopt;
+    // discoverLatest pinned the authenticated Runtime first. Refuse to mix two
+    // releases if another Loader has advanced the local update state meanwhile.
+    auto pin = readOrEmpty(paths_.root / L"trusted-release-state.json");
+    if (release.sequence != pinnedSequence(paths_) ||
+        textField(pin, "manifestSha256", 64) != release.manifestSha256)
+        throw CoreError("The active release changed. Please check again.");
+    checkCancelled();
+    report("loader", "Перевіряю підпис DashClient Loader " + release.version + ".");
+    const auto base = "https://github.com/" + std::string(Repository) + "/releases/download/v" + release.version + "/";
+    auto body = getBytes(base + "dash-loader.json", 16384);
+    checkCancelled();
+    auto signature = getBytes(base + "dash-loader.sig.json", 8192);
+    auto artifact = verifyLoaderManifest(release, body, signature);
+    auto path = fetchArtifact(artifact);
+    checkCancelled();
+    if (sha256File(path) != artifact.sha256) throw CoreError("Loader SHA-256 mismatch.");
+    report("loader", "Встановлюю перевірене оновлення. Loader перезапуститься.");
+    return LoaderUpdate{path, artifact.sha256};
 }
 
 Release Core::discoverLatest() {
@@ -840,9 +897,9 @@ Release Core::readSignedBundle(const fs::path& directory, const std::string& loa
         checkCancelled();
         auto source = ownedPath(directory, wide(artifact.file));
         auto cache = ownedPath(paths_.cache, fs::path(wide(artifact.sha256)) / wide(artifact.file));
-        if (!fs::is_regular_file(source) || fs::file_size(source) != artifact.size || sha256File(source) != artifact.sha256)
+        if (!winpath::is_regular_file(source) || winpath::file_size(source) != artifact.size || sha256File(source) != artifact.sha256)
             throw CoreError("Перевірка SHA-256 локального компонента не пройдена.");
-        if (prepareInstall && (!fs::is_regular_file(cache) || fs::file_size(cache) != artifact.size || sha256File(cache) != artifact.sha256))
+        if (prepareInstall && (!winpath::is_regular_file(cache) || winpath::file_size(cache) != artifact.size || sha256File(cache) != artifact.sha256))
             atomicCopy(source, cache, artifact.sha256, artifact.size);
     };
     stage(release.runtime);
@@ -872,7 +929,7 @@ std::string Core::sha256Bytes(const std::string& bytes) {
 
 std::string Core::sha256File(const fs::path& path) {
     noReparse(path);
-    WinHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    WinHandle file(CreateFileW(winpath::io(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot hash file");
     return hashHandle(file.value);
 }
@@ -880,7 +937,7 @@ std::string Core::sha256File(const fs::path& path) {
 std::string Core::inspectJar(const fs::path& path, const std::string& expectedModId, const std::string& expectedVersion) {
     noReparse(path);
     FILE* input = nullptr;
-    if (_wfopen_s(&input, path.c_str(), L"rb") != 0 || !input) throw CoreError("Cannot read JAR.");
+    if (_wfopen_s(&input, winpath::io(path).c_str(), L"rb") != 0 || !input) throw CoreError("Cannot read JAR.");
     mz_zip_archive archive{};
     bool opened = mz_zip_reader_init_cfile(&archive, input, 0, 0) != 0;
     if (!opened) { fclose(input); throw CoreError("Invalid JAR archive."); }
@@ -921,21 +978,21 @@ fs::path Core::fetchArtifact(const Artifact& artifact) {
     fs::path directory = paths_.cache / wide(artifact.sha256);
     fs::path target = directory / wide(artifact.file);
     noReparse(target);
-    fs::create_directories(directory);
-    if (fs::is_regular_file(target) && fs::file_size(target) == artifact.size && sha256File(target) == artifact.sha256)
+    winpath::create_directories(directory);
+    if (winpath::is_regular_file(target) && winpath::file_size(target) == artifact.size && sha256File(target) == artifact.sha256)
         return target;
     fs::path partial = paths_.downloads / (wide(artifact.sha256) + L".part");
     ownTemp(paths_, partial, "download", artifact.sha256);
     noReparse(partial);
-    std::uint64_t offset = fs::is_regular_file(partial) ? fs::file_size(partial) : 0;
-    if (offset > artifact.size) { DeleteFileW(partial.c_str()); offset = 0; }
+    std::uint64_t offset = winpath::is_regular_file(partial) ? winpath::file_size(partial) : 0;
+    if (offset > artifact.size) { DeleteFileW(winpath::io(partial).c_str()); offset = 0; }
     if (offset == artifact.size) {
         if (sha256File(partial) == artifact.sha256) {
-            if (!MoveFileExW(partial.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) winError("Cannot commit downloaded runtime");
+            if (!MoveFileExW(winpath::io(partial).c_str(), winpath::io(target).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) winError("Cannot commit downloaded runtime");
             disownTemp(paths_, partial);
             return target;
         }
-        DeleteFileW(partial.c_str());
+        DeleteFileW(winpath::io(partial).c_str());
         offset = 0;
     }
     std::wstring headers;
@@ -950,7 +1007,7 @@ fs::path Core::fetchArtifact(const Artifact& artifact) {
     } else {
         throw CoreError("Download server returned HTTP " + std::to_string(response.status) + ".");
     }
-    WinHandle output(CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, offset ? OPEN_EXISTING : CREATE_ALWAYS,
+    WinHandle output(CreateFileW(winpath::io(partial).c_str(), GENERIC_WRITE, 0, nullptr, offset ? OPEN_EXISTING : CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, nullptr));
     if (output.value == INVALID_HANDLE_VALUE) winError("Cannot open partial download");
     LARGE_INTEGER position{}; position.QuadPart = static_cast<LONGLONG>(offset);
@@ -970,7 +1027,7 @@ fs::path Core::fetchArtifact(const Artifact& artifact) {
     if (!FlushFileBuffers(output.value)) winError("Cannot flush downloaded component");
     CloseHandle(output.value); output.value = INVALID_HANDLE_VALUE;
     if (total != artifact.size || sha256File(partial) != artifact.sha256) throw CoreError("Downloaded component failed SHA-256 or size verification.");
-    if (!MoveFileExW(partial.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) winError("Cannot commit downloaded component");
+    if (!MoveFileExW(winpath::io(partial).c_str(), winpath::io(target).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) winError("Cannot commit downloaded component");
     disownTemp(paths_, partial);
     return target;
 }
@@ -1031,7 +1088,7 @@ void validateStoredFiles(const fs::path& instance, const Json& state, const Rele
     validateStoredShape(state, release);
     for (const auto& entry : state["files"]) {
         auto file = ownedPath(instance / L"mods", wide(textField(entry, "file", 170)));
-        if (!fs::is_regular_file(file) || fs::file_size(file) != integerField(entry, "size", ArtifactLimit)
+        if (!winpath::is_regular_file(file) || winpath::file_size(file) != integerField(entry, "size", ArtifactLimit)
             || Core::sha256File(file) != textField(entry, "sha256", 64))
             throw CoreError("Installed component is missing or modified. Use Install to repair it.");
     }
@@ -1082,7 +1139,7 @@ void validateRecoveryRows(const AppPaths& paths, const fs::path& instance, const
 
 void checkedDelete(const fs::path& file, const std::string& hash) {
     noReparse(file);
-    WinHandle handle(CreateFileW(file.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+    WinHandle handle(CreateFileW(winpath::io(file).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (handle.value == INVALID_HANDLE_VALUE) winError("Component is active; close Minecraft before changing it");
     if (hashHandle(handle.value) != hash) throw CoreError("Component changed during installation.");
@@ -1098,9 +1155,9 @@ struct PrivateMailbox {
 
     explicit PrivateMailbox(const fs::path& instance) {
         auto path = ownedPath(instance, L".dash-loader");
-        if (!CreateDirectoryW(path.c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS)
+        if (!CreateDirectoryW(winpath::io(path).c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS)
             winError("Cannot create Runtime control directory");
-        directory.value = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+        directory.value = CreateFileW(winpath::io(path).c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (directory.value == INVALID_HANDLE_VALUE) winError("Cannot inspect Runtime control directory");
@@ -1110,14 +1167,14 @@ struct PrivateMailbox {
 };
 
 bool hasRemoval(const Json& record, const fs::path& instance) {
-    return record.contains("removal") || fs::exists(ownedPath(instance, L".dash-loader/remove.json"));
+    return record.contains("removal") || winpath::exists(ownedPath(instance, L".dash-loader/remove.json"));
 }
 
 void requireAvailable(const Json& record, const fs::path& instance, bool explicitReinstall = false) {
     if (hasRemoval(record, instance)) throw CoreError("Finish the queued DashClient removal before launching or updating.");
     if (record.value("removed", false)) {
         if (!explicitReinstall) throw CoreError("DashClient was removed. Select Reinstall to install it again.");
-        if (fs::exists(ownedPath(instance, L"mods/dash-client.jar")) && record.at("pending").is_null())
+        if (winpath::exists(ownedPath(instance, L"mods/dash-client.jar")) && record.at("pending").is_null())
             throw CoreError("A file now occupies the removed DashClient path. It will not be overwritten.");
     }
 }
@@ -1136,7 +1193,7 @@ Json fileIdentity(HANDLE jar, const fs::path& path) {
 
 void bindControl(Json& record, const fs::path& instance, const Release& release) {
     auto jar = ownedPath(instance, L"mods/dash-client.jar");
-    WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+    WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot verify Runtime control ownership");
     auto identity = fileIdentity(file.value, jar);
@@ -1162,7 +1219,7 @@ void validateGrant(const Json& grant, const Release& release) {
 // Keep the command handle locked until acknowledgement, so a newer request
 // can never accidentally be consumed using the previous command's filename.
 Json readCommand(WinHandle& file, const fs::path& path) {
-    file.value = CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr,
+    file.value = CreateFileW(winpath::io(path).c_str(), GENERIC_READ | DELETE, 0, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot inspect pending Runtime command");
     verifyHandlePath(file.value, path);
@@ -1270,7 +1327,7 @@ void Core::ensureControl(const fs::path& selected) {
         const auto& control = record.at("control");
         validateGrant(control.at("grant"), release);
         auto jar = ownedPath(instance, L"mods/dash-client.jar");
-        WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (file.value == INVALID_HANDLE_VALUE || fileIdentity(file.value, jar) != control.at("identity"))
             throw CoreError("The managed DashClient JAR was replaced outside Loader.");
@@ -1282,19 +1339,19 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
     Lock lock(paths_.root);
     std::vector<RuntimeActionResult> results;
     auto registry = ownedPath(paths_.root, L"installations");
-    if (!fs::exists(registry)) return results;
-    for (const auto& entry : fs::directory_iterator(registry)) {
+    if (!winpath::exists(registry)) return results;
+    for (const auto& entry : fs::directory_iterator(winpath::io(registry))) {
         if (entry.path().extension() != L".json" || !validHash(utf8(entry.path().stem().native()))) continue;
         fs::path instance;
         try {
             auto record = parseJson(readBounded(entry.path(), MetadataLimit));
             auto stored = fs::path(wide(textField(record, "instance", 32768)));
-            if (!stored.is_absolute() || !sameComponent(entry.path(), installationRecord(paths_, stored)))
+            if (!stored.is_absolute() || !sameComponent(winpath::normal(entry.path()), installationRecord(paths_, stored)))
                 throw CoreError("Control record does not match the registered instance.");
             instance = stored;
             auto pausePath = ownedPath(instance, L".dash-loader/pause.json");
             auto removePath = ownedPath(instance, L".dash-loader/remove.json");
-            bool pause = fs::exists(pausePath), remove = fs::exists(removePath);
+            bool pause = winpath::exists(pausePath), remove = winpath::exists(removePath);
             if (!pause && !remove && !record.contains("removal")) continue;
             if (canonicalInstance(instance) != instance) throw CoreError("The registered game directory changed.");
             Lock instanceLock(instance);
@@ -1330,8 +1387,8 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             const auto jar = ownedPath(instance, L"mods/dash-client.jar");
             // Only a durable, already verified deletion journal may account for
             // an absent file after an interrupted operation.
-            if (!record.contains("removal") || fs::exists(jar)) {
-                WinHandle file(CreateFileW(jar.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+            if (!record.contains("removal") || winpath::exists(jar)) {
+                WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
                 if (file.value == INVALID_HANDLE_VALUE) {
                     auto error = GetLastError();
@@ -1348,7 +1405,7 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
                 verifyHandlePath(file.value, jar);
                 disposeHandle(file.value);
             }
-            if (fs::exists(jar)) throw CoreError("DashClient removal could not be verified.");
+            if (winpath::exists(jar)) throw CoreError("DashClient removal could not be verified.");
             if (remove) disposeHandle(command.value);
             record.erase("removal");
             record.erase("control");
@@ -1369,7 +1426,7 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     InstalledRuntime result;
     result.instanceDir = instance;
     result.runtimePath = instance / L"mods" / L"dash-client.jar";
-    result.present = fs::is_regular_file(result.runtimePath);
+    result.present = winpath::is_regular_file(result.runtimePath);
     auto record = loadInstallation(paths_, instance);
     if (record.value("removed", false)) {
         result.message = "DashClient was removed. Select Reinstall to install it again.";
@@ -1405,7 +1462,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
     if (!trustedState.empty() && release.sequence == trustedState.at("sequence").get<std::uint64_t>()
         && release.manifestSha256 != trustedState.at("manifestSha256").get<std::string>())
         throw CoreError("A release sequence was reused with different metadata.");
-    if (!fs::is_regular_file(cachedJar) || fs::file_size(cachedJar) != release.runtime.size || sha256File(cachedJar) != release.runtime.sha256)
+    if (!winpath::is_regular_file(cachedJar) || winpath::file_size(cachedJar) != release.runtime.size || sha256File(cachedJar) != release.runtime.sha256)
         throw CoreError("Runtime cache failed its final integrity check.");
     inspectJar(cachedJar, "dash-client", release.version);
     auto recordPath = installationRecord(paths_, instance);
@@ -1443,7 +1500,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
                     auto hash = textField(row, "hash", 64);
                     auto bytes = integerField(row, "size", ArtifactLimit);
                     atomicCopy(backup, target, hash, bytes);
-                } else if (fs::exists(target)) {
+                } else if (winpath::exists(target)) {
                     checkedDelete(target, textField(row, "newHash", 64));
                 }
             }
@@ -1462,15 +1519,15 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             catch (const CoreError&) { oldUsable = false; }
         }
     }
-    fs::create_directories(instance / L"mods");
+    winpath::create_directories(instance / L"mods");
     noReparse(instance / L"mods");
     std::vector<Artifact> artifacts = allArtifacts(release);
     std::map<std::string, fs::path> sources{{"runtime", cachedJar}};
     for (const auto& artifact : release.dependencies) {
         checkCancelled();
         auto target = ownedPath(instance / L"mods", wide(artifact.file));
-        if (reinstall && fs::exists(target)) {
-            if (fs::file_size(target) != artifact.size || sha256File(target) != artifact.sha256)
+        if (reinstall && winpath::exists(target)) {
+            if (winpath::file_size(target) != artifact.size || sha256File(target) != artifact.sha256)
                 throw CoreError("Reinstall cannot overwrite an existing, different dependency.");
             sources[artifact.role] = target;
         } else {
@@ -1480,7 +1537,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
     }
 
     // Exact known module identities are checked in the selected mods directory only.
-    for (const auto& entry : fs::directory_iterator(instance / L"mods")) {
+    for (const auto& entry : fs::directory_iterator(winpath::io(instance / L"mods"))) {
         if (!entry.is_regular_file() || entry.path().extension() != L".jar") continue;
         noReparse(entry.path());
         for (const auto& artifact : artifacts) {
@@ -1521,7 +1578,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         checkCancelled();
         report("installing", "Installing " + release.runtime.file);
         requireAvailable(record, instance, true);
-        if (!fs::exists(target)) {
+        if (!winpath::exists(target)) {
             atomicCopy(cachedJar, target, release.runtime.sha256, release.runtime.size, false,
                 [&](HANDLE staged, const fs::path& path) {
                     record["pending"] = Json{{"reinstallIdentity", fileIdentity(staged, path)},
@@ -1569,12 +1626,12 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
     }
     std::string operation = randomId();
     fs::path backupDirectory = paths_.backups / wide(pathKey(instance)) / wide(operation);
-    fs::create_directories(backupDirectory);
+    winpath::create_directories(backupDirectory);
     Json recovery = Json::array();
     for (const auto& name : affected) {
         auto target = ownedPath(instance / L"mods", wide(name));
-        Json row{{"file", name}, {"existed", fs::exists(target)}};
-        if (fs::exists(target)) {
+        Json row{{"file", name}, {"existed", winpath::exists(target)}};
+        if (winpath::exists(target)) {
             auto hash = sha256File(target);
             if (!old.is_null() && !trackedName(old, name) && (!newHashes.contains(name) || newHashes[name] != hash))
                 throw CoreError("A previously installed component changed. Restore it through its original launcher before updating.");
@@ -1582,11 +1639,11 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
                 throw CoreError("Installation would overwrite an unowned file.");
             if (!availableExclusive(target)) throw CoreError("An installed component is in use. Close Minecraft.");
             auto backup = ownedPath(backupDirectory, wide(name));
-            auto bytes = fs::file_size(target);
+            auto bytes = winpath::file_size(target);
             atomicCopy(target, backup, hash, bytes);
             row["hash"] = hash;
             row["size"] = bytes;
-            row["backup"] = utf8(fs::relative(backup, paths_.backups).generic_wstring());
+            row["backup"] = utf8(backup.lexically_relative(paths_.backups).generic_wstring());
         } else {
             row["newHash"] = newHashes.at(name);
         }
@@ -1632,7 +1689,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
                 if (row.at("existed").get<bool>()) {
                     atomicCopy(ownedPath(paths_.backups, wide(textField(row, "backup", 2048))), target,
                         textField(row, "hash", 64), integerField(row, "size", ArtifactLimit));
-                } else if (fs::exists(target)) {
+                } else if (winpath::exists(target)) {
                     checkedDelete(target, textField(row, "newHash", 64));
                 }
             } catch (...) { recovered = false; }
@@ -1668,10 +1725,10 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
     // Verify every backup before changing any installed file.
     for (const auto& row : recovery) {
         auto destination = ownedPath(instance / L"mods", wide(textField(row, "file", 170)));
-        if (fs::exists(destination) && !availableExclusive(destination)) throw CoreError("An installed component is in use.");
+        if (winpath::exists(destination) && !availableExclusive(destination)) throw CoreError("An installed component is in use.");
         if (row.at("existed").get<bool>()) {
             auto source = ownedPath(paths_.backups, wide(textField(row, "backup", 2048)));
-            if (!fs::is_regular_file(source) || fs::file_size(source) != integerField(row, "size", ArtifactLimit)
+            if (!winpath::is_regular_file(source) || winpath::file_size(source) != integerField(row, "size", ArtifactLimit)
                 || sha256File(source) != textField(row, "hash", 64)) throw CoreError("Rollback backup failed integrity verification.");
         }
     }
@@ -1685,7 +1742,7 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
         if (row.at("existed").get<bool>()) {
             atomicCopy(ownedPath(paths_.backups, wide(textField(row, "backup", 2048))), destination,
                 textField(row, "hash", 64), integerField(row, "size", ArtifactLimit));
-        } else if (fs::exists(destination)) {
+        } else if (winpath::exists(destination)) {
             checkedDelete(destination, textField(row, "newHash", 64));
         }
     }
@@ -1712,8 +1769,8 @@ CleanupPlan Core::previewCleanup() const {
             auto path = ownedPath(paths_.root, wide(it.key()));
             auto category = textField(it.value(), "category", 24);
             auto id = textField(it.value(), "id", 80);
-            if (!allowedTemporary(paths_, path, category) || !fs::is_regular_file(path)) continue;
-            WinHandle handle(CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+            if (!allowedTemporary(paths_, path, category) || !winpath::is_regular_file(path)) continue;
+            WinHandle handle(CreateFileW(winpath::io(path).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
                 FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
             if (handle.value == INVALID_HANDLE_VALUE) continue;
             verifyHandlePath(handle.value, path);
@@ -1742,7 +1799,7 @@ CleanupResult Core::clean(const CleanupPlan& confirmedPlan) {
     for (const auto& entry : confirmedPlan.entries) {
         checkCancelled();
         try {
-            auto relative = fs::relative(entry.path, paths_.root);
+            auto relative = entry.path.lexically_relative(paths_.root);
             auto path = ownedPath(paths_.root, relative);
             std::string key = utf8(relative.generic_wstring());
             if (!allowedTemporary(paths_, path, entry.category) || !registry["files"].contains(key))
@@ -1750,7 +1807,7 @@ CleanupResult Core::clean(const CleanupPlan& confirmedPlan) {
             auto row = registry["files"][key];
             if (textField(row, "id", 80) != entry.ownershipId || textField(row, "category", 24) != entry.category)
                 throw CoreError("File ownership changed after preview.");
-            WinHandle file(CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+            WinHandle file(CreateFileW(winpath::io(path).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
                 FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
             if (file.value == INVALID_HANDLE_VALUE) throw CoreError("File is active or unavailable.");
             verifyHandlePath(file.value, path);

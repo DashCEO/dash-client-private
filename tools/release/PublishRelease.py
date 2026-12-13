@@ -32,7 +32,25 @@ def main():
     if manifest["sourceCommit"] != args.commit or manifest["version"] != args.version or manifest["runtime"]["sha256"] != digest:
         raise ValueError("Signed manifest and publication inputs do not match")
     expected = {jar.name, jar.name + ".sha256", "DashClientLoader.exe", "DashClientLoader.exe.sha256", "dash-release.json", "dash-release.sig.json"}
-    expected.update(a["file"] for a in manifest["dependencies"])
+    expected.update({"dash-loader.json", "dash-loader.sig.json"})
+    loader = json.loads((args.directory / "dash-loader.json").read_text("utf-8"))
+    exe = args.directory / "DashClientLoader.exe"
+    if loader != {
+        "schema": 1, "product": "DashClientLoader", "version": args.version, "releaseSequence": manifest["releaseSequence"],
+        "runtimeManifestSha256": hashlib.sha256((args.directory / "dash-release.json").read_bytes()).hexdigest(),
+        "architecture": "x64", "file": exe.name, "size": exe.stat().st_size,
+        "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+    }:
+        raise ValueError("Loader manifest and publication inputs do not match")
+    for file, sha in [(jar, digest), (exe, loader["sha256"])]:
+        if (args.directory / (file.name + ".sha256")).read_text("utf-8").strip() != sha + "  " + file.name:
+            raise ValueError("Incorrect checksum file for " + file.name)
+    for artifact in manifest["dependencies"]:
+        if not re.fullmatch(r"[A-Za-z0-9_+.\-]+\.jar", artifact["file"]):
+            raise ValueError("Invalid dependency name")
+        if hashlib.sha256((args.directory / artifact["file"]).read_bytes()).hexdigest() != artifact["sha256"]:
+            raise ValueError("Invalid dependency checksum")
+        expected.add(artifact["file"])
     files = [args.directory / name for name in sorted(expected)]
     if not all(path.is_file() for path in files):
         raise ValueError("Release file set is incomplete")
@@ -68,7 +86,7 @@ def main():
         if not release["draft"] or release["target_commitish"] != args.commit:
             raise ValueError("Refusing to alter an existing published or unrelated release")
     else:
-        release = request(f"{API}/repos/{REPO}/releases", "POST", {"tag_name": tag, "target_commitish": args.commit, "name": f"DashClient {tag} — Native Loader & FTHelper", "body": body, "draft": True, "prerelease": False})
+        release = request(f"{API}/repos/{REPO}/releases", "POST", {"tag_name": tag, "target_commitish": args.commit, "name": f"DashClient {tag} — Loader & Runtime", "body": body, "draft": True, "prerelease": False})
     assets = request(release["assets_url"])
     for path in files:
         data = path.read_bytes()

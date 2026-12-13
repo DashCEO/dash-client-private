@@ -1,5 +1,6 @@
 #include "dash/LaunchCoordinator.h"
 #include "dash/ReleaseTrust.h"
+#include "dash/WindowsPath.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -16,14 +17,14 @@ namespace fs = std::filesystem;
 using Json = nlohmann::json;
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 void write(const fs::path& file, const std::string& value) {
-    fs::create_directories(file.parent_path());
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    dash::winpath::create_directories(file.parent_path());
+    std::ofstream out(dash::winpath::io(file), std::ios::binary | std::ios::trunc);
     out << value;
     require(out.good(), "cannot create coordinator fixture");
 }
 std::string read(const fs::path& path, std::uint64_t maximum = 262144) {
-    require(fs::is_regular_file(path) && fs::file_size(path) <= maximum, "missing or oversized signed release metadata");
-    std::ifstream in(path, std::ios::binary);
+    require(dash::winpath::is_regular_file(path) && dash::winpath::file_size(path) <= maximum, "missing or oversized signed release metadata");
+    std::ifstream in(dash::winpath::io(path), std::ios::binary);
     require(in.good(), "cannot read signed release metadata");
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -66,14 +67,18 @@ private:
     BCRYPT_KEY_HANDLE key_ = nullptr;
 };
 void fixtureJar(const fs::path& file) {
-    fs::create_directories(file.parent_path());
     mz_zip_archive archive{};
-    require(mz_zip_writer_init_file(&archive, file.string().c_str(), 0) != 0, "cannot create coordinator fixture JAR");
+    require(mz_zip_writer_init_heap(&archive, 0, 0) != 0, "cannot create coordinator fixture JAR");
     const std::string metadata = R"({"schemaVersion":1,"id":"dash-client","version":"1.0.34","depends":{"minecraft":"1.21.11","fabricloader":">=0.19.5","java":">=21"}})";
     bool added = mz_zip_writer_add_mem(&archive, "fabric.mod.json", metadata.data(), metadata.size(), MZ_BEST_SPEED) != 0;
-    bool finalized = added && mz_zip_writer_finalize_archive(&archive);
+    void* data = nullptr;
+    size_t size = 0;
+    bool finalized = added && mz_zip_writer_finalize_heap_archive(&archive, &data, &size);
     mz_zip_writer_end(&archive);
     require(finalized, "cannot finish coordinator fixture JAR");
+    std::string bytes(static_cast<const char*>(data), size);
+    mz_free(data);
+    write(file, bytes);
 }
 dash::Release fixtureRelease(dash::Core& core, Signer& signer, const fs::path& jar) {
     std::string body = Json{{"schema", 1}, {"version", "1.0.34"}, {"releaseSequence", 1034},
@@ -81,15 +86,16 @@ dash::Release fixtureRelease(dash::Core& core, Signer& signer, const fs::path& j
         {"requirements", {{"minecraft", "1.21.11"}, {"fabricLoader", "0.19.5"}, {"javaMin", 21}, {"javaMax", 25}, {"architecture", "x64"}}},
         {"runtime", {{"role", "runtime"}, {"file", "dash-client-1.0.34.jar"},
             {"url", "https://github.com/DashCEO/dash-client-private/releases/download/v1.0.34/dash-client-1.0.34.jar"},
-            {"size", fs::file_size(jar)}, {"sha256", dash::Core::sha256File(jar)}}}, {"dependencies", Json::array()}}.dump();
+            {"size", dash::winpath::file_size(jar)}, {"sha256", dash::Core::sha256File(jar)}}}, {"dependencies", Json::array()}}.dump();
     return core.verifyRelease(body, signer.sign(body));
 }
 void seedVerifiedCache(dash::Core& core, const dash::Release& release, const fs::path& artifacts, bool runtimeRequired) {
     auto noLinks = [](const fs::path& path) {
-        fs::path current;
-        for (const auto& part : fs::absolute(path).lexically_normal()) {
+        const auto absolute = dash::winpath::absolute(path);
+        auto current = absolute.root_path();
+        for (const auto& part : absolute.relative_path()) {
             current /= part;
-            DWORD attributes = GetFileAttributesW(current.c_str());
+            DWORD attributes = GetFileAttributesW(dash::winpath::io(current).c_str());
             if (attributes == INVALID_FILE_ATTRIBUTES) {
                 DWORD error = GetLastError();
                 require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND, "cannot inspect isolated cache path");
@@ -100,20 +106,20 @@ void seedVerifiedCache(dash::Core& core, const dash::Release& release, const fs:
     files.insert(files.end(), release.dependencies.begin(), release.dependencies.end());
     for (const auto& file : files) {
         auto source = artifacts / dash::fromUtf8(file.file);
-        if (!fs::exists(source)) {
+        if (!dash::winpath::exists(source)) {
             if (file.role == "runtime" && runtimeRequired) throw std::runtime_error("signed runtime JAR is absent from --artifacts folder");
             continue; // Core uses the signed HTTPS URL for uncached dependencies.
         }
-        require(fs::is_regular_file(source) && fs::file_size(source) == file.size && dash::Core::sha256File(source) == file.sha256,
+        require(dash::winpath::is_regular_file(source) && dash::winpath::file_size(source) == file.size && dash::Core::sha256File(source) == file.sha256,
             "local artifact differs from the signed manifest");
         if (file.role == "runtime") dash::Core::inspectJar(source, "dash-client", release.version);
         auto destination = core.paths().cache / dash::fromUtf8(file.sha256) / dash::fromUtf8(file.file);
         noLinks(destination);
-        fs::create_directories(destination.parent_path());
+        dash::winpath::create_directories(destination.parent_path());
         noLinks(destination);
-        if (fs::exists(destination)) require(fs::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "existing cache entry differs from signed artifact");
-        else fs::copy_file(source, destination);
-        require(fs::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "copied cache entry differs from signed artifact");
+        if (dash::winpath::exists(destination)) require(dash::winpath::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "existing cache entry differs from signed artifact");
+        else fs::copy_file(dash::winpath::io(source), dash::winpath::io(destination));
+        require(dash::winpath::file_size(destination) == file.size && dash::Core::sha256File(destination) == file.sha256, "copied cache entry differs from signed artifact");
     }
 }
 dash::Settings profile(const fs::path& root, const std::string& minecraft = "1.21.11", const std::string& fabric = "0.19.5", int java = 21) {
@@ -139,15 +145,15 @@ void blocked(dash::Core& core, const dash::Settings& settings, const dash::Relea
     require(expected.empty() || reason.find(expected) != std::string::npos, "launch preparation failed for an unexpected reason");
     require(called == expectedProvider, "release provider called at the wrong validation stage");
     require(!stages.contains(forbiddenStage) && !stages.contains("launching") && !stages.contains("running"), "invalid prerequisites reached installation or launch");
-    require(!fs::exists(settings.instanceDir / L"mods/dash-client.jar") && !fs::exists(settings.instanceDir / L".dash-loader/launch-session.json"), "invalid preparation wrote runtime/session into the instance");
+    require(!dash::winpath::exists(settings.instanceDir / L"mods/dash-client.jar") && !dash::winpath::exists(settings.instanceDir / L".dash-loader/launch-session.json"), "invalid preparation wrote runtime/session into the instance");
 }
 int unitTests() {
     require(dash::findRunningMinecraft().empty(), "close Minecraft before isolated coordinator prerequisite tests");
     auto fixture = fs::temp_directory_path() / (L"dash-coordinator-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
-    fs::create_directories(fixture);
+    dash::winpath::create_directories(fixture);
     Signer signer;
     dash::Core core(dash::AppPaths::under(fixture / "data"), signer.trust);
-    auto jar = fixture / "artifacts/dash-client-1.0.34.jar";
+    auto jar = fixture / L"Збірки 漢字/dash-client-1.0.34.jar";
     fixtureJar(jar);
     auto release = fixtureRelease(core, signer, jar);
 
@@ -184,7 +190,9 @@ int unitTests() {
 
     // Complete signed preparation/install reaches a deliberately absent launcher.
     // This fixture JAR contains metadata only and is never executed as Minecraft.
-    auto launchFailure = profile(fixture / "missing-launcher");
+    auto deep = fixture / L"missing-launcher";
+    while (deep.native().size() < 320) deep /= L"Окрема гра 漢字";
+    auto launchFailure = profile(deep);
     write(launchFailure.instanceDir / "mods/third-party.jar", "unrelated mod bytes");
     auto unrelatedHash = dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar");
     seedVerifiedCache(core, release, jar.parent_path(), true);
@@ -196,7 +204,7 @@ int unitTests() {
     require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator failed to install the verified fixture runtime");
     for (bool missingJar : {false, true}) {
         auto installedJar = launchFailure.instanceDir / "mods/dash-client.jar";
-        if (missingJar) fs::remove(installedJar);
+        if (missingJar) require(fs::remove(dash::winpath::io(installedJar)), "could not remove the test JAR");
         else write(installedJar, "corrupt tracked fixture jar");
         stages.clear();
         try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }); }
@@ -204,14 +212,14 @@ int unitTests() {
         require(stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing/corrupt tracked runtime short-circuited repair");
         require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator did not repair the tracked runtime");
     }
-    require(!fs::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "launch failure retained a secret intent");
+    require(!dash::winpath::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "launch failure retained a secret intent");
     launchFailure.manualLaunch = true;
     launchFailure.launcherPath.clear();
     stages.clear(); failed = false;
     try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }, std::chrono::milliseconds(80)); }
     catch (const std::exception&) { failed = true; }
     require(failed && stages.contains("manual") && !stages.contains("running"), "manual Store/custom launcher path did not wait for actual Runtime");
-    require(!fs::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "manual launch timeout retained a secret intent");
+    require(!dash::winpath::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "manual launch timeout retained a secret intent");
     require(dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar") == unrelatedHash, "coordinator changed an unrelated mod");
     require(dash::findRunningMinecraft().empty(), "prerequisite fixture tests unexpectedly launched a game");
     std::cout << "PASS coordinator missing game/Fabric/profile, ambiguous profile, wrong MC/Fabric/Java, signature revalidation, cancellation, signed cache/install, failed launch cleanup, unrelated mods\n";

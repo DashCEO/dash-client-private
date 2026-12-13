@@ -1,11 +1,16 @@
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
 
 #include "dash/Platform.h"
+#include "dash/WindowsPath.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -50,7 +55,7 @@ fs::path knownFolder(REFKNOWNFOLDERID id) {
     if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &value))) return {};
     fs::path path(value);
     CoTaskMemFree(value);
-    return path;
+    return winpath::normal(path);
 }
 
 std::wstring environment(const wchar_t* name) {
@@ -65,19 +70,34 @@ std::wstring environment(const wchar_t* name) {
 
 fs::path canonicalDirectory(const fs::path& path) {
     std::error_code error;
-    if (!fs::is_directory(path, error) || error) return {};
-    fs::path result = fs::weakly_canonical(path, error);
+    if (!winpath::is_directory(path, error) || error) return {};
+    fs::path result = winpath::canonical(path, error);
     return error ? fs::path{} : result;
+}
+
+// lpCurrentDirectory has a separate Windows length limit. Passing the extended
+// namespace here breaks older Java launchers and can fail with ERROR_DIRECTORY.
+// This restriction does not apply to an absolute application path or arguments.
+fs::path processDirectory(const fs::path& directory, std::size_t reserve = 0) {
+    if (directory.empty()) return {};
+    if (directory.native().size() + reserve < MAX_PATH - 1) return directory;
+    std::array<wchar_t, MAX_PATH> alias{};
+    auto length = GetShortPathNameW(winpath::io(directory).c_str(), alias.data(), static_cast<DWORD>(alias.size()));
+    if (length && length < alias.size()) {
+        auto shortName = winpath::normal(alias.data());
+        if (shortName.native().size() + reserve < MAX_PATH - 1) return shortName;
+    }
+    return {};
 }
 
 std::vector<fs::path> childDirectories(const fs::path& base, std::size_t limit = 128) {
     std::vector<fs::path> result;
     std::error_code error;
-    fs::directory_iterator it(base, fs::directory_options::skip_permission_denied, error), end;
+    fs::directory_iterator it(winpath::io(base), fs::directory_options::skip_permission_denied, error), end;
     for (; !error && it != end && result.size() < limit; it.increment(error)) {
-        DWORD attributes = GetFileAttributesW(it->path().c_str());
+        DWORD attributes = GetFileAttributesW(winpath::io(it->path()).c_str());
         if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
-                && it->is_directory(error)) result.push_back(it->path());
+                && it->is_directory(error)) result.push_back(winpath::normal(it->path()));
         error.clear();
     }
     std::sort(result.begin(), result.end());
@@ -85,12 +105,12 @@ std::vector<fs::path> childDirectories(const fs::path& base, std::size_t limit =
 }
 
 std::string readMetadata(const fs::path& path) {
-    DWORD attributes = GetFileAttributesW(path.c_str());
+    DWORD attributes = GetFileAttributesW(winpath::io(path).c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
     std::error_code error;
-    auto size = fs::file_size(path, error);
+    auto size = winpath::file_size(path, error);
     if (error || size > 2 * 1024 * 1024) return {};
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(winpath::io(path), std::ios::binary);
     if (!stream) return {};
     std::string result(static_cast<std::size_t>(size), '\0');
     if (!stream.read(result.data(), static_cast<std::streamsize>(size))) return {};
@@ -208,8 +228,11 @@ std::string captureJavaVersion(const fs::path& executable, const std::function<b
     startup.hStdError = writer.get();
     PROCESS_INFORMATION process{};
     std::wstring command = L"\"" + executable.wstring() + L"\" -XshowSettings:properties -version";
-    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-            nullptr, executable.parent_path().c_str(), &startup, &process)) return {};
+    auto working = processDirectory(executable.parent_path());
+    if (working.empty()) working = knownFolder(FOLDERID_System);
+    if (command.size() >= 32767 || working.empty()
+        || !CreateProcessW(winpath::io(executable).c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+            nullptr, working.c_str(), &startup, &process)) return {};
     Handle processHandle(process.hProcess), threadHandle(process.hThread);
     CloseHandle(writer.release());
     std::string result;
@@ -266,9 +289,9 @@ void addJava(std::vector<fs::path>& result, const fs::path& candidate) {
     if (candidate.empty() || result.size() >= 64) return;
     std::error_code error;
     fs::path path = candidate;
-    if (fs::is_directory(path, error)) path /= L"bin/java.exe";
-    if (!fs::is_regular_file(path, error) || error) return;
-    path = fs::weakly_canonical(path, error);
+    if (winpath::is_directory(path, error)) path /= L"bin/java.exe";
+    if (!winpath::is_regular_file(path, error) || error) return;
+    path = winpath::canonical(path, error);
     if (!error && std::none_of(result.begin(), result.end(), [&](const auto& prior) { return lower(prior.wstring()) == lower(path.wstring()); })) {
         result.push_back(path);
     }
@@ -325,7 +348,7 @@ void registryJava(std::vector<fs::path>& files) {
 
 fs::path shortcutTarget(const fs::path& shortcut) {
     std::error_code error;
-    if (!fs::is_regular_file(shortcut, error)) return {};
+    if (!winpath::is_regular_file(shortcut, error)) return {};
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     struct ComBalance { HRESULT value; ~ComBalance() { if (SUCCEEDED(value)) CoUninitialize(); } } balance{initialized};
     IShellLinkW* link = nullptr;
@@ -333,14 +356,14 @@ fs::path shortcutTarget(const fs::path& shortcut) {
     IPersistFile* file = nullptr;
     fs::path target;
     if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
-        if (SUCCEEDED(file->Load(shortcut.c_str(), STGM_READ))) {
+        if (SUCCEEDED(file->Load(winpath::io(shortcut).c_str(), STGM_READ))) {
             std::array<wchar_t, 32768> value{};
             if (SUCCEEDED(link->GetPath(value.data(), static_cast<int>(value.size()), nullptr, SLGP_RAWPATH))) target = value.data();
         }
         file->Release();
     }
     link->Release();
-    return target; // Deliberately never query shortcut arguments; those can contain account information.
+    return winpath::normal(target); // Deliberately never query shortcut arguments; those can contain account information.
 }
 
 void addNestedJava(std::vector<fs::path>& result, const fs::path& base, int depth) {
@@ -461,10 +484,10 @@ StorageSpace inspectStorageSpace(const fs::path& directory) {
     StorageSpace result;
     if (directory.empty()) { result.errorCode = ERROR_INVALID_PARAMETER; return result; }
     std::error_code error;
-    auto ancestor = fs::absolute(directory, error);
+    auto ancestor = winpath::absolute(directory, error);
     if (error) { result.errorCode = static_cast<unsigned long>(error.value()); return result; }
     while (!ancestor.empty()) {
-        auto attributes = GetFileAttributesW(ancestor.c_str());
+        auto attributes = GetFileAttributesW(winpath::io(ancestor).c_str());
         if (attributes != INVALID_FILE_ATTRIBUTES) {
             if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) ancestor = ancestor.parent_path();
             break;
@@ -477,7 +500,7 @@ StorageSpace inspectStorageSpace(const fs::path& directory) {
     }
     if (ancestor.empty()) { result.errorCode = ERROR_PATH_NOT_FOUND; return result; }
     ULARGE_INTEGER available{}, total{}, free{};
-    if (!GetDiskFreeSpaceExW(ancestor.c_str(), &available, &total, &free)) { result.errorCode = GetLastError(); return result; }
+    if (!GetDiskFreeSpaceExW(winpath::io(ancestor).c_str(), &available, &total, &free)) { result.errorCode = GetLastError(); return result; }
     result.directory = ancestor; result.availableBytes = available.QuadPart; result.totalBytes = total.QuadPart; result.known = true;
     return result;
 }
@@ -512,10 +535,10 @@ MinecraftInstance inspectMinecraftInstance(const fs::path& directory) {
     result.label = result.directory.filename().wstring();
     result.source = L"Вибрана директорія";
     std::error_code error;
-    bool versions = fs::is_directory(result.directory / L"versions", error);
-    bool mods = fs::is_directory(result.directory / L"mods", error);
-    bool options = fs::is_regular_file(result.directory / L"options.txt", error);
-    bool libraries = fs::is_directory(result.directory / L"libraries", error);
+    bool versions = winpath::is_directory(result.directory / L"versions", error);
+    bool mods = winpath::is_directory(result.directory / L"mods", error);
+    bool options = winpath::is_regular_file(result.directory / L"options.txt", error);
+    bool libraries = winpath::is_directory(result.directory / L"libraries", error);
     result.recognized = versions || mods || options || libraries;
     scanVersionDirectory(result.directory, result);
     if (!versions && result.recognized) {
@@ -701,8 +724,8 @@ JavaRuntime inspectJavaRuntime(const fs::path& executable, int minimumMajor, int
     std::error_code error;
     auto file = executable;
     if (lower(file.filename().wstring()) == L"javaw.exe") file = file.parent_path() / L"java.exe";
-    if (lower(file.filename().wstring()) != L"java.exe" || !fs::is_regular_file(file, error)) return result;
-    file = fs::weakly_canonical(file, error);
+    if (lower(file.filename().wstring()) != L"java.exe" || !winpath::is_regular_file(file, error)) return result;
+    file = winpath::canonical(file, error);
     if (error) return result;
     auto output = captureJavaVersion(file, cancelled);
     result.executable = file; result.major = javaMajor(output);
@@ -746,8 +769,8 @@ std::vector<fs::path> findMinecraftLaunchers() {
     std::vector<fs::path> verified;
     for (const auto& path : candidates) {
         std::error_code error;
-        if (!path.is_absolute() || !fs::is_regular_file(path, error) || isKnownLauncherInstaller(path)) continue;
-        auto canonical = fs::weakly_canonical(path, error);
+        if (!path.is_absolute() || !winpath::is_regular_file(path, error) || isKnownLauncherInstaller(path)) continue;
+        auto canonical = winpath::canonical(path, error);
         if (!error && std::none_of(verified.begin(), verified.end(), [&](const auto& old) { return lower(old.wstring()) == lower(canonical.wstring()); })) verified.push_back(canonical);
     }
     return verified;
@@ -776,16 +799,19 @@ bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum)
 
 bool openMinecraftLauncher(const fs::path& launcher, std::wstring& error) {
     std::error_code ec;
-    if (launcher.empty() || !fs::is_regular_file(launcher, ec) || lower(launcher.extension().wstring()) != L".exe"
+    if (launcher.empty() || !winpath::is_regular_file(launcher, ec) || lower(launcher.extension().wstring()) != L".exe"
         || isKnownLauncherInstaller(launcher)) {
         error = L"Виберіть EXE вашого Minecraft-лаунчера в налаштуваннях.";
         return false;
     }
-    SHELLEXECUTEINFOW info{sizeof(info)};
+    auto working = processDirectory(winpath::absolute(launcher).parent_path());
+    if (working.empty()) working = knownFolder(FOLDERID_System);
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_FLAG_NO_UI;
     info.lpVerb = L"open";
-    info.lpFile = launcher.c_str();
-    auto working = launcher.parent_path().wstring();
+    const auto executable = winpath::io(launcher);
+    info.lpFile = executable.c_str();
     info.lpDirectory = working.c_str();
     info.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&info)) {
@@ -819,10 +845,10 @@ bool isKnownLauncherInstaller(const fs::path& executable) {
     auto queryFunction = reinterpret_cast<QueryFunction>(GetProcAddress(library.handle, "VerQueryValueW"));
     if (!sizeFunction || !infoFunction || !queryFunction) return false;
     DWORD unused = 0;
-    DWORD size = sizeFunction(executable.c_str(), &unused);
+    DWORD size = sizeFunction(winpath::io(executable).c_str(), &unused);
     if (!size || size > 2 * 1024 * 1024) return false;
     std::vector<unsigned char> data(size);
-    if (!infoFunction(executable.c_str(), 0, size, data.data())) return false;
+    if (!infoFunction(winpath::io(executable).c_str(), 0, size, data.data())) return false;
     struct Translation { WORD language; WORD codepage; };
     std::vector<Translation> translations;
     void* raw = nullptr;
@@ -896,8 +922,8 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
     LaunchResult result;
     try {
         std::error_code error;
-        auto launcher = fs::weakly_canonical(request.launcherPath, error);
-        if (error || !fs::is_regular_file(launcher, error)) {
+        auto launcher = winpath::canonical(request.launcherPath, error);
+        if (error || !winpath::is_regular_file(launcher, error)) {
             result.message = L"Виберіть встановлений Minecraft-лаунчер, а не інсталятор.";
             return result;
         }
@@ -908,12 +934,12 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         const auto packageRoot = launcher.parent_path();
         const auto bootstrap = packageRoot / L"launcher/bootstrap.jar";
         auto target = packageRoot / L"launcher/launcher.jar";
-        if (!fs::is_regular_file(target, error)) target = packageRoot / L"launcher/bin/legacy.jar";
+        if (!winpath::is_regular_file(target, error)) target = packageRoot / L"launcher/bin/legacy.jar";
         const auto libraries = packageRoot / L"launcher/libraries";
         // The documented installed LL.exe package has this layout. Arbitrary EXEs and Setup are not guessed.
         if (lower(launcher.filename().wstring()) != L"ll.exe"
-            || !fs::is_regular_file(bootstrap, error) || !fs::is_regular_file(target, error)
-            || !fs::is_directory(libraries, error)) {
+            || !winpath::is_regular_file(bootstrap, error) || !winpath::is_regular_file(target, error)
+            || !winpath::is_directory(libraries, error)) {
             result.manualRequired = true;
             result.message = L"Автоматичний запуск цього лаунчера не підтримується. Потрібен встановлений Legacy Launcher (LL.exe з launcher/bootstrap.jar), не Setup. Інші лаунчери можна відкрити вручну.";
             return result;
@@ -932,8 +958,8 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             result.message = L"Точний сумісний профіль Fabric 1.21.11 / Loader 0.19.5+ відсутній або змінений. Підготуйте його перед запуском.";
             return result;
         }
-        auto java = fs::weakly_canonical(request.java.executable, error);
-        if (error || !fs::is_regular_file(java, error) || lower(java.filename().wstring()) != L"java.exe") {
+        auto java = winpath::canonical(request.java.executable, error);
+        if (error || !winpath::is_regular_file(java, error) || lower(java.filename().wstring()) != L"java.exe") {
             result.message = L"Сумісний Java x64 runtime не вибрано.";
             return result;
         }
@@ -961,23 +987,23 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             return result;
         }
         auto ownDirectory = root / L".dash-loader";
-        fs::create_directory(ownDirectory, error);
+        fs::create_directory(winpath::io(ownDirectory), error);
         if (error) { result.message = L"Не вдалося створити службову директорію DashClient."; return result; }
-        DWORD attributes = GetFileAttributesW(ownDirectory.c_str());
+        DWORD attributes = GetFileAttributesW(winpath::io(ownDirectory).c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
             result.message = L"Службова директорія DashClient не може бути посиланням.";
             return result;
         }
         auto settings = request.settingsPath.empty()
             ? ownDirectory / (L"legacy-launch-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".properties")
-            : request.settingsPath;
+            : winpath::normal(request.settingsPath);
         auto parent = canonicalDirectory(settings.parent_path());
         if (!settings.is_absolute() || parent.empty() || lower(parent.wstring()) != lower(canonicalDirectory(ownDirectory).wstring())
             || !settings.filename().wstring().starts_with(L"legacy-launch-") || settings.extension() != L".properties") {
             result.message = L"Файл конфігурації запуску має бути новим legacy-launch-*.properties усередині .dash-loader.";
             return result;
         }
-        Handle file(CreateFileW(settings.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Handle file(CreateFileW(winpath::io(settings).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (file.get() == INVALID_HANDLE_VALUE) {
             result.message = L"Конфігурацію запуску не створено: файл уже існує або недоступний. Наявні налаштування не перезаписано.";
             return result;
@@ -997,8 +1023,22 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         }
         CloseHandle(file.release());
         result.settingsPath = settings;
-        auto bootstrapDirectory = ownDirectory / (L"bootstrap-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
-        if (!fs::create_directory(bootstrapDirectory, error) || error) {
+        auto bootstrapName = L"bootstrap-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        auto bootstrapDirectory = ownDirectory / bootstrapName;
+        // Keep --directory, --settings and the launch receipt in the selected instance.
+        // Only the isolated bootstrap working directory can move to a shorter location.
+        if (bootstrapDirectory.native().size() >= MAX_PATH - 1) {
+            auto parent = request.bootstrapFallback.empty() ? localDataRoot() / L"temp" : request.bootstrapFallback;
+            auto shortParent = processDirectory(canonicalDirectory(parent), bootstrapName.size() + 1);
+            if (shortParent.empty())
+                shortParent = processDirectory(canonicalDirectory(fs::temp_directory_path()), bootstrapName.size() + 1);
+            if (!shortParent.is_absolute()) {
+                result.message = L"Windows не підтримує таку довгу робочу папку. Виберіть коротшу тимчасову директорію.";
+                return result;
+            }
+            bootstrapDirectory = shortParent / bootstrapName;
+        }
+        if (!fs::create_directory(winpath::io(bootstrapDirectory), error) || error) {
             result.message = L"Не вдалося створити нову ізольовану директорію Bootstrap. Наявні файли не змінено.";
             return result;
         }
@@ -1019,7 +1059,7 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
-        if (!CreateProcessW(java.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+        if (!CreateProcessW(winpath::io(java).c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                             nullptr, bootstrapDirectory.c_str(), &startup, &process)) {
             result.message = L"Не вдалося запустити Legacy Bootstrap. Код Windows " + std::to_wstring(GetLastError()) + L".";
             return result;
@@ -1036,8 +1076,8 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
 
 void showFolder(const fs::path& directory) {
     std::error_code error;
-    if (!fs::is_directory(directory, error)) return;
-    ShellExecuteW(nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (!winpath::is_directory(directory, error)) return;
+    ShellExecuteW(nullptr, L"open", winpath::io(directory).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 } // namespace dash

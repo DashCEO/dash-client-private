@@ -1,4 +1,5 @@
 #include "dash/RuntimeSession.h"
+#include "dash/WindowsPath.h"
 #include <windows.h>
 #include <aclapi.h>
 #include <nlohmann/json.hpp>
@@ -129,7 +130,7 @@ void permissions(const fs::path& intent) {
     PSID owner = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    auto path = intent.native();
+    auto path = dash::winpath::io(intent).native();
     require(GetNamedSecurityInfoW(path.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
         &owner, nullptr, &dacl, nullptr, &descriptor) == ERROR_SUCCESS, "cannot inspect launch-intent ACL");
     struct Release { PSECURITY_DESCRIPTOR value; ~Release() { LocalFree(value); } } release{descriptor};
@@ -162,8 +163,12 @@ int run(int argc, wchar_t** argv) {
     write(source, JavaFixture);
     for (const auto& mode : {L"valid", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
         auto instance = fixture / mode;
-        fs::create_directories(instance / L"wrong-directory");
+        if (std::wstring(mode) == L"valid") {
+            while (instance.native().size() < 340) instance /= L"Тестова тека з пробілами";
+        }
+        dash::winpath::create_directories(instance / L"wrong-directory");
         dash::RuntimeSession session(expectation(instance));
+        require(session.intentPath() == dash::winpath::normal(session.intentPath()), "extended path passed to Java");
         permissions(session.intentPath());
         rejects([&] { dash::RuntimeSession duplicate(expectation(instance)); }, "parallel active intent was replaced");
         unsigned rejected = 0;
@@ -176,10 +181,11 @@ int run(int argc, wchar_t** argv) {
             }
         });
         require(receipt.initialized && receipt.runtimeVersion == "1.0.34" && receipt.pid, "valid actual-Java receipt was not accepted");
+        require(receipt.gameDirectory == dash::winpath::canonical(instance), "Java receipt did not preserve the instance directory");
         require(std::wstring(mode) == L"valid" ? rejected == 0 : rejected >= 1, "invalid receipt was accepted without rejection");
         if (std::wstring(mode) == L"replay") require(rejected == 2 && replayAuthenticatedFailure, "old challenge response was accepted for a new connection");
         rejects([&] { session.wait(std::chrono::milliseconds(10)); }, "one-use launch session was reusable");
-        require(!fs::exists(session.intentPath()), "successful session retained its secret intent");
+        require(!dash::winpath::exists(session.intentPath()), "successful session retained its secret intent");
         child.succeeded();
         std::wcout << L"PASS authenticated actual-Java runtime mode " << mode << L"\n";
     }

@@ -103,7 +103,8 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     RuntimeSession session(expected);
     stage("launching", "Запускаю Fabric-профіль " + outcome.instance.versionId + ".");
     LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {},
-        settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax};
+        settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax,
+        core.paths().root / L"temp"};
     LaunchResult launched;
     if (settings.manualLaunch) {
         launched.manualRequired = true;
