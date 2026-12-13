@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dashradiussmoke.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["ActiveWindowMixin", "BackgroundWindowMixin", "FrameProbeMixin"],
+  "injectors": {"defaultRequire": 1}
+}

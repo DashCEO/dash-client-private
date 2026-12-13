@@ -31,6 +31,13 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
         throw CoreError("Fabric-профіль не встановлено. Встановіть Fabric для Minecraft 1.21.11 у вибрану директорію та оберіть його в Loader.");
     if (!findRunningMinecraft().empty())
         throw CoreError("Minecraft уже запущено. Для завантаження або оновлення DashClient закрийте гру й перезапустіть її через вибраний Fabric-профіль.");
+    const auto system = inspectSystemEnvironment();
+    if (!system.supportedWindows || !system.nativeX64 || !system.processX64)
+        throw CoreError("Потрібна Windows 10/11 x64. Ця збірка Loader та Runtime не підтримує іншу архітектуру.");
+    const auto memory = memoryBudget(system.totalMemoryBytes, system.availableMemoryBytes);
+    if (!memory.sufficient) throw CoreError("Недостатньо доступної RAM для Minecraft. Закрийте зайві програми та повторіть запуск.");
+    if (!settings.manualLaunch && settings.memoryMiB && settings.memoryMiB > memory.maximumMiB)
+        throw CoreError("Вибране виділення RAM перевищує доступний безпечний бюджет. Зменште RAM у налаштуваннях або оберіть 0 (автоматично).");
     stage("runtime", "Перевіряю підписаний реліз DashClient.");
     auto release = provider ? provider() : core.discoverLatest();
     release = core.verifyRelease(release.manifestBytes, release.signatureBytes);
@@ -38,10 +45,17 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
         throw CoreError("Неправильна версія Minecraft: " + outcome.instance.minecraftVersion + ". Потрібна " + release.requirements.minecraft + ".");
     if (!fabricVersionAtLeast(outcome.instance.fabricVersion, release.requirements.fabricLoader))
         throw CoreError("Fabric Loader " + outcome.instance.fabricVersion + " несумісний. Потрібен " + release.requirements.fabricLoader + " або новіший.");
-    auto runtimes = findJavaRuntimes(outcome.instance, std::max(release.requirements.javaMin, outcome.instance.javaMajor), release.requirements.javaMax, cancel);
+    const int minimumJava = std::max(release.requirements.javaMin, outcome.instance.javaMajor);
+    if (release.requirements.javaMax > 0 && minimumJava > release.requirements.javaMax)
+        throw CoreError("Вимоги Java x64 вибраного профілю суперечать вимогам підписаного Runtime.");
+    if (!settings.manualLaunch && !settings.javaPath.empty()) {
+        auto explicitJava = inspectJavaRuntime(settings.javaPath, minimumJava, release.requirements.javaMax, cancel);
+        if (!explicitJava.compatible) throw CoreError("Вибрана Java несумісна або недоступна. Перевірте версію й архітектуру x64 або залиште поле Java порожнім для автоматичного пошуку.");
+    }
+    auto runtimes = findJavaRuntimes(outcome.instance, minimumJava, release.requirements.javaMax, cancel, settings.javaPath);
     auto java = std::find_if(runtimes.begin(), runtimes.end(), [](const auto& value) { return value.compatible; });
-    if (java == runtimes.end()) throw CoreError("Сумісна Java x64 не знайдена. Перевірте Java у вашому лаунчері.");
-    outcome.java = *java;
+    if (java == runtimes.end() && !settings.manualLaunch) throw CoreError("Сумісна Java x64 не знайдена. Перевірте Java у вашому лаунчері.");
+    if (java != runtimes.end()) outcome.java = *java;
     stage("runtime", "Перевіряю Runtime у вибраному instance.");
     try { outcome.installed = core.verifyInstalled(outcome.instance.directory); }
     catch (const CoreError&) {
@@ -55,6 +69,20 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
             && fabricVersionAtLeast(outcome.installed.version, release.version))
         throw CoreError("У цьому instance встановлено новіший перевірений Runtime. Перевірте канал оновлень перед запуском.");
     if (!outcome.installed.verified || outcome.installed.sha256 != release.runtime.sha256) {
+        // Cache + staging + backup can coexist. Reserve separately on both volumes;
+        // do not assume Minecraft and LocalAppData are on the same drive.
+        std::uint64_t bytes = release.runtime.size;
+        for (const auto& dependency : release.dependencies) {
+            if (dependency.size > UINT64_MAX - bytes) throw CoreError("Некоректний розмір компонентів релізу.");
+            bytes += dependency.size;
+        }
+        if (bytes > (UINT64_MAX - 64ULL * 1024 * 1024) / 4) throw CoreError("Некоректний обсяг установки.");
+        const auto required = bytes * 4 + 64ULL * 1024 * 1024;
+        for (const auto& directory : {core.paths().root, outcome.instance.directory}) {
+            const auto disk = inspectStorageSpace(directory);
+            if (!disk.known) throw CoreError("Не вдалося визначити вільне місце на диску: " + toUtf8(directory.wstring()));
+            if (disk.availableBytes < required) throw CoreError("Недостатньо місця для перевіреної установки та резервної копії: " + toUtf8(directory.wstring()));
+        }
         stage("downloading", "Завантажую й перевіряю Runtime DashClient.");
         auto jar = core.fetchRuntime(release);
         stage("installing", "Встановлюю DashClient у " + toUtf8((outcome.instance.directory / L"mods").wstring()));
@@ -65,15 +93,20 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
         throw CoreError("Перевірка встановленого Runtime не пройдена; запуск зупинено.");
     if (!findRunningMinecraft().empty()) throw CoreError("Minecraft запущено під час підготовки. Закрийте його та повторіть запуск.");
     RuntimeExpectation expected{outcome.instance.directory, release.requirements.minecraft, release.requirements.fabricLoader,
-        release.version, release.runtime.sha256, release.requirements.javaMin, release.requirements.javaMax};
+        release.version, release.runtime.sha256, minimumJava, release.requirements.javaMax};
     RuntimeSession session(expected);
     stage("launching", "Запускаю Fabric-профіль " + outcome.instance.versionId + ".");
-    LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {}};
-    auto launched = launchFabricInstance(request);
+    LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {},
+        settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax};
+    LaunchResult launched;
+    if (settings.manualLaunch) {
+        launched.manualRequired = true;
+        launched.message = L"Ручний режим: запустіть підготовлений Fabric-профіль у своєму лаунчері з сумісною Java x64. Підтвердження отримаємо лише від завантаженого Runtime.";
+    } else launched = launchFabricInstance(request);
     if (!launched.dispatched) {
         if (!launched.manualRequired) throw CoreError(toUtf8(launched.message));
         std::wstring error;
-        if (!openMinecraftLauncher(settings.launcherPath, error)) throw CoreError(toUtf8(error));
+        if (!settings.manualLaunch && !openMinecraftLauncher(settings.launcherPath, error)) throw CoreError(toUtf8(error));
         outcome.manualFallback = true;
         stage("manual", toUtf8(launched.message) + " Оберіть " + outcome.instance.versionId
             + " і директорію " + toUtf8(outcome.instance.directory.wstring()) + ". Очікую підтвердження від DashClient.");
@@ -87,6 +120,11 @@ LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings, ProgressCal
         }
     });
     if (!outcome.receipt.initialized) throw CoreError("Runtime не підтвердив ініціалізацію.");
+    if (outcome.manualFallback) {
+        outcome.java.major = outcome.receipt.javaMajor;
+        outcome.java.x64 = outcome.java.compatible = outcome.receipt.javaArchitecture == "x64";
+        outcome.java.description = L"Java " + std::to_wstring(outcome.java.major) + L" x64 (підтверджено Runtime)";
+    }
     stage("running", "DashClient підтвердив завантаження у перевіреному процесі Minecraft.");
     return outcome;
 }

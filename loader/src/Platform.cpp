@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <fstream>
 #include <map>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -262,6 +263,7 @@ int javaMajor(const std::string& output) {
 }
 
 void addJava(std::vector<fs::path>& result, const fs::path& candidate) {
+    if (candidate.empty() || result.size() >= 64) return;
     std::error_code error;
     fs::path path = candidate;
     if (fs::is_directory(path, error)) path /= L"bin/java.exe";
@@ -272,7 +274,77 @@ void addJava(std::vector<fs::path>& result, const fs::path& candidate) {
     }
 }
 
+std::wstring registryString(HKEY root, const std::wstring& key, const wchar_t* value, REGSAM view) {
+    HKEY opened = nullptr;
+    if (RegOpenKeyExW(root, key.c_str(), 0, KEY_QUERY_VALUE | view, &opened) != ERROR_SUCCESS) return {};
+    DWORD kind = 0, bytes = 0;
+    auto status = RegQueryValueExW(opened, value, nullptr, &kind, nullptr, &bytes);
+    if (status != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) || !bytes || bytes > 65536) {
+        RegCloseKey(opened); return {};
+    }
+    std::wstring text(bytes / sizeof(wchar_t) + 1, L'\0');
+    status = RegQueryValueExW(opened, value, nullptr, &kind, reinterpret_cast<BYTE*>(text.data()), &bytes);
+    RegCloseKey(opened);
+    if (status != ERROR_SUCCESS) return {};
+    text.resize(wcsnlen(text.c_str(), text.size()));
+    if (kind == REG_EXPAND_SZ) {
+        DWORD size = ExpandEnvironmentStringsW(text.c_str(), nullptr, 0);
+        if (!size || size > 32768) return {};
+        std::wstring expanded(size, L'\0');
+        if (!ExpandEnvironmentStringsW(text.c_str(), expanded.data(), size)) return {};
+        expanded.resize(wcsnlen(expanded.c_str(), expanded.size()));
+        return expanded;
+    }
+    return text;
+}
+
+void registryJava(std::vector<fs::path>& files) {
+    // Only vendor Java installation paths are queried, never launcher/account stores.
+    for (auto root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        for (const wchar_t* name : {L"SOFTWARE\\JavaSoft\\JDK", L"SOFTWARE\\JavaSoft\\JRE",
+                L"SOFTWARE\\JavaSoft\\Java Development Kit", L"SOFTWARE\\JavaSoft\\Java Runtime Environment",
+                L"SOFTWARE\\AdoptOpenJDK\\JDK", L"SOFTWARE\\Eclipse Adoptium\\JDK"}) {
+            const std::wstring base(name);
+            auto direct = registryString(root, base, L"JavaHome", view);
+            if (!direct.empty()) addJava(files, direct);
+            HKEY opened = nullptr;
+            if (RegOpenKeyExW(root, base.c_str(), 0, KEY_ENUMERATE_SUB_KEYS | view, &opened) != ERROR_SUCCESS) continue;
+            for (DWORD index = 0; index < 64; ++index) {
+                std::array<wchar_t, 256> child{}; DWORD chars = static_cast<DWORD>(child.size());
+                auto status = RegEnumKeyExW(opened, index, child.data(), &chars, nullptr, nullptr, nullptr, nullptr);
+                if (status == ERROR_NO_MORE_ITEMS) break;
+                if (status != ERROR_SUCCESS) continue;
+                auto path = registryString(root, base + L"\\" + child.data(), L"JavaHome", view);
+                if (path.empty()) path = registryString(root, base + L"\\" + child.data() + L"\\hotspot\\MSI", L"Path", view);
+                if (!path.empty()) addJava(files, path);
+            }
+            RegCloseKey(opened);
+        }
+    }
+}
+
+fs::path shortcutTarget(const fs::path& shortcut) {
+    std::error_code error;
+    if (!fs::is_regular_file(shortcut, error)) return {};
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct ComBalance { HRESULT value; ~ComBalance() { if (SUCCEEDED(value)) CoUninitialize(); } } balance{initialized};
+    IShellLinkW* link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) return {};
+    IPersistFile* file = nullptr;
+    fs::path target;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
+        if (SUCCEEDED(file->Load(shortcut.c_str(), STGM_READ))) {
+            std::array<wchar_t, 32768> value{};
+            if (SUCCEEDED(link->GetPath(value.data(), static_cast<int>(value.size()), nullptr, SLGP_RAWPATH))) target = value.data();
+        }
+        file->Release();
+    }
+    link->Release();
+    return target; // Deliberately never query shortcut arguments; those can contain account information.
+}
+
 void addNestedJava(std::vector<fs::path>& result, const fs::path& base, int depth) {
+    if (base.empty() || result.size() >= 64) return;
     addJava(result, base);
     if (depth == 0) return;
     for (const auto& child : childDirectories(base, 24)) addNestedJava(result, child, depth - 1);
@@ -341,6 +413,96 @@ fs::path localDataRoot() {
     auto base = knownFolder(FOLDERID_LocalAppData);
     if (base.empty()) throw std::runtime_error("LocalAppData is unavailable");
     return base / L"DashClient";
+}
+
+DiscoveryRoots systemDiscoveryRoots() {
+    return {knownFolder(FOLDERID_RoamingAppData), knownFolder(FOLDERID_LocalAppData), knownFolder(FOLDERID_Profile),
+            knownFolder(FOLDERID_ProgramFiles), knownFolder(FOLDERID_ProgramFilesX86)};
+}
+
+std::wstring windowsDisplayName(std::uint32_t major, std::uint32_t minor, std::uint32_t build, bool workstation) {
+    if (!major) return L"Windows (unknown version)";
+    if (!workstation) return L"Windows Server";
+    // Windows 11 retains kernel version 10.0; Server builds must not be classified as workstation releases.
+    if (major == 10) return build >= 22000 ? L"Windows 11" : L"Windows 10";
+    return L"Windows " + std::to_wstring(major) + L"." + std::to_wstring(minor);
+}
+
+SystemEnvironment inspectSystemEnvironment() {
+    SystemEnvironment result;
+    // RtlGetVersion reports the actual version without application-manifest version virtualization.
+    using VersionFunction = LONG(WINAPI*)(OSVERSIONINFOW*);
+    auto module = GetModuleHandleW(L"ntdll.dll");
+    auto version = module ? reinterpret_cast<VersionFunction>(GetProcAddress(module, "RtlGetVersion")) : nullptr;
+    OSVERSIONINFOEXW info{}; info.dwOSVersionInfoSize = sizeof(info);
+    if (version && version(reinterpret_cast<OSVERSIONINFOW*>(&info)) >= 0) {
+        result.windowsMajor = info.dwMajorVersion; result.windowsMinor = info.dwMinorVersion; result.windowsBuild = info.dwBuildNumber;
+        result.windowsName = windowsDisplayName(info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber,
+            info.wProductType == VER_NT_WORKSTATION);
+        result.supportedWindows = info.dwPlatformId == VER_PLATFORM_WIN32_NT && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 10240;
+    }
+    SYSTEM_INFO system{}; GetNativeSystemInfo(&system);
+    result.nativeX64 = system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64;
+    switch (system.wProcessorArchitecture) {
+        case PROCESSOR_ARCHITECTURE_AMD64: result.architecture = L"x64"; break;
+        case PROCESSOR_ARCHITECTURE_ARM64: result.architecture = L"ARM64"; break;
+        case PROCESSOR_ARCHITECTURE_INTEL: result.architecture = L"x86"; break;
+        default: result.architecture = L"Unknown"; break;
+    }
+    result.processX64 = result.nativeX64 && sizeof(void*) == 8;
+    result.logicalProcessors = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (!result.logicalProcessors) result.logicalProcessors = system.dwNumberOfProcessors;
+    MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory)) { result.totalMemoryBytes = memory.ullTotalPhys; result.availableMemoryBytes = memory.ullAvailPhys; }
+    return result;
+}
+
+StorageSpace inspectStorageSpace(const fs::path& directory) {
+    StorageSpace result;
+    if (directory.empty()) { result.errorCode = ERROR_INVALID_PARAMETER; return result; }
+    std::error_code error;
+    auto ancestor = fs::absolute(directory, error);
+    if (error) { result.errorCode = static_cast<unsigned long>(error.value()); return result; }
+    while (!ancestor.empty()) {
+        auto attributes = GetFileAttributesW(ancestor.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES) {
+            if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) ancestor = ancestor.parent_path();
+            break;
+        }
+        DWORD status = GetLastError();
+        if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) { result.errorCode = status; return result; }
+        auto parent = ancestor.parent_path();
+        if (parent == ancestor) break;
+        ancestor = parent;
+    }
+    if (ancestor.empty()) { result.errorCode = ERROR_PATH_NOT_FOUND; return result; }
+    ULARGE_INTEGER available{}, total{}, free{};
+    if (!GetDiskFreeSpaceExW(ancestor.c_str(), &available, &total, &free)) { result.errorCode = GetLastError(); return result; }
+    result.directory = ancestor; result.availableBytes = available.QuadPart; result.totalBytes = total.QuadPart; result.known = true;
+    return result;
+}
+
+MemoryBudget memoryBudget(std::uint64_t totalBytes, std::uint64_t availableBytes) {
+    constexpr std::uint64_t MiB = 1024 * 1024;
+    MemoryBudget result;
+    if (!totalBytes || !availableBytes) return result;
+    auto total = totalBytes / MiB, available = std::min(availableBytes, totalBytes) / MiB;
+    // Leave physical memory for Windows, native allocations, Java stacks and other applications.
+    auto totalReserve = std::max<std::uint64_t>(1024, total / 4);
+    auto availableReserve = std::max<std::uint64_t>(512, available / 4);
+    if (total <= totalReserve || available <= availableReserve) return result;
+    auto maximum = std::min(total - totalReserve, available - availableReserve);
+    maximum = (maximum / 256) * 256;
+    result.maximumMiB = static_cast<std::uint32_t>(std::min<std::uint64_t>(maximum, std::numeric_limits<std::uint32_t>::max()));
+    auto recommendation = std::min<std::uint64_t>({maximum, std::max<std::uint64_t>(512, total / 4), 4096});
+    result.recommendedMiB = static_cast<std::uint32_t>((recommendation / 256) * 256);
+    result.sufficient = result.recommendedMiB >= 512;
+    return result;
+}
+
+bool javaVersionCompatible(int actualMajor, bool x64, int minimumMajor, int maximumMajor) {
+    return x64 && actualMajor > 0 && minimumMajor > 0 && actualMajor >= minimumMajor
+        && (maximumMajor <= 0 || (maximumMajor >= minimumMajor && actualMajor <= maximumMajor));
 }
 
 MinecraftInstance inspectMinecraftInstance(const fs::path& directory) {
@@ -418,10 +580,28 @@ std::vector<MinecraftInstance> enumerateMinecraftProfiles(const fs::path& launch
 }
 
 std::vector<MinecraftInstance> findMinecraftInstances() {
+    auto result = findMinecraftInstances(systemDiscoveryRoots());
+    auto append = [&](const fs::path& path, const wchar_t* source) {
+        if (path.empty()) return;
+        auto instance = inspectMinecraftInstance(path);
+        if (!instance.recognized || std::any_of(result.begin(), result.end(), [&](const auto& x) { return lower(x.directory.wstring()) == lower(instance.directory.wstring()); })) return;
+        instance.source = source; result.push_back(std::move(instance));
+    };
+    for (auto variable : {L"DASH_MINECRAFT_HOME", L"MINECRAFT_HOME"}) append(environment(variable), L"Каталог користувача з environment");
+    for (const auto& launcher : findMinecraftLaunchers()) {
+        if (lower(launcher.filename().wstring()) == L"ll.exe") {
+            append(launcher.parent_path() / L"game", L"Legacy — встановлений пакет");
+            append(launcher.parent_path(), L"Legacy — корінь установленого пакета");
+        }
+    }
+    return result;
+}
+
+std::vector<MinecraftInstance> findMinecraftInstances(const DiscoveryRoots& locations) {
     std::vector<MinecraftInstance> result;
-    auto roaming = knownFolder(FOLDERID_RoamingAppData);
-    auto local = knownFolder(FOLDERID_LocalAppData);
-    auto profile = knownFolder(FOLDERID_Profile);
+    const auto& roaming = locations.roaming;
+    const auto& local = locations.local;
+    const auto& profile = locations.profile;
     std::vector<std::pair<fs::path, std::wstring>> roots{
         {roaming / L".minecraft", L"Minecraft / TLauncher"},
         {roaming / L".tlauncher/legacy/Minecraft/game", L"Legacy Launcher"},
@@ -432,14 +612,17 @@ std::vector<MinecraftInstance> findMinecraftInstances() {
         {local / L"Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/game", L"Minecraft Launcher"}
     };
     for (const auto& [path, source] : roots) {
+        if (!path.is_absolute()) continue; // Missing KnownFolder must not turn into a cwd-relative scan.
         auto instance = inspectMinecraftInstance(path);
         if (!instance.recognized) continue;
         if (std::any_of(result.begin(), result.end(), [&](const auto& x) { return lower(x.directory.wstring()) == lower(instance.directory.wstring()); })) continue;
         instance.source = source;
         result.push_back(std::move(instance));
     }
-    std::vector<fs::path> instanceRoots{roaming / L".minecraft/instances", roaming / L"TLauncher/instances", roaming / L"LegacyLauncher/instances"};
+    std::vector<fs::path> instanceRoots{roaming / L".minecraft/instances", roaming / L"TLauncher/instances", roaming / L"LegacyLauncher/instances",
+        roaming / L".tlauncher/legacy/Minecraft/game/instances", roaming / L".tlauncher/legacy/Minecraft/game/home"};
     for (const auto& root : instanceRoots) {
+        if (!root.is_absolute()) continue;
         for (const auto& child : childDirectories(root, 32)) {
             auto instance = inspectMinecraftInstance(child / L".minecraft");
             if (!instance.recognized) instance = inspectMinecraftInstance(child);
@@ -459,8 +642,10 @@ std::vector<MinecraftProcess> findRunningMinecraft() {
 }
 
 std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int minimumMajor, int maximumMajor,
-                                       const std::function<bool()>& cancelled) {
+                                       const std::function<bool()>& cancelled, const fs::path& preferred) {
     std::vector<fs::path> files;
+    addJava(files, preferred);
+    const auto preferredExecutable = files.empty() ? fs::path{} : files.front();
     auto configured = environment(L"JAVA_HOME");
     if (!configured.empty()) addJava(files, fs::path(configured));
     auto path = environment(L"PATH");
@@ -470,27 +655,60 @@ std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int
         if (!part.empty() && part.front() == L'"' && part.back() == L'"') part = part.substr(1, part.size() - 2);
         if (!part.empty()) addJava(files, fs::path(part) / L"java.exe");
     }
-    auto programFiles = knownFolder(FOLDERID_ProgramFiles);
-    for (const auto& vendor : {L"Java", L"Eclipse Adoptium", L"Microsoft", L"Amazon Corretto", L"BellSoft"}) {
-        addNestedJava(files, programFiles / vendor, 1);
+    auto locations = systemDiscoveryRoots();
+    for (const auto& base : {locations.programFiles, locations.programFilesX86}) {
+        if (base.empty()) continue;
+        for (const auto& vendor : {L"Java", L"Eclipse Adoptium", L"Microsoft", L"Amazon Corretto", L"BellSoft", L"Zulu", L"Semeru"})
+            addNestedJava(files, base / vendor, 1);
     }
     if (!instance.directory.empty()) addNestedJava(files, instance.directory / L"runtime", 3);
-    auto roaming = knownFolder(FOLDERID_RoamingAppData);
-    addNestedJava(files, roaming / L".minecraft/runtime", 3);
-    std::vector<JavaRuntime> result;
-    for (const auto& file : files) {
-        if (cancelled && cancelled()) break;
-        auto output = captureJavaVersion(file, cancelled);
-        int major = javaMajor(output);
-        if (!major) continue;
-        bool x64 = output.find("sun.arch.data.model = 64") != std::string::npos;
-        bool compatible = x64 && major >= minimumMajor && (maximumMajor <= 0 || major <= maximumMajor);
-        result.push_back({file, major, x64, compatible, L"Java " + std::to_wstring(major) + (x64 ? L" x64" : L" x86")});
+    if (!instance.launcherGameRoot.empty() && instance.launcherGameRoot != instance.directory) addNestedJava(files, instance.launcherGameRoot / L"runtime", 3);
+    if (!locations.roaming.empty()) {
+        addNestedJava(files, locations.roaming / L".minecraft/runtime", 3);
+        addNestedJava(files, locations.roaming / L".tlauncher/legacy/Minecraft/jre", 3);
+        addNestedJava(files, locations.roaming / L".tlauncher/legacy_beta/Minecraft/jre", 3);
+        addNestedJava(files, locations.roaming / L".tlauncher/jvms", 3);
     }
-    std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+    if (!locations.local.empty()) {
+        addNestedJava(files, locations.local / L"Programs/Eclipse Adoptium", 2);
+        addNestedJava(files, locations.local / L"Programs/Microsoft", 2);
+        addNestedJava(files, locations.local / L"Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/runtime", 3);
+    }
+    registryJava(files);
+    std::vector<JavaRuntime> result;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    for (const auto& file : files) {
+        auto stop = [&] { return (cancelled && cancelled()) || std::chrono::steady_clock::now() >= deadline; };
+        if (stop()) break;
+        auto runtime = inspectJavaRuntime(file, minimumMajor, maximumMajor, stop);
+        if (runtime.major) result.push_back(std::move(runtime));
+    }
+    std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) {
         if (a.compatible != b.compatible) return a.compatible;
+        if (!preferredExecutable.empty()) {
+            bool first = lower(a.executable.wstring()) == lower(preferredExecutable.wstring());
+            bool second = lower(b.executable.wstring()) == lower(preferredExecutable.wstring());
+            if (first != second) return first;
+        }
         return a.major < b.major;
     });
+    return result;
+}
+
+JavaRuntime inspectJavaRuntime(const fs::path& executable, int minimumMajor, int maximumMajor,
+                               const std::function<bool()>& cancelled) {
+    JavaRuntime result;
+    std::error_code error;
+    auto file = executable;
+    if (lower(file.filename().wstring()) == L"javaw.exe") file = file.parent_path() / L"java.exe";
+    if (lower(file.filename().wstring()) != L"java.exe" || !fs::is_regular_file(file, error)) return result;
+    file = fs::weakly_canonical(file, error);
+    if (error) return result;
+    auto output = captureJavaVersion(file, cancelled);
+    result.executable = file; result.major = javaMajor(output);
+    result.x64 = output.find("sun.arch.data.model = 64") != std::string::npos;
+    result.compatible = javaVersionCompatible(result.major, result.x64, minimumMajor, maximumMajor);
+    result.description = L"Java " + std::to_wstring(result.major) + (result.x64 ? L" x64" : L" x86 / unknown");
     return result;
 }
 
@@ -504,11 +722,35 @@ std::vector<fs::path> findMinecraftLaunchers() {
         programFiles / L"Minecraft Launcher/MinecraftLauncher.exe",
         roaming / L".minecraft/TLauncher.exe",
         roaming / L".tlauncher/legacy/Minecraft/LL.exe",
+        roaming / L".tlauncher/legacy_beta/Minecraft/LL.exe",
+        roaming / L"LegacyLauncher/LL.exe",
+        local / L"Programs/Legacy Launcher/LL.exe",
         local / L"Programs/Legacy Launcher/LegacyLauncher.exe",
         local / L"Programs/TLauncher/TLauncher.exe"
     };
-    std::erase_if(candidates, [](const auto& path) { std::error_code error; return !fs::is_regular_file(path, error); });
-    return candidates;
+    for (auto registryRoot : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        for (const wchar_t* name : {L"MinecraftLauncher.exe", L"TLauncher.exe", L"LL.exe"}) {
+            auto value = registryString(registryRoot, std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") + name, nullptr, view);
+            if (!value.empty()) candidates.emplace_back(value);
+        }
+    }
+    for (const auto& base : {knownFolder(FOLDERID_Programs), knownFolder(FOLDERID_CommonPrograms)}) {
+        if (base.empty()) continue;
+        for (const wchar_t* name : {L"Minecraft Launcher", L"TLauncher", L"Legacy Launcher"}) {
+            auto direct = shortcutTarget(base / (std::wstring(name) + L".lnk"));
+            if (!direct.empty()) candidates.push_back(direct);
+            auto grouped = shortcutTarget(base / name / (std::wstring(name) + L".lnk"));
+            if (!grouped.empty()) candidates.push_back(grouped);
+        }
+    }
+    std::vector<fs::path> verified;
+    for (const auto& path : candidates) {
+        std::error_code error;
+        if (!path.is_absolute() || !fs::is_regular_file(path, error) || isKnownLauncherInstaller(path)) continue;
+        auto canonical = fs::weakly_canonical(path, error);
+        if (!error && std::none_of(verified.begin(), verified.end(), [&](const auto& old) { return lower(old.wstring()) == lower(canonical.wstring()); })) verified.push_back(canonical);
+    }
+    return verified;
 }
 
 bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum) {
@@ -695,11 +937,24 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             result.message = L"Сумісний Java x64 runtime не вибрано.";
             return result;
         }
-        auto javaOutput = captureJavaVersion(java, {});
-        int major = javaMajor(javaOutput);
-        if (major < std::max(21, profile->javaMajor) || major > 25 || javaOutput.find("sun.arch.data.model = 64") == std::string::npos) {
-            result.message = L"Потрібна сумісна Java x64 (21–25); вибраний виконуваний файл не пройшов перевірку.";
+        const int minimumJava = std::max(profile->javaMajor, request.javaMinimum);
+        if (minimumJava <= 0) {
+            result.message = L"Вимоги Java невідомі: потрібні javaVersion у метаданих Minecraft або підписані вимоги Runtime.";
             return result;
+        }
+        auto checkedJava = inspectJavaRuntime(java, minimumJava, request.javaMaximum);
+        if (!checkedJava.compatible) {
+            result.message = L"Вибрана Java не пройшла перевірку x64 та вимог Minecraft/Runtime (мінімум Java " + std::to_wstring(minimumJava) + L").";
+            return result;
+        }
+        const auto machine = inspectSystemEnvironment();
+        if (!machine.supportedWindows || !machine.nativeX64 || !machine.processX64) {
+            result.message = L"DashClient Loader потребує Windows 10/11 x64 і native x64 середовище."; return result;
+        }
+        const auto budget = memoryBudget(machine.totalMemoryBytes, machine.availableMemoryBytes);
+        const auto heapMiB = request.memoryMiB ? request.memoryMiB : budget.recommendedMiB;
+        if (!budget.sufficient || heapMiB < 512 || heapMiB > budget.maximumMiB) {
+            result.message = L"Недостатньо вільної RAM для вибраного heap Java. Закрийте зайві програми або зменште RAM у Loader."; return result;
         }
         if (!findRunningMinecraft().empty()) {
             result.message = L"Minecraft уже запущено. Закрийте гру перед запуском точного профілю.";
@@ -732,7 +987,8 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             "minecraft.versions.sub.remote=false\r\nminecraft.versions.only-installed=true\r\n"
             "minecraft.versions.old_beta=false\r\nminecraft.versions.old_alpha=false\r\nminecraft.versions.launcher=false\r\n"
             "gui.alerton.release=false\r\ngui.alerton.snapshot=false\r\ngui.alerton.modified=false\r\n"
-            "minecraft.jre.type=custom\r\nminecraft.jre.custom.path=" + escapeJavaPropertyValue(java.wstring()) + "\r\n";
+            "minecraft.jre.type=custom\r\nminecraft.jre.custom.path=" + escapeJavaPropertyValue(java.wstring())
+            + "\r\nminecraft.xmx=" + std::to_string(heapMiB) + "\r\n";
         DWORD written = 0;
         if (!WriteFile(file.get(), preferences.data(), static_cast<DWORD>(preferences.size()), &written, nullptr)
             || written != preferences.size() || !FlushFileBuffers(file.get())) {

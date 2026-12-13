@@ -1,0 +1,37 @@
+import org.gradle.api.tasks.SourceSetContainer
+
+def fixture = new File(System.getProperty('dash.radius.fixture.dir')).canonicalFile
+
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def loom = project.extensions.getByName('loom')
+        def sourceSets = project.extensions.getByType(SourceSetContainer)
+        def client = sourceSets.getByName('client')
+        def smoke = sourceSets.create('dashRadiusSmoke')
+        smoke.java.setSrcDirs([new File(fixture, 'src')])
+        smoke.resources.setSrcDirs([new File(fixture, 'resources')])
+        smoke.compileClasspath += client.compileClasspath + client.output
+        project.tasks.named(smoke.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        client.runtimeClasspath += smoke.output
+        loom.mods.create('dash-radius-smoke') { sourceSet(smoke) }
+        loom.runs.named('rtxSafeClient') {
+            def isolatedRun = new File(fixture, 'run').canonicalFile
+            runDir(isolatedRun.absolutePath)
+            if (getRunDirectory().get().asFile.canonicalFile != isolatedRun) throw new GradleException('Private radius fixture required')
+            ideConfigGenerated(false)
+            vmArg('-Ddash.radius.fixture.dir=' + fixture.absolutePath)
+            if (System.getProperty('dash.radius.verifyRestart') == 'true') vmArg '-Ddash.radius.verifyRestart=true'
+            vmArg '-Ddash.rtxBorderless=false'
+            vmArg '-Ddash.rtxFpsCap=60'
+            vmArg '-Ddash.skipStartupIntro=true'
+            vmArg '-Dhttp.proxyHost=127.0.0.1'
+            vmArg '-Dhttp.proxyPort=1'
+            vmArg '-Dhttps.proxyHost=127.0.0.1'
+            vmArg '-Dhttps.proxyPort=1'
+            programArgs('--username', 'DashRadiusQA', '--width', '1280', '--height', '720',
+                    '--disableMultiplayer', '--proxyHost', '127.0.0.1', '--proxyPort', '1')
+            task { dependsOn(project.tasks.named(smoke.classesTaskName)) }
+        }
+    }
+}

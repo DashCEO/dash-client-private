@@ -87,6 +87,7 @@ final class DashModuleSettings {
             case "Trigger Bot" -> trigger(result);
             case "Aim Assist" -> aim(result);
             case "Jump Circles" -> jumpCircles(result);
+            case "RadiusVisualizer" -> radiusVisualizer(result);
             case "Motion Blur" -> motionBlur(result);
             case "TNT Timer" -> result.add(slider("tnt.scale", text("Масштаб плашки", "Масштаб плашки", "Label scale"), "",
                     TntTimer::scale, v -> TntTimer.setScale(v.doubleValue()), .1, 1, .1));
@@ -202,6 +203,44 @@ final class DashModuleSettings {
             default -> { }
         }
         return List.copyOf(result);
+    }
+
+    private static void radiusVisualizer(List<Control> result) {
+        result.add(toggle("radius.enabled", text("Увімкнути візуалізацію радіуса", "Включить визуализацию радиуса", "Enable Radius Visualizer"),
+                text("Локальне коло біля гравця. Не підтверджує серверну зону або місце встановлення.",
+                        "Локальный круг около игрока. Не подтверждает серверную зону или место установки.",
+                        "Local player-centered display. Does not confirm server range or placement."),
+                RadiusVisualizer::isEnabled, RadiusVisualizer::setEnabled));
+        for (var kind : RadiusVisualizer.ItemKind.values()) {
+            String id = "radius." + kind.id();
+            result.add(toggle(id + ".show", kind.label(), text("Показувати, тримаючи предмет у будь-якій руці",
+                    "Показывать при удержании предмета в любой руке", "Show while holding this item in either hand"),
+                    () -> RadiusVisualizer.settings(kind).show(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(v, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color()));
+                    }));
+            result.add(slider(id + ".scale", kind.label() + " · " + text("Масштаб радіуса", "Масштаб радиуса", "Radius scale"),
+                    text("Базовий радіус прикладу: ", "Базовый радиус примера: ", "Source display radius: ") + kind.defaultRadius(),
+                    () -> RadiusVisualizer.settings(kind).radiusScale(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), v.doubleValue(), s.fillOpacity(), s.outlineThickness(), s.color()));
+                    }, .1, 3, .05));
+            result.add(slider(id + ".opacity", kind.label() + " · " + text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), "",
+                    () -> RadiusVisualizer.settings(kind).fillOpacity(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), v.doubleValue(), s.outlineThickness(), s.color()));
+                    }, 0, 1, .01));
+            result.add(slider(id + ".thickness", kind.label() + " · " + text("Товщина контуру", "Толщина контура", "Outline thickness"), "",
+                    () -> RadiusVisualizer.settings(kind).outlineThickness(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), v.doubleValue(), s.color()));
+                    }, .5, 6, .1));
+            result.add(new Control(id + ".color", Kind.COLOR, kind.label() + " · " + text("Колір", "Цвет", "Color"), "",
+                    () -> RadiusVisualizer.settings(kind).color(), value -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), s.outlineThickness(), ((Number) value).intValue()));
+                    }, List.of(), 0, 0, 0));
+        }
     }
 
     private static void jumpCircles(List<Control> result) {
@@ -423,6 +462,9 @@ final class DashModuleSettings {
             case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
             case "Atmosphere" -> text("Гроза, космос та захід сонця", "Гроза, космос и закат", "Storm, cosmic sky and sunset moods");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
+            case "RadiusVisualizer" -> text("Коло прикладу навколо гравця для предметів у руках; не серверний радіус чи прогноз встановлення.",
+                    "Круг примера вокруг игрока для предметов в руках; не серверный радиус или прогноз установки.",
+                    "Player-relative item display presets, not server ranges or placement predictions.");
             case "FTHelper" -> text("Розпізнавання предметів, підтверджені перезарядки та 3D-зони з перевірених даних.",
                     "Распознавание предметов, подтверждённые перезарядки и 3D-зоны по проверенным данным.",
                     "Item recognition, confirmed cooldowns and 3D zones from verified data.");

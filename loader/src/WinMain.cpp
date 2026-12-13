@@ -9,15 +9,18 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <uxtheme.h>
 
 #include "dash/Core.h"
 #include "dash/Platform.h"
 #include "dash/ReleaseTrust.h"
 #include "dash/LaunchCoordinator.h"
+#include "dash/DisplayLayout.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cwchar>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -52,6 +55,82 @@ constexpr int ID_ROLLBACK = 209;
 constexpr int ID_LOGS = 210;
 constexpr int ID_GAME_PATH = 211;
 constexpr int ID_GAME_PATH_PICK = 212;
+constexpr int ID_JAVA_PATH = 213;
+constexpr int ID_JAVA_PICK = 214;
+constexpr int ID_MEMORY = 215;
+constexpr int ID_MANUAL = 216;
+
+UINT systemDpi() {
+    using Function = UINT(WINAPI*)();
+    auto function = reinterpret_cast<Function>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    if (function) { auto dpi = function(); if (dpi) return dpi; }
+    HDC dc = GetDC(nullptr);
+    UINT dpi = dc ? static_cast<UINT>(GetDeviceCaps(dc, LOGPIXELSX)) : 96;
+    if (dc) ReleaseDC(nullptr, dc);
+    return dpi ? dpi : 96;
+}
+UINT windowDpi(HWND window) {
+    using Function = UINT(WINAPI*)(HWND);
+    auto function = reinterpret_cast<Function>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    auto dpi = function ? function(window) : 0;
+    return dpi ? dpi : systemDpi();
+}
+void initializeDpi() {
+    using Function = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    auto function = reinterpret_cast<Function>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
+    if (function && (function(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            || function(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE))) return;
+    SetProcessDPIAware(); // This process only; never changes Windows display settings.
+}
+struct WindowPlacement { RECT bounds; float dpi; };
+WindowPlacement placeWindow(int width, int height, UINT dpi, HWND nearby, const RECT* suggested = nullptr, bool captioned = false) {
+    RECT anchor{};
+    if (suggested) anchor = *suggested;
+    else if (nearby) GetWindowRect(nearby, &anchor);
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT work{};
+    if (GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor)) work = monitor.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int availableWidth = std::max(1L, work.right - work.left - 16);
+    int availableHeight = std::max(1L, work.bottom - work.top - 16);
+    auto fit = fitDisplay(width, height, availableWidth, availableHeight, dpi);
+    if (captioned) {
+        RECT chrome{};
+        using Adjust = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+        auto adjust = reinterpret_cast<Adjust>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
+        constexpr DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, extended = WS_EX_DLGMODALFRAME;
+        if (adjust) adjust(&chrome, style, FALSE, extended, dpi);
+        else AdjustWindowRectEx(&chrome, style, FALSE, extended);
+        fit = fitDialogDisplay(width, height, availableWidth, availableHeight, dpi,
+            chrome.right - chrome.left, chrome.bottom - chrome.top);
+    }
+    LONG left = suggested ? suggested->left : work.left + (work.right - work.left - fit.width) / 2;
+    LONG top = suggested ? suggested->top : work.top + (work.bottom - work.top - fit.height) / 2;
+    left = std::clamp(left, work.left, std::max(work.left, work.right - fit.width));
+    top = std::clamp(top, work.top, std::max(work.top, work.bottom - fit.height));
+    return {{left, top, left + fit.width, top + fit.height}, fit.dpi};
+}
+struct DialogSizing {
+    float layoutDpi = 96;
+    std::vector<std::pair<HWND, RECT>> childLayout;
+    int scaled(int value) const { return static_cast<int>(std::lround(value * layoutDpi / 96)); }
+    void remember(HWND child, int x, int y, int width, int height) { childLayout.push_back({child, {x, y, x + width, y + height}}); }
+    void rescale(HWND window, int width, int height, UINT dpi, const RECT* suggested, HFONT& font, int fontSize) {
+        auto fit = placeWindow(width, height, dpi, window, suggested, true);
+        layoutDpi = fit.dpi;
+        HFONT replacement = CreateFontW(-scaled(fontSize), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        for (const auto& [child, box] : childLayout) {
+            MoveWindow(child, scaled(box.left), scaled(box.top), scaled(box.right - box.left), scaled(box.bottom - box.top), TRUE);
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(replacement), TRUE);
+        }
+        if (font) DeleteObject(font);
+        font = replacement;
+        const auto& box = fit.bounds;
+        SetWindowPos(window, nullptr, box.left, box.top, box.right - box.left, box.bottom - box.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(window, nullptr, TRUE);
+    }
+};
 
 template <typename T> class ComPtr {
 public:
@@ -108,13 +187,13 @@ std::wstring chooseDirectory(HWND parent) {
     info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&info);
     if (!item) return {};
-    wchar_t value[MAX_PATH]{};
-    bool ok = SHGetPathFromIDListW(item, value);
+    std::vector<wchar_t> value(32768, L'\0');
+    bool ok = SHGetPathFromIDListEx(item, value.data(), static_cast<DWORD>(value.size()), GPFIDL_DEFAULT);
     CoTaskMemFree(item);
-    return ok ? value : L"";
+    return ok ? std::wstring(value.data()) : L"";
 }
 
-std::wstring chooseLauncher(HWND parent) {
+std::wstring chooseLauncher(HWND parent, const wchar_t* title = L"Виберіть EXE вашого Minecraft-лаунчера") {
     std::vector<wchar_t> name(32768, L'\0');
     OPENFILENAMEW info{};
     info.lStructSize = sizeof(info);
@@ -122,16 +201,19 @@ std::wstring chooseLauncher(HWND parent) {
     info.lpstrFile = name.data();
     info.nMaxFile = static_cast<DWORD>(name.size());
     info.lpstrFilter = L"Windows executable (*.exe)\0*.exe\0";
-    info.lpstrTitle = L"Виберіть EXE вашого Minecraft-лаунчера";
+    info.lpstrTitle = title;
     info.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&info) ? name.data() : L"";
 }
 
-struct SettingsDialog {
+struct SettingsDialog : DialogSizing {
     HWND window = nullptr;
     HWND parent = nullptr;
     HWND instancePath = nullptr;
     HWND gamePath = nullptr;
+    HWND javaPath = nullptr;
+    HWND memory = nullptr;
+    HWND manual = nullptr;
     std::vector<MinecraftInstance> catalog;
     HWND launcherPath = nullptr;
     HWND list = nullptr;
@@ -141,12 +223,11 @@ struct SettingsDialog {
     const std::vector<MinecraftInstance>* instances = nullptr;
     bool accepted = false;
 
-    int scaled(int value) const { return MulDiv(value, static_cast<int>(GetDpiForWindow(window)), 96); }
-
     HWND add(const wchar_t* kind, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
         HWND child = CreateWindowExW(0, kind, text, WS_CHILD | WS_VISIBLE | style,
             scaled(x), scaled(y), scaled(w), scaled(h), window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        remember(child, x, y, w, h);
         return child;
     }
 
@@ -154,26 +235,44 @@ struct SettingsDialog {
         font = CreateFontW(-scaled(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         background = CreateSolidBrush(RGB(22, 26, 25));
-        add(L"STATIC", L"Точний Fabric-профіль", 0, 24, 20, 560, 25, 0);
-        list = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 24, 53, 560, 180, ID_INSTANCE_LIST);
+        add(L"STATIC", L"Точний Fabric-профіль", 0, 24, 12, 560, 22, 0);
+        list = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 24, 36, 560, 180, ID_INSTANCE_LIST);
         for (const auto& item : catalog) {
             auto label = fromUtf8(item.versionId) + L" — " + item.directory.wstring();
             SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
-        instancePath = add(L"EDIT", (settings.metadataRoot.empty() ? settings.instanceDir : settings.metadataRoot).c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 94, 448, 31, ID_PATH);
-        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 94, 102, 31, ID_PATH_PICK);
-        add(L"STATIC", L"Точна директорія гри (mods, options, saves)", 0, 24, 142, 560, 25, 0);
-        gamePath = add(L"EDIT", settings.instanceDir.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 174, 448, 31, ID_GAME_PATH);
-        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 174, 102, 31, ID_GAME_PATH_PICK);
-        add(L"STATIC", L"Встановлений Minecraft Launcher / TLauncher / Legacy", 0, 24, 226, 560, 25, 0);
-        launcherPath = add(L"EDIT", settings.launcherPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 258, 448, 31, ID_LAUNCHER);
-        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 258, 102, 31, ID_LAUNCHER_PICK);
-        add(L"STATIC", L"Legacy: вибраний Fabric-профіль запускається автоматично.\nУспіх підтверджується тільки самим DashClient через приватний IPC.\nПерше поле — корінь із versions; друге — фактична директорія гри.", 0, 24, 310, 560, 74, 0);
-        add(L"BUTTON", L"Перевірити файли", WS_TABSTOP, 24, 405, 174, 32, ID_VERIFY);
-        add(L"BUTTON", L"Попередня версія", WS_TABSTOP, 210, 405, 174, 32, ID_ROLLBACK);
-        add(L"BUTTON", L"Журнал", WS_TABSTOP, 396, 405, 188, 32, ID_LOGS);
-        add(L"BUTTON", L"Зберегти", WS_TABSTOP | BS_DEFPUSHBUTTON, 340, 468, 118, 34, ID_SETTINGS_SAVE);
-        add(L"BUTTON", L"Скасувати", WS_TABSTOP, 468, 468, 116, 34, ID_SETTINGS_CANCEL);
+        add(L"STATIC", L"Корінь Minecraft із папкою versions", 0, 24, 74, 560, 22, 0);
+        instancePath = add(L"EDIT", (settings.metadataRoot.empty() ? settings.instanceDir : settings.metadataRoot).c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 98, 448, 29, ID_PATH);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 98, 102, 29, ID_PATH_PICK);
+        add(L"STATIC", L"Точна директорія гри (mods, options, saves)", 0, 24, 136, 560, 22, 0);
+        gamePath = add(L"EDIT", settings.instanceDir.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 160, 448, 29, ID_GAME_PATH);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 160, 102, 29, ID_GAME_PATH_PICK);
+        add(L"STATIC", L"Встановлений Minecraft Launcher / TLauncher / Legacy", 0, 24, 198, 560, 22, 0);
+        launcherPath = add(L"EDIT", settings.launcherPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 222, 448, 29, ID_LAUNCHER);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 222, 102, 29, ID_LAUNCHER_PICK);
+        add(L"STATIC", L"Java x64 — порожнє поле: автоматичний пошук", 0, 24, 260, 560, 22, 0);
+        javaPath = add(L"EDIT", settings.javaPath.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 284, 448, 29, ID_JAVA_PATH);
+        add(L"BUTTON", L"Вибрати…", WS_TABSTOP, 482, 284, 102, 29, ID_JAVA_PICK);
+        add(L"STATIC", L"RAM для Minecraft у MiB — 0: автоматично", 0, 24, 322, 560, 22, 0);
+        memory = add(L"EDIT", std::to_wstring(settings.memoryMiB).c_str(), ES_NUMBER | WS_BORDER | WS_TABSTOP, 24, 346, 126, 29, ID_MEMORY);
+        const auto system = inspectSystemEnvironment();
+        const auto budget = memoryBudget(system.totalMemoryBytes, system.availableMemoryBytes);
+        auto memoryHint = L"Авто: " + std::to_wstring(budget.recommendedMiB) + L" MiB; доступний бюджет: " + std::to_wstring(budget.maximumMiB) + L" MiB";
+        add(L"STATIC", memoryHint.c_str(), 0, 166, 350, 418, 24, 0);
+        const auto disk = inspectStorageSpace(settings.instanceDir.empty() ? localDataRoot() : settings.instanceDir);
+        auto environment = system.windowsName + L" build " + std::to_wstring(system.windowsBuild) + L" · " + system.architecture
+            + L"\nRAM: " + formatBytes(system.availableMemoryBytes) + L" / " + formatBytes(system.totalMemoryBytes)
+            + L" · диск: " + (disk.known ? formatBytes(disk.availableBytes) : std::wstring(L"невідомо"));
+        add(L"STATIC", environment.c_str(), 0, 24, 384, 560, 42, 0);
+        manual = add(L"BUTTON", L"Запускати Fabric вручну (Store / інший лаунчер)", WS_TABSTOP | BS_AUTOCHECKBOX, 24, 433, 560, 22, ID_MANUAL);
+        SetWindowTheme(manual, L"", L""); // Let this dark dialog supply readable checkbox text colors.
+        SendMessageW(manual, BM_SETCHECK, settings.manualLaunch ? BST_CHECKED : BST_UNCHECKED, 0);
+        add(L"STATIC", L"Java/RAM вище — для Legacy. Ручний режим очікує підтвердження гри.", 0, 24, 457, 560, 22, 0);
+        add(L"BUTTON", L"Перевірити файли", WS_TABSTOP, 24, 486, 174, 30, ID_VERIFY);
+        add(L"BUTTON", L"Попередня версія", WS_TABSTOP, 210, 486, 174, 30, ID_ROLLBACK);
+        add(L"BUTTON", L"Журнал", WS_TABSTOP, 396, 486, 188, 30, ID_LOGS);
+        add(L"BUTTON", L"Зберегти", WS_TABSTOP | BS_DEFPUSHBUTTON, 340, 542, 118, 32, ID_SETTINGS_SAVE);
+        add(L"BUTTON", L"Скасувати", WS_TABSTOP, 468, 542, 116, 32, ID_SETTINGS_CANCEL);
         for (std::size_t i = 0; i < catalog.size(); ++i) {
             if (catalog[i].directory == settings.instanceDir && (settings.versionId.empty() || catalog[i].versionId == settings.versionId)) {
                 SendMessageW(list, CB_SETCURSEL, i, 0); break;
@@ -204,12 +303,16 @@ struct SettingsDialog {
         if (!self) return DefWindowProcW(hwnd, msg, wparam, lparam);
         switch (msg) {
         case WM_CREATE: self->createControls(); return 0;
+        case WM_DPICHANGED:
+            self->rescale(hwnd, 610, 588, HIWORD(wparam), reinterpret_cast<RECT*>(lparam), self->font, 16);
+            return 0;
         case WM_ERASEBKGND: {
             RECT area{}; GetClientRect(hwnd, &area);
             FillRect(reinterpret_cast<HDC>(wparam), &area, self->background);
             return 1;
         }
         case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
             HDC dc = reinterpret_cast<HDC>(wparam);
@@ -233,6 +336,9 @@ struct SettingsDialog {
             } else if (LOWORD(wparam) == ID_LAUNCHER_PICK) {
                 auto value = chooseLauncher(hwnd);
                 if (!value.empty()) SetWindowTextW(self->launcherPath, value.c_str());
+            } else if (LOWORD(wparam) == ID_JAVA_PICK) {
+                auto value = chooseLauncher(hwnd, L"Виберіть java.exe сумісної Java x64");
+                if (!value.empty()) SetWindowTextW(self->javaPath, value.c_str());
             } else if (LOWORD(wparam) == ID_INSTANCE_LIST && HIWORD(wparam) == CBN_SELCHANGE) {
                 LRESULT index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
                 if (index >= 0 && static_cast<std::size_t>(index) < self->catalog.size()) {
@@ -250,7 +356,7 @@ struct SettingsDialog {
                 }
                 auto launcher = fs::path(windowText(self->launcherPath));
                 std::error_code error;
-                if (!launcher.empty() && (!fs::is_regular_file(launcher, error) || launcher.extension() != L".exe")) {
+                if (!launcher.empty() && (!fs::is_regular_file(launcher, error) || _wcsicmp(launcher.extension().c_str(), L".exe") != 0)) {
                     MessageBoxW(hwnd, L"Виберіть наявний EXE Minecraft-лаунчера або залиште поле порожнім.", L"DashClient", MB_OK | MB_ICONWARNING);
                     return 0;
                 }
@@ -259,12 +365,23 @@ struct SettingsDialog {
                 if (!fs::is_directory(game)) {
                     MessageBoxW(hwnd, L"Виберіть наявну фактичну директорію гри.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
                 }
+                const auto java = fs::path(windowText(self->javaPath));
+                if (!java.empty() && (!java.is_absolute() || !fs::is_regular_file(java))) {
+                    MessageBoxW(hwnd, L"Виберіть наявний java.exe або залиште поле порожнім для автоматичного пошуку.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                }
+                const auto ram = windowText(self->memory);
+                if (ram.empty() || ram.size() > 7 || ram.find_first_not_of(L"0123456789") != std::wstring::npos || std::stoull(ram) > 1048576) {
+                    MessageBoxW(hwnd, L"Вкажіть RAM у MiB або 0 для автоматичного бюджету.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                }
                 self->settings.instanceDir = fs::weakly_canonical(game);
                 self->settings.metadataRoot = selected.directory;
                 self->settings.versionId.clear();
                 auto index = SendMessageW(self->list, CB_GETCURSEL, 0, 0);
                 if (index >= 0 && static_cast<std::size_t>(index) < self->catalog.size()) self->settings.versionId = self->catalog[index].versionId;
                 self->settings.launcherPath = launcher;
+                self->settings.javaPath = java;
+                self->settings.memoryMiB = static_cast<std::uint32_t>(std::stoul(ram));
+                self->settings.manualLaunch = SendMessageW(self->manual, BM_GETCHECK, 0, 0) == BST_CHECKED;
                 self->accepted = true;
                 DestroyWindow(hwnd);
             } else if (LOWORD(wparam) == ID_SETTINGS_CANCEL || LOWORD(wparam) == IDCANCEL) {
@@ -298,9 +415,11 @@ struct SettingsDialog {
         dialog.catalog = instances;
         RECT parentRect{};
         GetWindowRect(parent, &parentRect);
+        auto fit = placeWindow(610, 588, windowDpi(parent), parent, nullptr, true);
+        dialog.layoutDpi = fit.dpi;
         HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Налаштування DashClient",
-            WS_POPUP | WS_CAPTION | WS_SYSMENU, parentRect.left + 30, parentRect.top + 30,
-            MulDiv(626, GetDpiForWindow(parent), 96), MulDiv(559, GetDpiForWindow(parent), 96),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU, fit.bounds.left, fit.bounds.top,
+            fit.bounds.right - fit.bounds.left, fit.bounds.bottom - fit.bounds.top,
             parent, nullptr, wc.hInstance, &dialog);
         if (!window) return false;
         BOOL dark = TRUE;
@@ -321,7 +440,7 @@ struct SettingsDialog {
     }
 };
 
-struct CleanupDialog {
+struct CleanupDialog : DialogSizing {
     HWND window = nullptr;
     HWND parent = nullptr;
     HWND list = nullptr;
@@ -329,8 +448,6 @@ struct CleanupDialog {
     HBRUSH background = nullptr;
     const CleanupPlan* plan = nullptr;
     bool accepted = false;
-
-    int scaled(int value) const { return MulDiv(value, static_cast<int>(GetDpiForWindow(window)), 96); }
 
     void createControls() {
         background = CreateSolidBrush(RGB(22, 26, 25));
@@ -341,6 +458,7 @@ struct CleanupDialog {
                 scaled(x), scaled(y), scaled(w), scaled(h),
                 window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
             SendMessageW(handle, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            remember(handle, x, y, w, h);
             return handle;
         };
         child(L"STATIC", L"Тимчасові файли DashClient", 0, 20, 15, 790, 26, 0);
@@ -393,6 +511,12 @@ struct CleanupDialog {
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
         switch (msg) {
         case WM_CREATE: self->createControls(); return 0;
+        case WM_DPICHANGED:
+            self->rescale(hwnd, 834, 478, HIWORD(wp), reinterpret_cast<RECT*>(lp), self->font, 15);
+            ListView_SetColumnWidth(self->list, 0, self->scaled(505));
+            ListView_SetColumnWidth(self->list, 1, self->scaled(155));
+            ListView_SetColumnWidth(self->list, 2, self->scaled(125));
+            return 0;
         case WM_ERASEBKGND: {
             RECT area{}; GetClientRect(hwnd, &area);
             FillRect(reinterpret_cast<HDC>(wp), &area, self->background);
@@ -433,9 +557,11 @@ struct CleanupDialog {
         dialog.plan = &plan;
         RECT parentRect{};
         GetWindowRect(parent, &parentRect);
+        auto fit = placeWindow(834, 478, windowDpi(parent), parent, nullptr, true);
+        dialog.layoutDpi = fit.dpi;
         HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Очистка DashClient",
-            WS_POPUP | WS_CAPTION | WS_SYSMENU, parentRect.left, parentRect.top + 20,
-            MulDiv(850, GetDpiForWindow(parent), 96), MulDiv(510, GetDpiForWindow(parent), 96),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU, fit.bounds.left, fit.bounds.top,
+            fit.bounds.right - fit.bounds.left, fit.bounds.bottom - fit.bounds.top,
             parent, nullptr, wc.hInstance, &dialog);
         if (!window) return false;
         EnableWindow(parent, FALSE);
@@ -468,10 +594,11 @@ public:
         wc.hIconSm = wc.hIcon;
         wc.lpszClassName = L"DashClientLoaderWindow";
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
-        UINT dpi = GetDpiForSystem();
-        int width = MulDiv(820, dpi, 96), height = MulDiv(588, dpi, 96);
+        auto placement = placeWindow(820, 588, systemDpi(), nullptr);
+        dpi_ = placement.dpi;
+        const auto& bounds = placement.bounds;
         window_ = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"DashClient Loader",
-            WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+            WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
             nullptr, nullptr, instance_, this);
         if (!window_) return 1;
         ShowWindow(window_, show);
@@ -544,7 +671,6 @@ private:
     }
 
     void createControls() {
-        dpi_ = static_cast<float>(GetDpiForWindow(window_));
         buttonFont_ = CreateFontW(-pixels(14), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         settingsButton_ = button(L"Налаштування", ID_SETTINGS);
@@ -752,7 +878,9 @@ private:
                 result->processes = findRunningMinecraft();
                 if (job == Job::Scan || job == Job::Check) {
                     int minimum = result->selected.javaMajor > 0 ? result->selected.javaMajor : 8;
-                    result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
+                    if (!result->settings.manualLaunch && !result->settings.javaPath.empty())
+                        result->runtimes = {inspectJavaRuntime(result->settings.javaPath, minimum, 0, [this] { return cancelled_.load(); })};
+                    else result->runtimes = findJavaRuntimes(result->selected, minimum, 0, [this] { return cancelled_.load(); });
                     if (result->selected.recognized) {
                         try { result->installed = core.verifyInstalled(result->selected.directory); }
                         catch (const CoreError&) { result->installed = InstalledRuntime{}; }
@@ -928,7 +1056,7 @@ private:
     void primary() {
         if (busy_) return;
         receipt_.reset();
-        if (!selected_.recognized || settings_.launcherPath.empty() || settings_.versionId.empty()) { openSettings(); return; }
+        if (!selected_.recognized || (!settings_.manualLaunch && settings_.launcherPath.empty()) || settings_.versionId.empty()) { openSettings(); return; }
         start(Job::Launch);
     }
 
@@ -950,14 +1078,15 @@ private:
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
         case WM_DPICHANGED: {
-            dpi_ = static_cast<float>(HIWORD(wparam));
+            auto placement = placeWindow(820, 588, HIWORD(wparam), window_, reinterpret_cast<RECT*>(lparam));
+            dpi_ = placement.dpi;
             if (buttonFont_) DeleteObject(buttonFont_);
             buttonFont_ = CreateFontW(-pixels(14), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
             if (target_) target_->SetDpi(dpi_, dpi_);
-            RECT* suggested = reinterpret_cast<RECT*>(lparam);
-            SetWindowPos(window_, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
-                suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            const auto& bounds = placement.bounds;
+            SetWindowPos(window_, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
             layout();
             return 0;
         }
@@ -1022,7 +1151,7 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    initializeDpi();
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&common);
     HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

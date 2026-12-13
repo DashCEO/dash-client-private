@@ -293,7 +293,7 @@ public class DashClientClient implements ClientModInitializer {
                         case COMBAT -> "Combat";
                         case MOVEMENT -> "Movement";
                         case VISUALS -> switch (id) {
-                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur" -> "Render";
+                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur", "RadiusVisualizer" -> "Render";
                             default -> "Visual";
                         };
                         case UTILITY -> switch (id) {
@@ -425,6 +425,7 @@ public class DashClientClient implements ClientModInitializer {
         com.dash.client.client.helper.FTHelper.register();
         TntTimer.register();
         JumpCircles.register();
+        RadiusVisualizer.register();
         MotionBlur.register();
         ShieldBreaker.register();
         NoJumpDelay.register();
@@ -2278,6 +2279,7 @@ public class DashClientClient implements ClientModInitializer {
                     Module.combat("Tape Mouse", "Повтор кліку", "Повтор клика", CombatSuiteSettings.Feature.TAPE_MOUSE),
                     Module.combat("Auto Explosion", "Кристали в одиночній грі", "Кристаллы в одиночной игре", CombatSuiteSettings.Feature.AUTO_EXPLOSION)),
             VISUALS("Візуали", "Визуалы", "Visuals", "Ефекти й позначки", "Эффекты и метки", "Effects and markers",
+                    new Module("RadiusVisualizer", "Радіуси предметів", "Радиусы предметов", RadiusVisualizer::isEnabled, RadiusVisualizer::toggle),
                     new Module("Jump Circles", "Кола стрибка", "Круги прыжка", JumpCircles::isEnabled, JumpCircles::toggle),
                     new Module("Motion Blur", "Розмиття руху", "Размытие движения", MotionBlur::isEnabled, MotionBlur::toggle),
                     new Module("Auto Chunk Reload", "Автооновлення чанків", "Обновление чанков",

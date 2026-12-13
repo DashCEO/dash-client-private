@@ -175,6 +175,8 @@ int unitTests() {
     blocked(core, forged, untrusted, "signature verification failed", true);
     auto incompatibleJava = profile(fixture / "incompatible-java", "1.21.11", "0.19.5", 26);
     blocked(core, incompatibleJava, release, "Java x64", true);
+    incompatibleJava.manualLaunch = true;
+    blocked(core, incompatibleJava, release, "Java x64", true);
     bool providerCalled = false, cancelled = false;
     try { dash::prepareAndLaunch(core, forged, {}, [] { return true; }, [&] { providerCalled = true; return release; }); }
     catch (const std::exception&) { cancelled = true; }
@@ -203,6 +205,13 @@ int unitTests() {
         require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator did not repair the tracked runtime");
     }
     require(!fs::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "launch failure retained a secret intent");
+    launchFailure.manualLaunch = true;
+    launchFailure.launcherPath.clear();
+    stages.clear(); failed = false;
+    try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }, std::chrono::milliseconds(80)); }
+    catch (const std::exception&) { failed = true; }
+    require(failed && stages.contains("manual") && !stages.contains("running"), "manual Store/custom launcher path did not wait for actual Runtime");
+    require(!fs::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "manual launch timeout retained a secret intent");
     require(dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar") == unrelatedHash, "coordinator changed an unrelated mod");
     require(dash::findRunningMinecraft().empty(), "prerequisite fixture tests unexpectedly launched a game");
     std::cout << "PASS coordinator missing game/Fabric/profile, ambiguous profile, wrong MC/Fabric/Java, signature revalidation, cancellation, signed cache/install, failed launch cleanup, unrelated mods\n";

@@ -206,6 +206,7 @@ final class DashProfiles {
         profile.setProperty("aim.auraCritTiming", Boolean.toString(aim.auraCritTiming()));
         DashClientClient.captureAimOptions(profile);
         JumpCircles.capture(profile);
+        RadiusVisualizer.capture(profile);
         MotionBlur.capture(profile);
         TargetEsp.capture(profile);
         TntTimer.capture(profile);
@@ -290,7 +291,7 @@ final class DashProfiles {
         }
 
         DashClientClient.applyProfileAim(aim);
-        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !MotionBlur.apply(profile)
+        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !RadiusVisualizer.apply(profile) || !MotionBlur.apply(profile)
                 || !TargetEsp.apply(profile) || !TntTimer.apply(profile) || !ShieldBreaker.apply(profile)) {
             throw new IllegalArgumentException("Could not apply ported module settings");
         }

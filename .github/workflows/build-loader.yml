@@ -9,13 +9,18 @@ permissions:
   contents: read
 jobs:
   release-build:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        java: ['21', '25']
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ matrix.java }}
       - name: Configure static CRT build
         working-directory: loader
         run: cmake --preset windows-msvc-release
@@ -25,8 +30,13 @@ jobs:
       - name: Installation, platform and authenticated runtime tests
         working-directory: loader
         run: ctest --preset release
+      - name: Record actual runner environment
+        working-directory: loader
+        run: |
+          ./build-msvc/Release/dash_platform_tests.exe --environment
+          Get-CimInstance Win32_Processor | Select-Object Manufacturer, Name
       - uses: actions/upload-artifact@v7
         with:
-          name: DashClientLoader-windows-x64
+          name: DashClientLoader-${{ matrix.os }}-java${{ matrix.java }}-x64
           path: loader/build-msvc/Release/DashClientLoader.exe
           if-no-files-found: error

@@ -9,6 +9,7 @@
 #include <wincrypt.h>
 #include "dash/Core.h"
 #include "dash/ReleaseTrust.h"
+#include "dash/DisplayLayout.h"
 #include <nlohmann/json.hpp>
 #include <miniz.h>
 #include <array>
@@ -137,6 +138,29 @@ void shortPathCleanupRegression(const fs::path& temporary) {
 }
 
 int run() {
+    for (unsigned dpi : {96u, 120u, 144u, 192u, 288u}) {
+        for (auto desktop : {std::pair{800, 560}, std::pair{1366, 728}, std::pair{1920, 1040}, std::pair{3840, 2100}}) {
+            for (auto design : {std::pair{820, 588}, std::pair{626, 620}, std::pair{850, 510}}) {
+                const auto fit = dash::fitDisplay(design.first, design.second, desktop.first, desktop.second, dpi);
+                require(fit.width > 0 && fit.height > 0 && fit.width <= desktop.first && fit.height <= desktop.second,
+                    "DPI layout exceeds monitor work area");
+                require(fit.dpi > 0 && fit.dpi <= dpi, "DPI layout unexpectedly enlarges the UI");
+                require(std::abs(fit.width - design.first * fit.dpi / 96.0) < 2
+                    && std::abs(fit.height - design.second * fit.dpi / 96.0) < 2, "DPI layout distorts content proportions");
+            }
+        }
+    }
+    for (unsigned dpi : {96u, 120u, 144u, 192u, 288u}) {
+        for (auto desktop : {std::pair{800, 560}, std::pair{1366, 728}, std::pair{1920, 1040}, std::pair{3840, 2100}}) {
+            for (auto design : {std::pair{610, 588}, std::pair{834, 478}}) {
+                const int border = static_cast<int>(16 * dpi / 96), caption = static_cast<int>(32 * dpi / 96);
+                const auto fit = dash::fitDialogDisplay(design.first, design.second, desktop.first, desktop.second, dpi, border, caption);
+                require(fit.width <= desktop.first && fit.height <= desktop.second, "captioned high-DPI window exceeds work area");
+                require(std::lround(design.second * fit.dpi / 96.0) <= fit.height - caption + 1,
+                    "native high-DPI caption clipped scaled dialog controls");
+            }
+        }
+    }
     std::array<unsigned char, 8> bytes{};
     require(BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0, "RNG failed");
     fs::path temporary = fs::temp_directory_path() / ("dash-core-tests-" + hex(bytes.data(), bytes.size()));
@@ -205,10 +229,25 @@ int run() {
     require(installed.verified, "repair failed");
     dash::Settings settings{instance, {}, "uk"};
     settings.metadataRoot = instance;
+    settings.javaPath = temporary / L"java fixture.exe";
+    write(settings.javaPath, "settings identity fixture, never executed");
+    settings.memoryMiB = 1536;
+    settings.manualLaunch = true;
     settings.versionId = "Fabric 1.21.11";
     core.saveSettings(settings);
     require(core.loadSettings().instanceDir == instance, "settings did not persist");
     require(core.loadSettings().metadataRoot == instance && core.loadSettings().versionId == "Fabric 1.21.11", "exact launch profile did not persist");
+    require(core.loadSettings().javaPath == settings.javaPath && core.loadSettings().memoryMiB == 1536 && core.loadSettings().manualLaunch, "explicit Java, manual mode or memory setting did not persist");
+    settings.javaPath.clear(); settings.memoryMiB = 0;
+    core.saveSettings(settings);
+    require(core.loadSettings().javaPath.empty() && core.loadSettings().memoryMiB == 0, "automatic Java/memory defaults failed to load");
+    settings.launcherPath = temporary / L"Launcher.EXE";
+    write(settings.launcherPath, "launcher settings fixture, never executed");
+    core.saveSettings(settings);
+    require(core.loadSettings().launcherPath == settings.launcherPath, "case-insensitive Windows EXE selection was rejected");
+    settings.memoryMiB = 1048577;
+    rejects([&] { core.saveSettings(settings); }, "out-of-range RAM setting persisted");
+    settings.memoryMiB = 0;
     settings.versionId = "../outside";
     rejects([&] { core.saveSettings(settings); }, "unsafe profile ID persisted");
 

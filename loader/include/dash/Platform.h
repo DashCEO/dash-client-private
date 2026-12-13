@@ -1,11 +1,43 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace dash {
+
+struct SystemEnvironment {
+    std::uint32_t windowsMajor = 0, windowsMinor = 0, windowsBuild = 0;
+    std::wstring architecture, windowsName = L"Windows (unknown version)";
+    bool nativeX64 = false, processX64 = false, supportedWindows = false;
+    std::uint64_t totalMemoryBytes = 0, availableMemoryBytes = 0;
+    std::uint32_t logicalProcessors = 0;
+};
+
+struct StorageSpace {
+    std::filesystem::path directory;
+    std::uint64_t availableBytes = 0, totalBytes = 0;
+    bool known = false;
+    unsigned long errorCode = 0;
+};
+
+struct MemoryBudget {
+    std::uint32_t recommendedMiB = 0, maximumMiB = 0;
+    bool sufficient = false;
+};
+
+struct DiscoveryRoots {
+    std::filesystem::path roaming, local, profile, programFiles, programFilesX86;
+};
+
+SystemEnvironment inspectSystemEnvironment();
+std::wstring windowsDisplayName(std::uint32_t major, std::uint32_t minor, std::uint32_t build, bool workstation);
+StorageSpace inspectStorageSpace(const std::filesystem::path& directory);
+MemoryBudget memoryBudget(std::uint64_t totalBytes, std::uint64_t availableBytes);
+DiscoveryRoots systemDiscoveryRoots();
+bool javaVersionCompatible(int actualMajor, bool x64, int minimumMajor, int maximumMajor = 0);
 
 struct MinecraftInstance {
     std::filesystem::path directory;
@@ -44,6 +76,8 @@ struct LaunchRequest {
     JavaRuntime java;
     // Dedicated DashClient configuration; never an existing third-party launcher settings file.
     std::filesystem::path settingsPath;
+    std::uint32_t memoryMiB = 0; // zero selects the current machine's conservative recommendation
+    int javaMinimum = 0, javaMaximum = 0; // signed Runtime bounds supplied by the coordinator
 };
 
 struct LaunchResult {
@@ -60,9 +94,13 @@ MinecraftInstance inspectMinecraftInstance(const std::filesystem::path& director
 std::vector<MinecraftInstance> enumerateMinecraftProfiles(const std::filesystem::path& launcherGameRoot,
     const std::filesystem::path& explicitGameDirectory = {});
 std::vector<MinecraftInstance> findMinecraftInstances();
+std::vector<MinecraftInstance> findMinecraftInstances(const DiscoveryRoots& roots);
 std::vector<MinecraftProcess> findRunningMinecraft();
 std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int minimumMajor, int maximumMajor = 0,
-                                       const std::function<bool()>& cancelled = {});
+                                       const std::function<bool()>& cancelled = {},
+                                       const std::filesystem::path& preferred = {});
+JavaRuntime inspectJavaRuntime(const std::filesystem::path& executable, int minimumMajor, int maximumMajor = 0,
+                               const std::function<bool()>& cancelled = {});
 std::vector<std::filesystem::path> findMinecraftLaunchers();
 bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum);
 bool openMinecraftLauncher(const std::filesystem::path& launcher, std::wstring& error);

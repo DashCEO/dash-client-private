@@ -71,9 +71,26 @@ void markFixtureAsInstaller(const fs::path& executable) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 2 && std::wstring(argv[1]) == L"--environment") {
+            const auto machine = dash::inspectSystemEnvironment();
+            std::wcout << machine.windowsName << L" kernel " << machine.windowsMajor << L'.' << machine.windowsMinor << L" build " << machine.windowsBuild
+                << L" native=" << machine.architecture << L" supported=" << machine.supportedWindows
+                << L" totalMiB=" << machine.totalMemoryBytes / (1024 * 1024) << L" availableMiB=" << machine.availableMemoryBytes / (1024 * 1024) << L'\n';
+            const auto budget = dash::memoryBudget(machine.totalMemoryBytes, machine.availableMemoryBytes);
+            std::wcout << L"Heap recommendationMiB=" << budget.recommendedMiB << L" safeMaximumMiB=" << budget.maximumMiB << L'\n';
+            const auto runtimes = dash::findJavaRuntimes({}, 17);
+            for (const auto& runtime : runtimes) std::wcout << L"Actual JVM " << runtime.description << L" compatible17=" << runtime.compatible
+                << L" compatible21to25=" << dash::javaVersionCompatible(runtime.major, runtime.x64, 21, 25) << L'\n';
+            require(!machine.windowsName.empty() && machine.supportedWindows && machine.nativeX64 && machine.processX64 && !runtimes.empty(), "Actual host environment check failed");
+            return 0;
+        }
         // A copied test binary acts only as an argument-capture JVM fixture; no Java/JAR/game code runs.
         if (argc > 1 && std::wstring(argv[1]) == L"-XshowSettings:properties") {
-            std::cout << "    java.version = 25.0.4\n    sun.arch.data.model = 64\n";
+            std::array<wchar_t, 32768> image{};
+            GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+            const auto family = fs::path(image.data()).parent_path().parent_path().filename().wstring();
+            const int major = family == L"java17" ? 17 : family == L"java21" || family == L"java32" ? 21 : 25;
+            std::cout << "    java.version = " << major << ".0.4\n    sun.arch.data.model = " << (family == L"java32" ? 32 : 64) << "\n";
             return 0;
         }
         for (int i = 1; i < argc; ++i) if (std::wstring(argv[i]) == L"-jar") {
@@ -87,6 +104,45 @@ int wmain(int argc, wchar_t** argv) {
         fs::path fixture = root / (L"platform-" + std::to_wstring(GetCurrentProcessId()));
         require(!fs::exists(fixture), "Fixture already exists");
         fs::create_directories(fixture);
+
+        constexpr std::uint64_t MiB = 1024 * 1024, GiB = MiB * 1024;
+        auto small = dash::memoryBudget(2 * GiB, 768 * MiB);
+        require(!small.sufficient && small.maximumMiB < 512, "Insufficient memory was treated as a usable game heap");
+        auto ordinary = dash::memoryBudget(8 * GiB, 5 * GiB);
+        require(ordinary.sufficient && ordinary.recommendedMiB == 2048 && ordinary.maximumMiB < 5 * 1024, "Ordinary machine RAM recommendation is excessive");
+        auto powerful = dash::memoryBudget(64 * GiB, 48 * GiB);
+        require(powerful.recommendedMiB == 4096 && powerful.maximumMiB > powerful.recommendedMiB, "Automatic cap incorrectly limits explicit user RAM");
+        require(!dash::memoryBudget(0, 0).sufficient && dash::memoryBudget(4 * GiB, 100 * GiB).maximumMiB <= 3072,
+            "Unknown or inconsistent memory input was not bounded");
+        require(dash::javaVersionCompatible(17, true, 17) && !dash::javaVersionCompatible(17, true, 21), "Java17 metadata constraint failed");
+        require(dash::javaVersionCompatible(21, true, 21) && dash::javaVersionCompatible(25, true, 21, 25), "Java21/25 compatibility failed");
+        require(!dash::javaVersionCompatible(26, true, 21, 25) && !dash::javaVersionCompatible(21, false, 21)
+            && !dash::javaVersionCompatible(21, true, 0) && !dash::javaVersionCompatible(21, true, 25, 21), "Unknown, wrong architecture or contradictory Java constraint accepted");
+        auto disk = dash::inspectStorageSpace(fixture / L"not created/Україна/instance");
+        require(disk.known && disk.directory == fixture && disk.totalBytes > 0 && disk.availableBytes <= disk.totalBytes,
+            "Disk space for a future directory did not use its actual existing volume");
+        require(!dash::inspectStorageSpace({}).known, "Empty disk path was silently queried against cwd");
+        require(dash::windowsDisplayName(10, 0, 19045, true) == L"Windows 10"
+            && dash::windowsDisplayName(10, 0, 22631, true) == L"Windows 11"
+            && dash::windowsDisplayName(10, 0, 26100, false) == L"Windows Server"
+            && !dash::windowsDisplayName(0, 0, 0, true).empty(), "Windows workstation and server names were confused with kernel version");
+        auto machine = dash::inspectSystemEnvironment();
+        require(!machine.windowsName.empty() && machine.windowsMajor >= 10 && machine.windowsBuild && machine.nativeX64 && machine.processX64
+            && machine.totalMemoryBytes > 0 && machine.availableMemoryBytes <= machine.totalMemoryBytes && machine.logicalProcessors > 0,
+            "Actual Windows x64 environment detection failed");
+
+        dash::DiscoveryRoots custom;
+        custom.profile = fixture / L"users/Олена Користувач";
+        custom.roaming = custom.profile / L"AppData/Roaming";
+        custom.local = custom.profile / L"AppData/Local";
+        const auto customGame = custom.roaming / L".minecraft";
+        write(customGame / L"versions/1.20.1/1.20.1.json", R"({"id":"1.20.1","javaVersion":{"majorVersion":17}})");
+        write(customGame / L"versions/fabric-loader-0.19.5-1.20.1/fabric-loader-0.19.5-1.20.1.json",
+            R"({"id":"fabric-loader-0.19.5-1.20.1","inheritsFrom":"1.20.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+        auto alternateUser = dash::findMinecraftInstances(custom);
+        require(alternateUser.size() == 1 && alternateUser.front().directory == customGame && alternateUser.front().javaMajor == 17,
+            "Different username / Cyrillic / space-containing KnownFolder roots were not respected");
+        require(dash::findMinecraftInstances(dash::DiscoveryRoots{}).empty(), "Absent KnownFolders triggered relative filesystem scans");
 
         require(!dash::inspectMinecraftInstance(fixture / L"missing").recognized, "Missing instance accepted");
         auto standard = fixture / L"minecraft";
@@ -151,13 +207,27 @@ int wmain(int argc, wchar_t** argv) {
         fs::copy_file(executable.data(), package / L"LL.exe");
         fs::create_directories(package / L"java fixture/bin");
         fs::copy_file(executable.data(), package / L"java fixture/bin/java.exe");
+        for (const wchar_t* name : {L"java17", L"java21", L"java25", L"java32"}) {
+            auto directory = fixture / name / L"bin";
+            fs::create_directories(directory);
+            fs::copy_file(executable.data(), directory / L"java.exe");
+            auto probe = dash::inspectJavaRuntime(directory / L"java.exe", 17, 25);
+            require(probe.major == (std::wstring(name) == L"java17" ? 17 : std::wstring(name) == L"java25" ? 25 : 21), "Actual Java version-probe fixture returned wrong version");
+            require(probe.compatible == (std::wstring(name) != L"java32"), "Actual Java architecture-probe fixture accepted x86 or rejected x64");
+        }
         dash::LaunchRequest request;
         request.launcherPath = package / L"LL.exe";
         request.instance = *flattened;
         request.java.executable = package / L"java fixture/bin/java.exe";
+        request.memoryMiB = 512;
+        request.javaMinimum = 21;
+        request.javaMaximum = 25;
         auto noJava = request;
         noJava.java.executable.clear();
         require(!dash::launchFabricInstance(noJava).dispatched, "Missing Java launched");
+        auto excessMemory = request;
+        excessMemory.memoryMiB = UINT32_MAX;
+        require(!dash::launchFabricInstance(excessMemory).dispatched, "Excessive explicit heap allocation was accepted");
         auto ambiguous = request;
         ambiguous.instance.explicitGameDirectory = false;
         require(dash::launchFabricInstance(ambiguous).manualRequired, "Unknown Legacy subfolder mode was guessed");
@@ -230,6 +300,8 @@ int wmain(int argc, wchar_t** argv) {
             require(preferences.find("minecraft.jre.type=custom\r\n") != std::string::npos
                 && preferences.find("minecraft.jre.custom.path=" + dash::escapeJavaPropertyValue(fs::weakly_canonical(request.java.executable).wstring()) + "\r\n") != std::string::npos,
                 "Current Legacy JavaManagerConfig keys were not set to verified Java");
+            require(preferences.find("minecraft.xmx=512\r\n") != std::string::npos,
+                "Verified user heap was not passed through the modern Legacy memory key");
             require(preferences.find("login.account") == std::string::npos && preferences.find("auth") == std::string::npos,
                 "Own generated preferences manufactured account data");
             preferencesFile.close();

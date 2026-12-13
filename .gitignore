@@ -77,3 +77,9 @@ __pycache__/
 /validation/launch/minecraft-listener-error.txt
 /validation/launch/early-shutdown-freetype-proof/
 /validation/launch/final-proof.json
+/validation/radius/run/
+/validation/radius/classes/
+/validation/radius/screenshots/
+/validation/radius/*.args
+/validation/radius/*result.txt
+/validation/radius/*.log

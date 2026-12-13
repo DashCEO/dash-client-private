@@ -92,6 +92,9 @@ struct Settings {
     std::string language = "uk";
     fs::path metadataRoot;
     std::string versionId;
+    fs::path javaPath;
+    std::uint32_t memoryMiB = 0; // 0: derive a conservative budget from this machine.
+    bool manualLaunch = false; // Store/custom launcher: install, then await a normal Fabric launch.
 };
 
 struct CleanupEntry {

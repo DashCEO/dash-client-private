@@ -687,7 +687,7 @@ Settings Core::loadSettings() const {
     Lock lock(paths_.root);
     auto data = readOrEmpty(paths_.root / L"settings.json");
     if (data.empty()) return {};
-    fields(data, {"schema", "instanceDir", "launcherPath", "language", "metadataRoot", "versionId"});
+    fields(data, {"schema", "instanceDir", "launcherPath", "language", "metadataRoot", "versionId", "javaPath", "memoryMiB", "manualLaunch"});
     if (integerField(data, "schema", 1) != 1) throw CoreError("Unsupported loader settings version.");
     Settings settings;
     if (data.contains("instanceDir") && data["instanceDir"].is_string()) settings.instanceDir = fs::path(wide(data["instanceDir"].get<std::string>()));
@@ -695,6 +695,12 @@ Settings Core::loadSettings() const {
     if (data.contains("language")) settings.language = textField(data, "language", 8);
     if (data.contains("metadataRoot") && data["metadataRoot"].is_string()) settings.metadataRoot = fs::path(wide(data["metadataRoot"].get<std::string>()));
     if (data.contains("versionId") && data["versionId"].is_string()) settings.versionId = data["versionId"].get<std::string>();
+    if (data.contains("javaPath") && data["javaPath"] != "") settings.javaPath = fs::path(wide(textField(data, "javaPath", 32768)));
+    if (data.contains("memoryMiB")) settings.memoryMiB = static_cast<std::uint32_t>(integerField(data, "memoryMiB", 1048576));
+    if (data.contains("manualLaunch")) {
+        if (!data["manualLaunch"].is_boolean()) throw CoreError("Invalid manual-launch setting.");
+        settings.manualLaunch = data["manualLaunch"].get<bool>();
+    }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") settings.language = "uk";
     return settings;
 }
@@ -703,17 +709,24 @@ void Core::saveSettings(const Settings& settings) {
     Lock lock(paths_.root);
     if (!settings.instanceDir.empty()) canonicalInstance(settings.instanceDir);
     if (!settings.metadataRoot.empty()) canonicalInstance(settings.metadataRoot);
+    if (settings.memoryMiB > 1048576) throw CoreError("Invalid Java memory allocation.");
+    if (!settings.javaPath.empty()) {
+        noReparse(settings.javaPath);
+        if (!settings.javaPath.is_absolute() || !fs::is_regular_file(settings.javaPath))
+            throw CoreError("Select an existing absolute Java executable path or use automatic detection.");
+    }
     if (settings.versionId.size() > 160 || settings.versionId.find_first_of("/\\:\r\n") != std::string::npos
             || settings.versionId.find("..") != std::string::npos) throw CoreError("Invalid exact Minecraft profile ID.");
     if (!settings.launcherPath.empty()) {
         noReparse(settings.launcherPath);
-        if (!fs::is_regular_file(settings.launcherPath) || settings.launcherPath.extension() != L".exe")
+        if (!fs::is_regular_file(settings.launcherPath) || _wcsicmp(settings.launcherPath.extension().c_str(), L".exe") != 0)
             throw CoreError("Select an existing launcher EXE.");
     }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") throw CoreError("Unsupported interface language.");
     writeAtomic(paths_.root / L"settings.json", Json{{"schema", 1}, {"instanceDir", utf8(settings.instanceDir.native())},
         {"launcherPath", utf8(settings.launcherPath.native())}, {"language", settings.language},
-        {"metadataRoot", utf8(settings.metadataRoot.native())}, {"versionId", settings.versionId}}.dump(2));
+        {"metadataRoot", utf8(settings.metadataRoot.native())}, {"versionId", settings.versionId},
+        {"javaPath", utf8(settings.javaPath.native())}, {"memoryMiB", settings.memoryMiB}, {"manualLaunch", settings.manualLaunch}}.dump(2));
 }
 
 Release Core::verifyRelease(const std::string& manifestBytes, const std::string& signatureBytes) const {
