@@ -23,13 +23,25 @@ jobs:
           java-version: ${{ matrix.java }}
       - name: Configure static CRT build
         working-directory: loader
-        run: cmake --preset windows-msvc-release
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $instances = @(& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8 | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0 -or $instances.Count -ne 1) { throw 'A Visual Studio C++ x64 instance was not found.' }
+          $instance = $instances[0]
+          $major = ([version]$instance.installationVersion).Major
+          $capabilities = cmake -E capabilities | ConvertFrom-Json
+          $generator = $capabilities.generators | Where-Object { $_.name -like "Visual Studio $major *" } | Select-Object -First 1 -ExpandProperty name
+          if (-not $generator) { throw "This CMake cannot generate projects for installed Visual Studio $major." }
+          Write-Host "Using $generator at $($instance.installationPath)"
+          cmake -S . -B build-msvc -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$($instance.installationPath)" -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile
         working-directory: loader
-        run: cmake --build --preset release
+        run: cmake --build build-msvc --config Release
       - name: Installation, platform and authenticated runtime tests
         working-directory: loader
-        run: ctest --preset release
+        run: ctest --test-dir build-msvc -C Release --output-on-failure
       - name: Record actual runner environment
         working-directory: loader
         run: |
