@@ -48,8 +48,11 @@ public final class LoaderControl {
         String list = folder + "/mods.txt";
         String modsProperty = System.getProperty("fabric.modsFolder", "").replace('\\', '/');
         String listProperty = System.getProperty("fabric.addMods", "").replace('\\', '/');
-        if (!modsProperty.startsWith(".dash-loader/fabric-") && !listProperty.startsWith("@.dash-loader/fabric-"))
+        if (!modsProperty.startsWith(".dash-loader/fabric-") && !listProperty.startsWith("@.dash-loader/fabric-")) {
+            if (!Files.notExists(gameDirectory.resolve(list), LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Launcher omitted the expected Fabric session arguments");
             return null; // Normal game or manual launch. Only the original installed path may publish.
+        }
         if (!folder.equals(modsProperty) || !("@" + list).equals(listProperty))
             throw new IOException("Unexpected Fabric session arguments");
 
