@@ -86,6 +86,9 @@ try {
         $matchesByPath = @(Get-Process -Name 'DashClientLoader' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program })
         if ($matchesByPath.Count -ne 1) {throw 'Expected a single updated process in the QA folder'}
         $loader = $matchesByPath[0]
+        # Get-Process attaches by PID. Pin its handle while it is alive so
+        # ExitCode is available even after Windows releases the child PID.
+        $retainedHandle = $loader.Handle
         Assert-DashHash $program $expectedExe
         Assert-DashHash "$data\cache\$($expectedExe.ToLowerInvariant())\DashClientLoader.exe" $expectedExe
         Wait-DashFixture { @(Get-ChildItem -LiteralPath $bin -Force).Count -eq 1 } 'old EXE backup removal' 35
@@ -127,4 +130,4 @@ try {
     }
 }
 if (Test-Path -LiteralPath $session) {throw 'Temporary session still active'}
-Write-Output 'PASS Loader closed normally and revoked pending launch session'
+Write-Output "PASS Loader closed with exit code $($loader.ExitCode) and revoked pending launch session"
