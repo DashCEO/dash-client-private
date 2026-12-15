@@ -91,16 +91,19 @@ final class KillAuraScreen extends Screen {
                     rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(0), innerWidth, controlHeight).build());
-                toggle(1, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
-                        () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
+                int row = 1;
+                if (com.dash.client.client.core.RotationDebug.available()) {
+                    toggle(row++, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
+                            () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
+                }
                 addRenderableWidget(DashButton.create(sortLabel(), button -> {
                     DashCombat.SortMode[] values = DashCombat.SortMode.values();
                     sortMode = values[(sortMode.ordinal() + 1) % values.length];
                     button.setMessage(sortLabel());
-                }).bounds(left + 12, rowY(2), innerWidth, controlHeight).build());
-                addRenderableWidget(new AuraSlider(3, text("Дистанція", "Дистанция", "Range"),
+                }).bounds(left + 12, rowY(row++), innerWidth, controlHeight).build());
+                addRenderableWidget(new AuraSlider(row++, text("Дистанція", "Дистанция", "Range"),
                         range, 2.5, 6.0, 0.1, false, value -> range = value));
-                addRenderableWidget(new AuraSlider(4, "FOV", fov, 30, 360, 5, true, value -> fov = value));
+                addRenderableWidget(new AuraSlider(row, "FOV", fov, 30, 360, 5, true, value -> fov = value));
             }
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);

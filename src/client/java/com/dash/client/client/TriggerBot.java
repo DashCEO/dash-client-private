@@ -7,7 +7,7 @@ import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashRotationController;
 import com.dash.client.client.core.DashRotationController.Owner;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
-import com.dash.client.client.mixin.LocalPlayerSprintAccessor;
+import com.dash.client.client.core.RotationDebug;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
@@ -302,7 +302,6 @@ final class TriggerBot {
             }
             DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, config.rotationStyle(),
                     ready, (float) config.range());
-            client.gameRenderer.pick(1.0F);
         } else {
             resetRotations(client);
         }
@@ -326,9 +325,8 @@ final class TriggerBot {
                 }
             }
             if (!player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return;
-            if (config.sprintReset() && DashClientClient.resetSprintForAttack(player)) {
-                ((LocalPlayerSprintAccessor) player).dash$syncSprinting();
-            }
+            if (config.sprintReset()) DashClientClient.resetSprintForAttack(player);
+            RotationDebug.attack();
             ManualHitFeedback.recordTriggerBot(client, hit);
             client.gameMode.attack(player, target);
             lastAttackNanos = System.nanoTime();

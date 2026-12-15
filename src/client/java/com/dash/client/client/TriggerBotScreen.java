@@ -94,8 +94,10 @@ final class TriggerBotScreen extends Screen {
                     rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(1), innerWidth, controlHeight).build());
-                toggle(2, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
-                        () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
+                if (com.dash.client.client.core.RotationDebug.available()) {
+                    toggle(2, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
+                            () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
+                }
             }
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);

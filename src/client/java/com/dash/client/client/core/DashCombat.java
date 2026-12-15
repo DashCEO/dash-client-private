@@ -211,9 +211,12 @@ public final class DashCombat {
         DashRotationController.updateTarget(client, DashRotationController.Owner.KILL_AURA,
                 best, rotationStyle, attackReady, (float) auraRange);
         if (!attackReady) return;
-        if (auraRequireAim && (!(attackFilters.pick(player, auraRange) instanceof EntityHitResult hit)
+        // Render-only head tracking must never determine an attack or a sprint reset.
+        // The stricter option also requires the vanilla crosshair to agree with our ray.
+        if (auraRequireAim && (!(client.hitResult instanceof EntityHitResult cursor) || cursor.getEntity() != best)) return;
+        if (!(attackFilters.pick(player, auraRange) instanceof EntityHitResult hit)
                 || hit.getEntity() != best
-                || player.getEyePosition(1.0F).distanceToSqr(hit.getLocation()) > auraRange * auraRange)) return;
+                || player.getEyePosition(1.0F).distanceToSqr(hit.getLocation()) > auraRange * auraRange) return;
 
         int prevSlot = -1;
         Inventory inv = player.getInventory();
@@ -226,7 +229,8 @@ public final class DashCombat {
         }
         try {
             if (!player.isWithinAttackRange(best.getBoundingBox(), 0.0)) return;
-            if (auraSprintReset) com.dash.client.client.DashClientClient.resetSprintForAttack(player);
+            if (auraSprintReset) DashClientClient.resetSprintForAttack(player);
+            RotationDebug.attack();
             client.gameMode.attack(player, best);
             player.swing(InteractionHand.MAIN_HAND);
             if (attackObserver != null) {

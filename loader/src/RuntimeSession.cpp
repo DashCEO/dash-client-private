@@ -238,6 +238,8 @@ struct RuntimeSession::Impl {
             || expected.javaMin < 1 || expected.javaMax < expected.javaMin || expected.javaMax > 99)
             throw CoreError("Invalid expected runtime identity.");
         version(expected.fabricLoaderMin);
+        if (!expected.selectedFabricVersion.empty() && version(expected.selectedFabricVersion) < version(expected.fabricLoaderMin))
+            throw CoreError("Selected Fabric Loader does not meet the signed runtime requirements.");
         expected.gameDirectory = canonicalDirectory(expected.gameDirectory);
         auto directory = expected.gameDirectory / L".dash-loader";
         noReparse(directory);
@@ -344,6 +346,7 @@ struct RuntimeSession::Impl {
         result.initialized = true;
         if (_wcsicmp(result.gameDirectory.c_str(), expected.gameDirectory.c_str()) != 0 || result.minecraftVersion != expected.minecraftVersion
             || version(result.fabricLoader) < version(expected.fabricLoaderMin) || result.runtimeVersion != expected.runtimeVersion
+            || (!expected.selectedFabricVersion.empty() && result.fabricLoader != expected.selectedFabricVersion)
             || result.runtimeSha256 != expected.runtimeSha256 || result.javaMajor < expected.javaMin || result.javaMajor > expected.javaMax
             || result.javaArchitecture != "x64") throw CoreError("Runtime initialization identity or compatibility does not match this launch.");
         return result;

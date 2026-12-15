@@ -111,6 +111,7 @@ struct Settings {
     fs::path javaPath;
     std::uint32_t memoryMiB = 0; // 0: derive a conservative budget from this machine.
     bool manualLaunch = false; // Store/custom launcher: install, then await a normal Fabric launch.
+    bool profilePinned = false; // Explicit user choice; older automatic selections can be re-evaluated.
 };
 
 struct CleanupEntry {
@@ -183,7 +184,7 @@ public:
     static std::string sha256File(const fs::path& path);
     static std::string sha256Bytes(const std::string& bytes);
     static std::string inspectJar(const fs::path& path, const std::string& expectedModId,
-                                  const std::string& expectedVersion = {});
+                                  const std::string& expectedVersion = {}, const Release* release = nullptr);
 
 private:
     AppPaths paths_;

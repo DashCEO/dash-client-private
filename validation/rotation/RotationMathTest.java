@@ -1,6 +1,7 @@
 package com.dash.client.client.core;
 
 import com.dash.client.client.core.DashRotationController.Owner;
+import net.minecraft.world.phys.AABB;
 
 /** Pure checks against the production rotation classes on the mapped client classpath. */
 public final class RotationMathTest {
@@ -12,7 +13,80 @@ public final class RotationMathTest {
         return Math.abs(a - b) < 0.0001F;
     }
 
+    private static void funTime() {
+        var bounds = new AABB(-.3, 0, -.3, .3, 1.8, .3);
+        check(RotationMath.clearance(bounds, bounds.move(.59, 0, .59)) == 0, "overlapping footprints");
+        check(RotationMath.clearance(bounds, bounds.move(0, 0, -.60)) == 0, "touching footprints");
+        check(near(RotationMath.clearance(bounds, bounds.move(0, 0, .90)), .5F), "clearance midpoint");
+        check(near(RotationMath.clearance(bounds, bounds.move(-1.2, 0, 0)), 1F), "full clearance");
+        check(RotationMath.funTime(0, 0, 179, 30, false, 0, 0, 16, 8) == null, "overlap yields");
+        check(RotationMath.funTime(0, 0, 179, 30, true, 0, 1, 0, 0) == null, "rear target yields");
+        check(RotationMath.funTime(0, 0, Float.NaN, 30, true, 0, 1, 0, 0) == null, "invalid goal");
+        var after = RotationMath.funTime(0, 0, 175, 0, false, 0, 1, 0, 0);
+        check(after.yaw() > 0 && after.yaw() <= 6, "stationary tracking resumes smoothly");
+        var seam = RotationMath.funTime(179, -45, -179, 45, true, 179, 1, 0, 0);
+        check(seam.yaw() > 179 && seam.yaw() <= 181, "short moving seam crossing");
+
+        for (int sensitivity = 0; sensitivity <= 100; sensitivity++) {
+            for (float start : new float[] {-359, -179, 0, 179, 359}) {
+                for (int side : new int[] {-1, 1}) {
+                    float yaw = start, pitch = -10, vy = 0, vp = 0, ry = 0, rp = 0;
+                    RotationState state = new RotationState();
+                    for (int tick = 0; tick < 180; tick++) {
+                        state.begin();
+                        state.select(false, true, false);
+                        float heading = state.movementHeading(yaw, true);
+                        check(heading == start, "moving heading drift");
+                        // Alternate targets, close through contact, pass, and return on the other side.
+                        float relative = side * (tick < 40 ? 70 : tick < 80 ? 20 : tick < 120 ? -175 : -72);
+                        float goal = RotationMath.difference(0, start + relative);
+                        float gap = RotationMath.clearance(bounds, bounds.move(0, 0, (90 - tick) * .05));
+                        var req = RotationMath.funTime(yaw, pitch, goal, 60, true, heading, gap, vy, vp);
+                        if (gap == 0 || Math.abs(relative) >= 90) {
+                            check(req == null, "no turn on overlap or rear pass");
+                            vy = vp = ry = rp = 0;
+                        } else {
+                            check(req != null, "lost normal tracking");
+                            vy = req.yaw() - yaw;
+                            vp = req.pitch() - pitch;
+                            var step = RotationMath.step(yaw, pitch, req, sensitivity / 100.0,
+                                    vy * ry > 0 ? ry : 0, vp * rp > 0 ? rp : 0);
+                            check(Math.abs(step.yaw() - yaw) <= 4.001F, "per-tick yaw limit");
+                            check(Math.abs(step.pitch() - pitch) <= 10.001F, "per-tick pitch limit");
+                            yaw = step.yaw();
+                            pitch = step.pitch();
+                            ry = step.remainderYaw();
+                            rp = step.remainderPitch();
+                            if (tick == 20) check((yaw - start) * side > 8, "tracking while moving");
+                        }
+                        check(Math.abs(yaw - start) <= 12.001F, "cumulative heading limit");
+                        state.end();
+                    }
+                    state.begin();
+                    state.select(false, true, false);
+                    check(state.movementHeading(yaw, false) == yaw, "movement release");
+                    state.end();
+                    state.begin();
+                    state.select(false, true, false);
+                    check(state.movementHeading(42, true) == 42, "new heading");
+                    state.manualInput();
+                    state.end();
+                    state.begin();
+                    state.select(false, true, false);
+                    check(state.movementHeading(-73, true) == -73, "manual heading");
+                    state.end();
+                    state.disconnect();
+                    state.begin();
+                    state.select(false, true, false);
+                    check(state.movementHeading(82, true) == 82, "new session heading");
+                }
+            }
+        }
+        System.out.println("PASS FunTime: 181800 simulated ticks, tracking, crossing, yaw budget and release");
+    }
+
     public static void main(String[] args) {
+        funTime();
         check(RotationMath.difference(179, -179) == 2, "forward seam");
         check(RotationMath.difference(-179, 179) == -2, "backward seam");
         check(RotationMath.difference(180, -180) == 0, "equivalent endpoints");

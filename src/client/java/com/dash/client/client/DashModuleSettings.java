@@ -542,7 +542,7 @@ final class DashModuleSettings {
                 () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
         out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
                 () -> TriggerBot.settings().rotationStyle().ordinal(), v -> updateTrigger("style", v), rotationNames()));
-        out.add(rotationDebug());
+        if (RotationDebug.available()) out.add(rotationDebug());
         out.add(choice("trigger.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> TriggerBot.settings().priority().ordinal(), v -> updateTrigger("priority", v), priorityNames()));
         out.add(slider("trigger.range", text("Дальність", "Дальность", "Range"), "",
@@ -701,7 +701,7 @@ final class DashModuleSettings {
                 () -> DashCombat.auraRange, v -> combatChange(() -> DashCombat.auraRange = v.doubleValue()), DashCombatSettings.MIN_RANGE, DashCombatSettings.MAX_RANGE, .1));
         out.add(slider("combat.fov", "FOV", "", () -> DashCombat.auraFov,
                 v -> combatChange(() -> DashCombat.auraFov = v.doubleValue()), 1, 360, 1));
-        out.add(rotationDebug());
+        if (RotationDebug.available()) out.add(rotationDebug());
         out.add(new Control("combat.targets", Kind.MULTISELECT, text("Типи цілей", "Типы целей", "Target types"), "",
                 () -> (DashCombat.auraPlayers ? 1 : 0) | (DashCombat.auraMobs ? 2 : 0)
                         | (DashCombat.auraPassiveMobs ? 4 : 0), v -> combatChange(() -> {
@@ -764,7 +764,7 @@ final class DashModuleSettings {
     }
 
     static String requireAimLabel() {
-        return text("Удар лише при наведенні", "Удар только при наведении", "Require aim on target");
+        return text("Підтвердження прицілом Minecraft", "Подтверждение прицелом Minecraft", "Require Minecraft crosshair match");
     }
 
     private static void attackFilters(List<Control> out, String prefix, Supplier<CombatAttackFilters> current,

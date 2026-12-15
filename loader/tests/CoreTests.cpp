@@ -528,6 +528,14 @@ int run() {
     require(dash::Core::inspectJar(one, "dash-client", "1.0.33") == "1.0.33", "JAR version check failed");
     rejects([&] { dash::Core::inspectJar(one, "another-mod"); }, "wrong module ID accepted");
     rejects([&] { dash::Core::inspectJar(one, "dash-client", "1.0.34"); }, "wrong module version accepted");
+    for (int field : {0, 1, 2}) {
+        auto mismatch = release;
+        if (!field) mismatch.requirements.minecraft = "1.21.10";
+        if (field == 1) mismatch.requirements.javaMin = 17;
+        if (field == 2) mismatch.requirements.fabricLoader = "0.19.2";
+        rejects([&] { dash::Core::inspectJar(one, "dash-client", "1.0.33", &mismatch); },
+                "incompatible signed dependency requirements were accepted");
+    }
 
     fs::path instance = temporary / "instance";
     fs::create_directories(instance / "mods");
@@ -536,6 +544,11 @@ int run() {
     rejects([&] { core.installRuntime(release, one, instance, true); }, "live game install accepted");
     auto installed = core.installRuntime(release, one, instance, false);
     require(installed.verified && installed.version == "1.0.33", "initial install failed");
+    auto copy = instance / "mods" / "another-name.JAR";
+    fs::copy_file(one, copy);
+    rejects([&] { core.verifyInstalled(instance); }, "post-install duplicate was accepted");
+    require(dash::Core::sha256File(copy) == dash::Core::sha256File(one), "other mod was modified");
+    fs::rename(copy, temporary / "retained-duplicate.jar");
     auto repeated = core.installRuntime(release, one, instance, false);
     require(repeated.verified, "idempotent install failed");
     auto release2 = core.verifyRelease(second.dump(), signer.signature(second.dump()));
@@ -571,7 +584,12 @@ int run() {
     settings.memoryMiB = 1536;
     settings.manualLaunch = true;
     settings.versionId = "Fabric 1.21.11";
+    settings.profilePinned = true;
     core.saveSettings(settings);
+    require(core.loadSettings().profilePinned, "explicit user selection was lost");
+    settings.profilePinned = false;
+    core.saveSettings(settings);
+    require(!core.loadSettings().profilePinned, "automatic selection was not restored");
     require(core.loadSettings().instanceDir == instance, "settings did not persist");
     require(core.loadSettings().metadataRoot == instance && core.loadSettings().versionId == "Fabric 1.21.11", "exact launch profile did not persist");
     require(core.loadSettings().javaPath == settings.javaPath && core.loadSettings().memoryMiB == 1536 && core.loadSettings().manualLaunch, "explicit Java, manual mode or memory setting did not persist");

@@ -161,30 +161,32 @@ std::map<std::string, std::string> metadataStrings(const std::string& json) {
         }
         if (value.contains("javaVersion") && value["javaVersion"].is_object()) {
             auto java = value["javaVersion"].find("majorVersion");
-            if (java != value["javaVersion"].end() && java->is_number_integer()) {
-                int major = java->get<int>();
-                if (major > 0 && major < 1000) result["javaMajor"] = std::to_string(major);
+            if (java != value["javaVersion"].end()) {
+                // TLauncher writes Java majorVersion as 21.0. Reject fractional
+                // requirements instead of dropping them or rounding down.
+                if (!java->is_number() || *java <= 0 || *java >= 1000) return {};
+                auto major = java->get<int>();
+                if (java->get<double>() != major) return {};
+                result["javaMajor"] = std::to_string(major);
             }
         }
         if (value.contains("libraries") && value["libraries"].is_array()) {
             for (const auto& library : value["libraries"]) {
                 if (!library.is_object() || !library.contains("name") || !library["name"].is_string()) continue;
                 auto name = library["name"].get<std::string>();
-                constexpr std::string_view prefix = "net.fabricmc:fabric-loader:";
-                if (name.starts_with(prefix)) { result["fabricLoader"] = name.substr(prefix.size()); break; }
+                for (auto [prefix, key] : {std::pair{"net.fabricmc:fabric-loader:", "fabricLoader"},
+                                           std::pair{"net.fabricmc:intermediary:", "intermediary"}}) {
+                    if (!name.starts_with(prefix)) continue;
+                    auto version = name.substr(std::string_view(prefix).size());
+                    if (version.empty() || (result.contains(key) && result[key] != version)) return {};
+                    result[key] = version;
+                }
             }
         }
     } catch (const std::exception&) {
         result.clear();
     }
     return result;
-}
-
-std::string versionFromFabricId(const std::string& id) {
-    constexpr std::string_view prefix = "fabric-loader-";
-    if (!id.starts_with(prefix)) return {};
-    auto end = id.find('-', prefix.size());
-    return end == std::string::npos ? std::string{} : id.substr(prefix.size(), end - prefix.size());
 }
 
 bool plainVersionToken(const std::string& value) {
@@ -202,43 +204,73 @@ bool safeProfileId(const std::string& value) {
     return std::none_of(value.begin(), value.end(), [](unsigned char c) { return c < 32; });
 }
 
-void scanVersionDirectory(const fs::path& root, MinecraftInstance& instance) {
-    for (const auto& path : childDirectories(root / L"versions")) {
-        auto json = readMetadata(path / (path.filename().wstring() + L".json"));
-        if (json.empty()) continue;
-        auto strings = metadataStrings(json);
-        auto id = strings["id"];
-        if (!safeProfileId(id) || fromUtf8(id) != path.filename().wstring()) continue;
-        auto mainClass = strings["mainClass"];
-        bool fabric = mainClass.starts_with("net.fabricmc.loader.") || id.starts_with("fabric-loader-");
-        std::string game = strings["inheritsFrom"];
-        if (game.empty()) game = strings["jar"];
-        if (game.empty()) game = strings["clientVersion"];
-        if (game.empty() && id.starts_with("1.")) game = id;
-        if (!fabric || !plainVersionToken(game)) continue;
-        auto loaderVersion = versionFromFabricId(id);
-        if (loaderVersion.empty()) loaderVersion = strings["fabricLoader"];
-        bool preferredGame = game == "1.21.11";
-        bool previousPreferred = instance.minecraftVersion == "1.21.11";
-        bool newerForSameGame = game == instance.minecraftVersion
-            && !loaderVersion.empty()
-            && (instance.fabricVersion.empty() || fabricVersionAtLeast(loaderVersion, instance.fabricVersion));
-        if (!instance.hasFabric || (preferredGame && !previousPreferred) || newerForSameGame) {
-            instance.minecraftVersion = game;
-            instance.fabricVersion = loaderVersion;
-            instance.hasFabric = true;
-            instance.launcherGameRoot = root;
-            instance.versionsDirectory = root / L"versions";
-            instance.profileJson = path / (path.filename().wstring() + L".json");
-            instance.versionId = id;
-            instance.javaMajor = 0;
-            if (!strings["javaMajor"].empty()) instance.javaMajor = std::stoi(strings["javaMajor"]);
-            else {
-                auto inherited = metadataStrings(readMetadata(root / L"versions" / fromUtf8(game) / (fromUtf8(game) + L".json")));
-                if (!inherited["javaMajor"].empty()) instance.javaMajor = std::stoi(inherited["javaMajor"]);
-            }
+using Metadata = std::map<std::string, std::string>;
+
+// Resolve only files indexed under versions/. Never turn a profile's
+// inheritsFrom, jar or library string into a path for an arbitrary read.
+bool resolveFabric(std::map<std::string, Metadata>& catalog, MinecraftInstance& instance) {
+    auto id = instance.versionId;
+    std::string mainClass, minecraft, loader;
+    std::set<std::string> seen;
+    auto agree = [](std::string& current, const std::string& next) {
+        if (next.empty()) return true;
+        if (current.empty()) current = next;
+        return current == next;
+    };
+    for (;;) {
+        if (seen.size() >= 12 || !seen.insert(id).second) return false;
+        auto it = catalog.find(id);
+        if (it == catalog.end()) {
+            // Fabric installers may leave downloading vanilla metadata to the launcher.
+            if (!plainVersionToken(id) || !agree(minecraft, id)) return false;
+            break;
         }
+        auto& fields = it->second;
+        if (fields["id"] != id) return false;
+        if (mainClass.empty()) mainClass = fields["mainClass"];
+        if (!fields["javaMajor"].empty())
+            instance.javaMajor = std::max(instance.javaMajor, std::stoi(fields["javaMajor"]));
+        if (!agree(loader, fields["fabricLoader"]) || !agree(minecraft, fields["intermediary"])
+            || !agree(minecraft, fields["clientVersion"]) || !agree(minecraft, fields["jar"])) return false;
+
+        if (fields["inheritsFrom"].empty()) {
+            // The inherited base release ID is authoritative. A flattened
+            // profile (Legacy/TLauncher) has an alias instead of a base ID.
+            if (id != instance.versionId && !id.empty() && std::isdigit(static_cast<unsigned char>(id[0]))
+                && !agree(minecraft, id)) return false;
+            break;
+        }
+        id = fields["inheritsFrom"];
+        if (!safeProfileId(id)) return false;
     }
+    if (mainClass != "net.fabricmc.loader.impl.launch.knot.KnotClient"
+        && mainClass != "net.fabricmc.loader.launch.knot.KnotClient") return false;
+    if (!fabricVersionAtLeast(loader, "0.0.0")) return false;
+    // TLauncher often has only intermediary in the main JSON. Verify the
+    // sibling game version as well when the extra metadata supplies one.
+    auto extra = instance.profileJson.parent_path() / L"TLauncherAdditional.json";
+    auto supplemental = readMetadata(extra);
+    if (!supplemental.empty()) {
+        if (!agree(minecraft, metadataStrings(supplemental)["jar"])) return false;
+        instance.family = LauncherFamily::TLauncher;
+    }
+    if (!plainVersionToken(minecraft)) return false;
+    auto base = catalog.find(minecraft);
+    if (base != catalog.end() && !base->second["javaMajor"].empty())
+        instance.javaMajor = std::max(instance.javaMajor, std::stoi(base->second["javaMajor"]));
+    instance.fabricVersion = std::move(loader);
+    instance.minecraftVersion = std::move(minecraft);
+    return true;
+}
+
+void scanVersionDirectory(const fs::path& root, MinecraftInstance& instance) {
+    auto profiles = enumerateMinecraftProfiles(root, instance.directory);
+    if (profiles.empty()) return;
+    auto best = std::move(profiles.front());
+    best.explicitGameDirectory = false;
+    best.source = instance.source;
+    best.label = instance.label;
+    instance = std::move(best);
 }
 
 std::string captureJavaVersion(const fs::path& executable, const std::function<bool()>& cancelled) {
@@ -286,6 +318,8 @@ std::string captureJavaVersion(const fs::path& executable, const std::function<b
             // A fast probe can exit between the previous Peek and Wait. Drain its final output before returning.
             DWORD pending = 0;
             if (PeekNamedPipe(reader.get(), nullptr, 0, nullptr, &pending, nullptr) && pending) continue;
+            DWORD exitCode = 0;
+            if (!GetExitCodeProcess(processHandle.get(), &exitCode) || exitCode != 0) return {};
             break;
         }
         if ((cancelled && cancelled()) || std::chrono::steady_clock::now() >= deadline) {
@@ -319,6 +353,8 @@ void addJava(std::vector<fs::path>& result, const fs::path& candidate) {
     std::error_code error;
     fs::path path = candidate;
     if (winpath::is_directory(path, error)) path /= L"bin/java.exe";
+    if (lower(path.filename().wstring()) == L"javaw.exe") path = path.parent_path() / L"java.exe";
+    if (lower(path.filename().wstring()) != L"java.exe") return;
     if (!winpath::is_regular_file(path, error) || error) return;
     path = winpath::canonical(path, error);
     if (!error && std::none_of(result.begin(), result.end(), [&](const auto& prior) { return lower(prior.wstring()) == lower(path.wstring()); })) {
@@ -593,39 +629,35 @@ std::vector<MinecraftInstance> enumerateMinecraftProfiles(const fs::path& launch
     auto root = canonicalDirectory(launcherGameRoot);
     auto game = explicitGameDirectory.empty() ? root : canonicalDirectory(explicitGameDirectory);
     if (root.empty() || game.empty()) return result;
+    std::map<std::string, Metadata> catalog;
     for (const auto& path : childDirectories(root / L"versions")) {
         auto profileJson = path / (path.filename().wstring() + L".json");
         auto metadata = metadataStrings(readMetadata(profileJson));
         auto id = metadata["id"];
         if (!safeProfileId(id) || fromUtf8(id) != path.filename().wstring()) continue;
-        if (!metadata["mainClass"].starts_with("net.fabricmc.loader.") && !id.starts_with("fabric-loader-")) continue;
-        auto minecraft = metadata["inheritsFrom"];
-        if (minecraft.empty()) minecraft = metadata["jar"];
-        if (minecraft.empty()) minecraft = metadata["clientVersion"];
-        if (!plainVersionToken(minecraft)) continue;
+        catalog.emplace(id, std::move(metadata));
+    }
+    for (auto& [id, fields] : catalog) {
+        if (fields["inheritsFrom"].empty() && fields["fabricLoader"].empty()) continue;
         MinecraftInstance instance;
         instance.directory = game;
         instance.launcherGameRoot = root;
         instance.versionsDirectory = root / L"versions";
-        instance.profileJson = profileJson;
         instance.versionId = id;
         instance.label = fromUtf8(id);
+        instance.profileJson = instance.versionsDirectory / instance.label / (instance.label + L".json");
+        if (!resolveFabric(catalog, instance)) continue;
         instance.source = L"Fabric — точний профіль";
-        instance.minecraftVersion = minecraft;
-        instance.fabricVersion = versionFromFabricId(id);
-        if (instance.fabricVersion.empty()) instance.fabricVersion = metadata["fabricLoader"];
         instance.hasFabric = true;
         instance.recognized = true;
         instance.explicitGameDirectory = !explicitGameDirectory.empty();
-        if (!metadata["javaMajor"].empty()) instance.javaMajor = std::stoi(metadata["javaMajor"]);
-        else {
-            auto inherited = metadataStrings(readMetadata(root / L"versions" / fromUtf8(minecraft) / (fromUtf8(minecraft) + L".json")));
-            if (!inherited["javaMajor"].empty()) instance.javaMajor = std::stoi(inherited["javaMajor"]);
-        }
         result.push_back(std::move(instance));
     }
     std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         if ((a.minecraftVersion == "1.21.11") != (b.minecraftVersion == "1.21.11")) return a.minecraftVersion == "1.21.11";
+        bool newer = fabricVersionAtLeast(a.fabricVersion, b.fabricVersion);
+        bool older = fabricVersionAtLeast(b.fabricVersion, a.fabricVersion);
+        if (newer != older) return newer;
         return a.versionId < b.versionId;
     });
     return result;
@@ -633,17 +665,21 @@ std::vector<MinecraftInstance> enumerateMinecraftProfiles(const fs::path& launch
 
 std::vector<MinecraftInstance> findMinecraftInstances() {
     auto result = findMinecraftInstances(systemDiscoveryRoots());
-    auto append = [&](const fs::path& path, const wchar_t* source) {
+    auto append = [&](const fs::path& path, const wchar_t* source, LauncherFamily family = LauncherFamily::Unknown) {
         if (path.empty()) return;
         auto instance = inspectMinecraftInstance(path);
         if (!instance.recognized || std::any_of(result.begin(), result.end(), [&](const auto& x) { return lower(x.directory.wstring()) == lower(instance.directory.wstring()); })) return;
-        instance.source = source; result.push_back(std::move(instance));
+        instance.source = source;
+        if (instance.family == LauncherFamily::Unknown) instance.family = family;
+        result.push_back(std::move(instance));
     };
     for (auto variable : {L"DASH_MINECRAFT_HOME", L"MINECRAFT_HOME"}) append(environment(variable), L"Каталог користувача з environment");
     for (const auto& launcher : findMinecraftLaunchers()) {
         if (lower(launcher.filename().wstring()) == L"ll.exe") {
-            append(launcher.parent_path() / L"game", L"Legacy — встановлений пакет");
-            append(launcher.parent_path(), L"Legacy — корінь установленого пакета");
+            append(launcher.parent_path() / L"game", L"Legacy — встановлений пакет", LauncherFamily::Legacy);
+            append(launcher.parent_path(), L"Legacy — корінь установленого пакета", LauncherFamily::Legacy);
+        } else if (lower(launcher.filename().wstring()) == L"tlauncher.exe") {
+            append(launcher.parent_path(), L"TLauncher", LauncherFamily::TLauncher);
         }
     }
     return result;
@@ -654,30 +690,39 @@ std::vector<MinecraftInstance> findMinecraftInstances(const DiscoveryRoots& loca
     const auto& roaming = locations.roaming;
     const auto& local = locations.local;
     const auto& profile = locations.profile;
-    std::vector<std::pair<fs::path, std::wstring>> roots{
-        {roaming / L".minecraft", L"Minecraft / TLauncher"},
-        {roaming / L".tlauncher/legacy/Minecraft/game", L"Legacy Launcher"},
-        {roaming / L".tlauncher/legacy/Minecraft", L"Legacy Launcher — root"},
-        {roaming / L".tlauncher/legacy_beta/Minecraft/game", L"Legacy Launcher Beta"},
-        {profile / L".minecraft", L"Minecraft"},
-        {roaming / L"LegacyLauncher/game", L"Legacy Launcher"},
-        {local / L"Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/game", L"Minecraft Launcher"}
+    struct Root { fs::path path; std::wstring source; LauncherFamily family; };
+    std::vector<Root> roots{
+        {roaming / L".minecraft", L"Minecraft / TLauncher", LauncherFamily::Shared},
+        {roaming / L".tlauncher/legacy/Minecraft/game", L"Legacy Launcher", LauncherFamily::Legacy},
+        {roaming / L".tlauncher/legacy/Minecraft", L"Legacy Launcher — root", LauncherFamily::Legacy},
+        {roaming / L".tlauncher/legacy_beta/Minecraft/game", L"Legacy Launcher Beta", LauncherFamily::Legacy},
+        {profile / L".minecraft", L"Minecraft", LauncherFamily::Shared},
+        {roaming / L"LegacyLauncher/game", L"Legacy Launcher", LauncherFamily::Legacy},
+        {local / L"Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/game", L"Minecraft Launcher", LauncherFamily::Minecraft}
     };
-    for (const auto& [path, source] : roots) {
+    for (const auto& [path, source, family] : roots) {
         if (!path.is_absolute()) continue; // Missing KnownFolder must not turn into a cwd-relative scan.
         auto instance = inspectMinecraftInstance(path);
         if (!instance.recognized) continue;
         if (std::any_of(result.begin(), result.end(), [&](const auto& x) { return lower(x.directory.wstring()) == lower(instance.directory.wstring()); })) continue;
         instance.source = source;
+        instance.family = family;
         result.push_back(std::move(instance));
     }
-    std::vector<fs::path> instanceRoots{roaming / L".minecraft/instances", roaming / L"TLauncher/instances", roaming / L"LegacyLauncher/instances",
-        roaming / L".tlauncher/legacy/Minecraft/game/instances", roaming / L".tlauncher/legacy/Minecraft/game/home"};
-    for (const auto& root : instanceRoots) {
+    std::vector<Root> instanceRoots{
+        {roaming / L".minecraft/instances", L"Minecraft / TLauncher", LauncherFamily::Shared},
+        {roaming / L"TLauncher/instances", L"TLauncher", LauncherFamily::TLauncher},
+        {roaming / L"LegacyLauncher/instances", L"Legacy Launcher", LauncherFamily::Legacy},
+        {roaming / L".tlauncher/legacy/Minecraft/game/instances", L"Legacy Launcher", LauncherFamily::Legacy},
+        {roaming / L".tlauncher/legacy/Minecraft/game/home", L"Legacy Launcher", LauncherFamily::Legacy}
+    };
+    for (const auto& [root, source, family] : instanceRoots) {
         if (!root.is_absolute()) continue;
         for (const auto& child : childDirectories(root, 32)) {
             auto instance = inspectMinecraftInstance(child / L".minecraft");
             if (!instance.recognized) instance = inspectMinecraftInstance(child);
+            instance.source = source;
+            instance.family = family;
             if (instance.recognized && std::none_of(result.begin(), result.end(), [&](const auto& x) { return lower(x.directory.wstring()) == lower(instance.directory.wstring()); })) result.push_back(std::move(instance));
         }
     }
@@ -695,6 +740,7 @@ std::vector<MinecraftProcess> findRunningMinecraft() {
 
 std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int minimumMajor, int maximumMajor,
                                        const std::function<bool()>& cancelled, const fs::path& preferred) {
+    minimumMajor = std::max(minimumMajor, instance.javaMajor);
     std::vector<fs::path> files;
     addJava(files, preferred);
     const auto preferredExecutable = files.empty() ? fs::path{} : files.front();
@@ -705,7 +751,7 @@ std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int
     std::wstring part;
     while (std::getline(parts, part, L';')) {
         if (!part.empty() && part.front() == L'"' && part.back() == L'"') part = part.substr(1, part.size() - 2);
-        if (!part.empty()) addJava(files, fs::path(part) / L"java.exe");
+        if (!part.empty() && fs::path(part).is_absolute()) addJava(files, fs::path(part) / L"java.exe");
     }
     auto locations = systemDiscoveryRoots();
     for (const auto& base : {locations.programFiles, locations.programFilesX86}) {
@@ -755,12 +801,21 @@ JavaRuntime inspectJavaRuntime(const fs::path& executable, int minimumMajor, int
     if (lower(file.filename().wstring()) == L"javaw.exe") file = file.parent_path() / L"java.exe";
     if (lower(file.filename().wstring()) != L"java.exe" || !winpath::is_regular_file(file, error)) return result;
     file = winpath::canonical(file, error);
-    if (error) return result;
+    if (error || lower(file.filename().wstring()) != L"java.exe") return result;
     auto output = captureJavaVersion(file, cancelled);
     result.executable = file; result.major = javaMajor(output);
-    result.x64 = output.find("sun.arch.data.model = 64") != std::string::npos;
+    std::istringstream properties(output);
+    std::string key, equals, value;
+    bool model64 = false, x64 = false;
+    for (std::string line; std::getline(properties, line);) {
+        std::istringstream field(line);
+        if (!(field >> key >> equals >> value) || equals != "=") continue;
+        if (key == "sun.arch.data.model") model64 = value == "64";
+        if (key == "os.arch") x64 = value == "amd64" || value == "x86_64" || value == "x64";
+    }
+    result.x64 = model64 && x64;
     result.compatible = javaVersionCompatible(result.major, result.x64, minimumMajor, maximumMajor);
-    result.description = L"Java " + std::to_wstring(result.major) + (result.x64 ? L" x64" : L" x86 / unknown");
+    result.description = L"Java " + std::to_wstring(result.major) + (result.x64 ? L" x64" : L" non-x64 / unknown");
     return result;
 }
 
@@ -773,6 +828,9 @@ std::vector<fs::path> findMinecraftLaunchers() {
         programFilesX86 / L"Minecraft Launcher/MinecraftLauncher.exe",
         programFiles / L"Minecraft Launcher/MinecraftLauncher.exe",
         roaming / L".minecraft/TLauncher.exe",
+        roaming / L".tlauncher/TLauncher.exe",
+        programFiles / L"TLauncher/TLauncher.exe",
+        programFilesX86 / L"TLauncher/TLauncher.exe",
         roaming / L".tlauncher/legacy/Minecraft/LL.exe",
         roaming / L".tlauncher/legacy_beta/Minecraft/LL.exe",
         roaming / L"LegacyLauncher/LL.exe",
@@ -786,7 +844,8 @@ std::vector<fs::path> findMinecraftLaunchers() {
             if (!value.empty()) candidates.emplace_back(value);
         }
     }
-    for (const auto& base : {knownFolder(FOLDERID_Programs), knownFolder(FOLDERID_CommonPrograms)}) {
+    for (const auto& base : {knownFolder(FOLDERID_Programs), knownFolder(FOLDERID_CommonPrograms),
+                             knownFolder(FOLDERID_Desktop), knownFolder(FOLDERID_PublicDesktop)}) {
         if (base.empty()) continue;
         for (const wchar_t* name : {L"Minecraft Launcher", L"TLauncher", L"Legacy Launcher"}) {
             auto direct = shortcutTarget(base / (std::wstring(name) + L".lnk"));
@@ -803,6 +862,104 @@ std::vector<fs::path> findMinecraftLaunchers() {
         if (!error && std::none_of(verified.begin(), verified.end(), [&](const auto& old) { return lower(old.wstring()) == lower(canonical.wstring()); })) verified.push_back(canonical);
     }
     return verified;
+}
+
+namespace {
+struct LegacyPackage {
+    fs::path bootstrap, target, libraries;
+};
+
+std::optional<LegacyPackage> installedLegacy(const fs::path& launcher) {
+    if (!launcher.is_absolute() || lower(launcher.filename().wstring()) != L"ll.exe") return std::nullopt;
+    std::error_code error;
+    if (!winpath::is_regular_file(launcher, error) || isKnownLauncherInstaller(launcher)) return std::nullopt;
+    const auto root = launcher.parent_path() / L"launcher";
+    LegacyPackage package{root / L"bootstrap.jar", root / L"launcher.jar", root / L"libraries"};
+    if (!winpath::is_regular_file(package.target, error)) package.target = root / L"bin/legacy.jar";
+    if (!winpath::is_regular_file(package.bootstrap, error) || !winpath::is_regular_file(package.target, error)
+        || !winpath::is_directory(package.libraries, error)) return std::nullopt;
+    return package;
+}
+
+bool supportsCurrentRuntime(const MinecraftInstance& instance) {
+    return instance.recognized && instance.hasFabric && safeProfileId(instance.versionId)
+        && instance.minecraftVersion == "1.21.11" && fabricVersionAtLeast(instance.fabricVersion, "0.19.5");
+}
+
+bool samePath(const fs::path& a, const fs::path& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+} // namespace
+
+bool canAutoLaunch(const fs::path& launcher, const MinecraftInstance& instance) {
+    if (!supportsCurrentRuntime(instance) || !instance.explicitGameDirectory) return false;
+    auto package = installedLegacy(launcher);
+    if (!package) return false;
+    const auto root = canonicalDirectory(instance.launcherGameRoot);
+    const auto game = canonicalDirectory(instance.directory);
+    // --directory is the launcher metadata root. Never redirect a separately
+    // configured mods folder back into it just to force automatic dispatch.
+    return !root.empty() && !game.empty() && samePath(root, game)
+        && !javaArgumentPath(game).empty() && !javaArgumentPath(package->bootstrap).empty()
+        && !javaArgumentPath(package->target).empty() && !javaArgumentPath(package->libraries).empty()
+        && javaArgumentExact(fromUtf8(instance.versionId));
+}
+
+std::vector<LaunchProfile> findLaunchProfiles(const std::vector<MinecraftInstance>& roots,
+                                              const std::vector<fs::path>& launchers) {
+    std::vector<LaunchProfile> result;
+    for (const auto& found : roots) {
+        const auto root = found.launcherGameRoot.empty() ? found.directory : found.launcherGameRoot;
+        auto profiles = enumerateMinecraftProfiles(root, found.directory);
+        if (profiles.empty()) {
+            // Keep unconfigured directories visible, never promote stale metadata.
+            auto missing = found;
+            missing.hasFabric = false;
+            missing.versionId.clear();
+            missing.fabricVersion.clear();
+            profiles.push_back(std::move(missing));
+        }
+        for (auto& instance : profiles) {
+            instance.source = found.source;
+            if (instance.family == LauncherFamily::Unknown) instance.family = found.family;
+            LaunchProfile selected{std::move(instance), {}, false};
+            const auto family = selected.instance.family;
+            int best = 0;
+            for (const auto& exe : launchers) {
+                const auto name = lower(exe.filename().wstring());
+                bool legacy = family == LauncherFamily::Legacy && name == L"ll.exe";
+                bool tl = (family == LauncherFamily::TLauncher || family == LauncherFamily::Shared) && name == L"tlauncher.exe";
+                bool minecraft = (family == LauncherFamily::Minecraft || family == LauncherFamily::Shared) && name == L"minecraftlauncher.exe";
+                if (!legacy && !tl && !minecraft) continue;
+                std::error_code error;
+                if (!exe.is_absolute() || !winpath::is_regular_file(exe, error) || isKnownLauncherInstaller(exe)) continue;
+                const bool automatic = legacy && canAutoLaunch(exe, selected.instance);
+                const bool local = samePath(exe.parent_path(), root) || (legacy && samePath(exe.parent_path() / L"game", root));
+                const int score = (automatic ? 8 : 0) + (local ? 4 : 0) + (tl ? 2 : 1);
+                if (score <= best) continue;
+                best = score;
+                selected.launcherPath = exe;
+                selected.automatic = automatic;
+            }
+            if (std::none_of(result.begin(), result.end(), [&](const auto& p) {
+                return samePath(selected.instance.directory, p.instance.directory)
+                    && samePath(selected.instance.launcherGameRoot, p.instance.launcherGameRoot)
+                    && samePath(selected.launcherPath, p.launcherPath)
+                    && selected.instance.versionId == p.instance.versionId;
+            })) result.push_back(std::move(selected));
+        }
+    }
+    std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        if (a.automatic != b.automatic) return a.automatic;
+        if (supportsCurrentRuntime(a.instance) != supportsCurrentRuntime(b.instance))
+            return supportsCurrentRuntime(a.instance);
+        return !a.launcherPath.empty() && b.launcherPath.empty();
+    });
+    return result;
+}
+
+std::vector<LaunchProfile> findLaunchProfiles() {
+    return findLaunchProfiles(findMinecraftInstances(), findMinecraftLaunchers());
 }
 
 bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum) {
@@ -960,19 +1117,13 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
             result.message = L"Вибраний файл є інсталятором або не є встановленим EXE лаунчера. Його не буде запущено. Виберіть встановлений LL.exe.";
             return result; // No manual fallback may execute Setup.
         }
-        const auto packageRoot = launcher.parent_path();
-        const auto bootstrap = packageRoot / L"launcher/bootstrap.jar";
-        auto target = packageRoot / L"launcher/launcher.jar";
-        if (!winpath::is_regular_file(target, error)) target = packageRoot / L"launcher/bin/legacy.jar";
-        const auto libraries = packageRoot / L"launcher/libraries";
-        // The documented installed LL.exe package has this layout. Arbitrary EXEs and Setup are not guessed.
-        if (lower(launcher.filename().wstring()) != L"ll.exe"
-            || !winpath::is_regular_file(bootstrap, error) || !winpath::is_regular_file(target, error)
-            || !winpath::is_directory(libraries, error)) {
+        auto package = installedLegacy(launcher);
+        if (!package) {
             result.manualRequired = true;
             result.message = L"Автоматичний запуск цього лаунчера не підтримується. Потрібен встановлений Legacy Launcher (LL.exe з launcher/bootstrap.jar), не Setup. Інші лаунчери можна відкрити вручну.";
             return result;
         }
+        const auto& [bootstrap, target, libraries] = *package;
         auto root = canonicalDirectory(request.instance.launcherGameRoot);
         auto game = canonicalDirectory(request.instance.directory);
         if (!request.instance.explicitGameDirectory || root.empty() || game.empty() || lower(root.wstring()) != lower(game.wstring())) {
@@ -982,8 +1133,9 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         }
         auto profiles = enumerateMinecraftProfiles(root, game);
         auto profile = std::find_if(profiles.begin(), profiles.end(), [&](const auto& value) { return value.versionId == request.instance.versionId; });
-        if (profile == profiles.end() || profile->minecraftVersion != "1.21.11"
-            || !fabricVersionAtLeast(profile->fabricVersion, "0.19.5")) {
+        if (profile == profiles.end() || !supportsCurrentRuntime(*profile)
+            || profile->fabricVersion != request.instance.fabricVersion
+            || profile->minecraftVersion != request.instance.minecraftVersion) {
             result.message = L"Точний сумісний профіль Fabric 1.21.11 / Loader 0.19.5+ відсутній або змінений. Підготуйте його перед запуском.";
             return result;
         }
@@ -1122,6 +1274,7 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         }
         Handle processHandle(process.hProcess), threadHandle(process.hThread);
         result.processId = process.dwProcessId;
+        result.bootstrapProcess = std::shared_ptr<void>(processHandle.release(), [](void* handle) { CloseHandle(handle); });
         result.dispatched = true;
         result.message = L"Запитано запуск точного Fabric-профілю. Очікуємо підтвердження DashClient Runtime; якщо Legacy попросить, виберіть свій наявний обліковий запис.";
     } catch (const std::exception& error) {

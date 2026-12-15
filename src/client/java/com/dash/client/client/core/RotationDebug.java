@@ -5,11 +5,13 @@ import static com.dash.client.client.DashLanguage.text;
 import com.dash.client.client.DashShape;
 import com.dash.client.client.NoSlow;
 import com.dash.client.client.SaveMode;
+import com.dash.client.client.Velocity;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -25,7 +27,9 @@ public final class RotationDebug {
             double deltaX, double deltaZ, boolean horizontalCollision, boolean verticalCollision,
             boolean sprint, boolean jump, boolean sneak, boolean grounded,
             int corrections, String resetReason, String conflicts, boolean usingItem, String itemType,
-            NoSlow.Settings settings, boolean permitted, float originalFactor, float factor) {}
+            NoSlow.Settings settings, boolean permitted, float originalFactor, float factor,
+            long tickIntervalNanos, long frameIntervalNanos, DashRotationController.RotationStyle style,
+            boolean attackReady, boolean attacked, boolean velocityActive, boolean serverKnockback) {}
 
     private static final int LIMIT = 200;
     private static final int PANEL_WIDTH = 230;
@@ -34,6 +38,9 @@ public final class RotationDebug {
     private static boolean enabled;
     private static int playerId, worldId, requests, applied, corrections, stoppedTicks;
     private static long started, rotationNanos;
+    private static long previousStart, lastFrame, tickInterval, frameInterval;
+    private static DashRotationController.RotationStyle style;
+    private static boolean attackReady, attacked;
     private static double startX, startZ;
     private static float startYaw, startPitch;
     private static String resetReason = "-", conflict = "-";
@@ -43,9 +50,12 @@ public final class RotationDebug {
 
     private RotationDebug() {}
 
+    public static boolean available() { return FabricLoader.getInstance().isDevelopmentEnvironment(); }
+
     public static boolean enabled() { return enabled; }
 
     public static boolean setEnabled(boolean value) {
+        if (value && !available()) return false;
         if (enabled != value) {
             clear();
             enabled = value;
@@ -60,6 +70,7 @@ public final class RotationDebug {
         rows = null;
         recentConflict = false;
         started = 0;
+        previousStart = lastFrame = tickInterval = frameInterval = 0;
         playerId = worldId = stoppedTicks = 0;
         startX = startZ = 0;
         startYaw = startPitch = 0;
@@ -69,11 +80,20 @@ public final class RotationDebug {
 
     private static void clearTick() {
         requests = applied = corrections = 0;
+        style = null;
+        attackReady = attacked = false;
+        frameInterval = 0;
         rotationNanos = 0;
         conflict = "-";
     }
 
     public static void correction() { if (enabled) corrections++; }
+    public static void style(DashRotationController.RotationStyle current, boolean ready) {
+        if (!enabled) return;
+        style = current;
+        attackReady = ready;
+    }
+    public static void attack() { if (enabled) attacked = true; }
     public static void request() { if (enabled) requests++; }
     public static void applied() { if (enabled) applied++; }
     public static void timing(long elapsedNanos) { if (enabled && elapsedNanos > 0) rotationNanos += elapsedNanos; }
@@ -98,6 +118,8 @@ public final class RotationDebug {
         playerId = id;
         worldId = world;
         started = System.nanoTime();
+        tickInterval = previousStart == 0 ? 0 : started - previousStart;
+        previousStart = started;
         startX = player.getX();
         startZ = player.getZ();
         startYaw = player.getYRot();
@@ -131,7 +153,9 @@ public final class RotationDebug {
                 player.horizontalCollision, player.verticalCollision, player.isSprinting(),
                 input.keyPresses.jump(), input.keyPresses.shift(), player.onGround(), corrections,
                 resetReason, conflict, player.isUsingItem(), NoSlow.itemType(), NoSlow.settings(),
-                NoSlow.allowed(client), NoSlow.lastOriginalMultiplier(), NoSlow.lastMultiplier());
+                NoSlow.allowed(client), NoSlow.lastOriginalMultiplier(), NoSlow.lastMultiplier(),
+                tickInterval, frameInterval, style, attackReady, attacked,
+                Velocity.isActive(), Velocity.isServerKnockback());
         if (history.size() == LIMIT) history.removeFirst();
         history.addLast(sample);
         clearTick();
@@ -167,11 +191,14 @@ public final class RotationDebug {
 
     private static String[] describe(Sample s) {
         long peak = 0;
+        long longestTickGap = 0, longestFrameGap = 0;
         int recentCorrections = 0;
         String lastConflict = "-";
         int age = -1;
         for (Sample tick : history) {
             peak = Math.max(peak, tick.tickNanos());
+            longestTickGap = Math.max(longestTickGap, tick.tickIntervalNanos());
+            longestFrameGap = Math.max(longestFrameGap, tick.frameIntervalNanos());
             recentCorrections += tick.corrections();
             if (!tick.conflicts().equals("-")) {
                 lastConflict = tick.conflicts();
@@ -204,15 +231,27 @@ public final class RotationDebug {
                 text("Конфлікт  ", "Конфликт  ", "Conflict  ") + lastConflict,
                 "No Slow " + slow + "   " + s.itemType() + "   Use " + bit(s.usingItem()),
                 String.format(Locale.ROOT, "Eat %d  Drink %d  Other %d   x%.2f > %.2f", bit(options.eating()),
-                        bit(options.drinking()), bit(options.usingItems()), s.originalFactor(), s.factor())
+                        bit(options.drinking()), bit(options.usingItems()), s.originalFactor(), s.factor()),
+                String.format(Locale.ROOT, "Max gap: tick %.1f / HUD %.1f ms", longestTickGap / 1e6,
+                        longestFrameGap / 1e6),
+                (s.style() == null ? "-" : s.style().display) + "   Ready " + bit(s.attackReady())
+                        + "   Attack " + bit(s.attacked()) + "   Velocity "
+                        + (!s.velocityActive() ? "off" : s.serverKnockback() ? "vanilla" : "on")
         };
     }
 
     private static int bit(boolean value) { return value ? 1 : 0; }
 
     public static void render(GuiGraphics graphics, Minecraft client) {
-        if (!enabled || rows == null || !inWorld(client) || client.isPaused() || client.options.hideGui
-                || client.screen != null || graphics.guiWidth() < 64 || graphics.guiHeight() < 64) return;
+        if (!enabled) return;
+        if (rows == null || !inWorld(client) || client.isPaused() || client.options.hideGui
+                || client.screen != null || graphics.guiWidth() < 64 || graphics.guiHeight() < 64) {
+            lastFrame = 0;
+            return;
+        }
+        long now = System.nanoTime();
+        if (lastFrame != 0) frameInterval = Math.max(frameInterval, now - lastFrame);
+        lastFrame = now;
         var font = client.font;
         int line = font.lineHeight + 1;
         int width = Math.min(graphics.guiWidth() - 12, PANEL_WIDTH);

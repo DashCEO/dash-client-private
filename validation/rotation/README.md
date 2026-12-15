@@ -34,6 +34,8 @@ A passing check requires successful process exit and a fresh successful report. 
 
 ## Measurements
 
+In 1.0.41 KillAura and Trigger Bot animate only the local third-person avatar. The fixture compares real player yaw and pitch with the animated avatar pose, tests an actual crosshair hit and walks past an offset mob in both directions with W held. Any off-axis attack, sideways drift, change to the player's view or loss of forward input fails the test. The separate Aim Assist module retains its explicit visible turn. Rotation Debug controls and drawing are restricted to the Fabric development environment.
+
 - Registry uniqueness, keybind, ClickGUI control callbacks and Configs persistence with non-default settings.
 - Actual transformed `LocalPlayer.modifyInput` on an apple, potion and shield. Calls `startUsingItem` and `stopUsingItem` in both hands for all eight setting combinations. Checks the vanilla per-item component, the unchanged base input factor, zero input, repeat application and release.
 - The integrated server spawns a stationary pig and replaces it with a second entity while KillAura owns the view. Trigger Bot, KillAura and Aim Assist are toggled with their dashboard actions. The test checks priority, all six styles, no valid target, a manual turn, and release on disable. A vanilla teleport from that server exercises the correction listener. After disabling KillAura, both Free and Legit must change the visible view under Aim Assist ownership. Disabling Aim Assist must leave the view stable.

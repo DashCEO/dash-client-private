@@ -14,6 +14,7 @@ struct RuntimeExpectation {
     std::string runtimeSha256;
     int javaMin = 21;
     int javaMax = 25;
+    std::string selectedFabricVersion{};
 };
 
 struct RuntimeReceipt {

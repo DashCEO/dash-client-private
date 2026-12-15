@@ -125,7 +125,9 @@ void seedVerifiedCache(dash::Core& core, const dash::Release& release, const fs:
 dash::Settings profile(const fs::path& root, const std::string& minecraft = "1.21.11", const std::string& fabric = "0.19.5", int java = 21) {
     auto id = "fabric-loader-" + fabric + "-" + minecraft;
     write(root / "versions" / minecraft / (minecraft + ".json"), Json{{"id", minecraft}, {"javaVersion", {{"majorVersion", java}}}}.dump());
-    write(root / "versions" / id / (id + ".json"), Json{{"id", id}, {"inheritsFrom", minecraft}, {"mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient"}}.dump());
+    write(root / "versions" / id / (id + ".json"), Json{{"id", id}, {"inheritsFrom", minecraft},
+        {"mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient"},
+        {"libraries", Json::array({Json{{"name", "net.fabricmc:fabric-loader:" + fabric}}})}}.dump());
     dash::Settings settings;
     settings.instanceDir = root;
     settings.metadataRoot = root;
@@ -156,6 +158,46 @@ int unitTests() {
     auto jar = fixture / L"Збірки 漢字/dash-client-1.0.34.jar";
     fixtureJar(jar);
     auto release = fixtureRelease(core, signer, jar);
+
+    auto legacy = profile(fixture / L"Легасі з пробілами", "1.21.11", "0.20.1");
+    legacy.launcherPath = fixture / "Legacy/LL.exe";
+    auto tl = profile(fixture / L"Гравець TLauncher");
+    tl.launcherPath = fixture / "TL/TLauncher.exe";
+    write(tl.launcherPath, "not executable");
+    std::vector<dash::LaunchProfile> profiles{
+        {dash::configuredProfile(tl), tl.launcherPath, false},
+        {dash::configuredProfile(legacy), legacy.launcherPath, true}
+    };
+    auto preferred = dash::selectLaunchProfile(tl, profiles);
+    require(preferred.launcherPath == legacy.launcherPath && preferred.instanceDir == legacy.instanceDir
+        && preferred.metadataRoot == legacy.metadataRoot && preferred.versionId == legacy.versionId,
+        "automatic Legacy choice mixed two profiles");
+    tl.profilePinned = true;
+    core.saveSettings(tl);
+    require(core.loadSettings().profilePinned && dash::selectLaunchProfile(core.loadSettings(), profiles).launcherPath == tl.launcherPath,
+        "explicit TLauncher choice lost after restart");
+    tl.profilePinned = false;
+    tl.manualLaunch = true;
+    require(dash::selectLaunchProfile(tl, profiles).launcherPath == tl.launcherPath, "manual choice overridden");
+    profiles.back().instance.fabricVersion = "0.19.4";
+    require(dash::selectLaunchProfile({}, profiles).launcherPath == tl.launcherPath, "incompatible Legacy auto selected");
+    tl.manualLaunch = false;
+    blocked(core, tl, release, "ручного запуску", true);
+    dash::LaunchDiagnostics diagnostic;
+    profiles.front().instance.versionId = "private-data\nspoof";
+    diagnostic.selection(tl, profiles.front().instance);
+    diagnostic.java({fixture / "private-data/java.exe", 21, true, true, L"private-data"});
+    diagnostic.release(release);
+    diagnostic.step = dash::LaunchStep::Wait;
+    diagnostic.hashVerified = true;
+    diagnostic.bootstrapExit = 3;
+    const auto report = diagnostic.report("1.0.41");
+    require(report.find("private-data") == std::string::npos && report.find("spoof") == std::string::npos
+        && report.find(dash::toUtf8(fixture.wstring())) == std::string::npos
+        && report.find("TLauncher") != std::string::npos && report.find("Runtime SHA-256: verified") != std::string::npos
+        && report.find("bootstrap exit code: 3") != std::string::npos
+        && report.find("Minecraft exit code: not observed") != std::string::npos
+        && report.find("Status: failed") != std::string::npos, "diagnostics leaked data or confused bootstrap with game");
 
     dash::Settings missing;
     missing.instanceDir = fixture / "missing";
@@ -188,7 +230,8 @@ int unitTests() {
     catch (const std::exception&) { cancelled = true; }
     require(cancelled && !providerCalled, "cancelled preparation reached release or launch");
 
-    // Complete signed preparation/install reaches a deliberately absent launcher.
+    // An absent launcher must fail before writing any mods. Explicit manual mode
+    // can then complete a signed install and await real confirmation.
     // This fixture JAR contains metadata only and is never executed as Minecraft.
     auto deep = fixture / L"missing-launcher";
     while (deep.native().size() < 320) deep /= L"Окрема гра 漢字";
@@ -196,11 +239,16 @@ int unitTests() {
     write(launchFailure.instanceDir / "mods/third-party.jar", "unrelated mod bytes");
     auto unrelatedHash = dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar");
     seedVerifiedCache(core, release, jar.parent_path(), true);
+    blocked(core, launchFailure, release, "лаунчер", true);
+    launchFailure.manualLaunch = true;
     bool failed = false;
     std::set<std::string> stages;
-    try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }); }
+    try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; },
+        std::chrono::milliseconds(80), {false, &diagnostic}); }
     catch (const std::exception&) { failed = true; }
-    require(failed && stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing launcher did not fail after complete signed preparation");
+    require(failed && stages.contains("installing") && stages.contains("manual") && !stages.contains("running")
+        && diagnostic.step == dash::LaunchStep::Wait && diagnostic.hashVerified && !diagnostic.bootstrapExit,
+        "manual launch did not require real confirmation or retained an old diagnostic");
     require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator failed to install the verified fixture runtime");
     {
         const std::string id(32, 'a');
@@ -218,7 +266,7 @@ int unitTests() {
         if (missingJar) require(fs::remove(dash::winpath::io(installedJar)), "could not remove the test JAR");
         else write(installedJar, "corrupt tracked fixture jar");
         stages.clear();
-        try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }); }
+        try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }, std::chrono::milliseconds(80)); }
         catch (const std::exception&) { }
         require(stages.contains("installing") && stages.contains("launching") && !stages.contains("running"), "missing/corrupt tracked runtime short-circuited repair");
         require(core.verifyInstalled(launchFailure.instanceDir).verified, "coordinator did not repair the tracked runtime");
@@ -229,7 +277,8 @@ int unitTests() {
     stages.clear(); failed = false;
     try { dash::prepareAndLaunch(core, launchFailure, [&](const auto& p) { stages.insert(p.stage); }, {}, [&] { return release; }, std::chrono::milliseconds(80)); }
     catch (const std::exception&) { failed = true; }
-    require(failed && stages.contains("manual") && !stages.contains("running"), "manual Store/custom launcher path did not wait for actual Runtime");
+    require(failed && stages.contains("manual") && !stages.contains("installing") && !stages.contains("running"),
+        "manual Store/custom launcher path reinstalled intact runtime or did not wait for actual Runtime");
     require(!dash::winpath::exists(launchFailure.instanceDir / ".dash-loader/launch-session.json"), "manual launch timeout retained a secret intent");
     require(dash::Core::sha256File(launchFailure.instanceDir / "mods/third-party.jar") == unrelatedHash, "coordinator changed an unrelated mod");
     require(dash::findRunningMinecraft().empty(), "prerequisite fixture tests unexpectedly launched a game");

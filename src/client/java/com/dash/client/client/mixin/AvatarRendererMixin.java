@@ -2,6 +2,7 @@ package com.dash.client.client.mixin;
 
 import com.dash.client.client.DashClientClient;
 import com.dash.client.client.Friends;
+import com.dash.client.client.core.DashRotationController;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
@@ -20,7 +21,12 @@ public class AvatarRendererMixin {
             at = @At("TAIL")
     )
     private void dashCustomizePlayer(Avatar avatar, AvatarRenderState state, float partialTick, CallbackInfo ci) {
-        if (!(avatar instanceof Player player) || player == Minecraft.getInstance().player) {
+        if (!(avatar instanceof Player player)) return;
+        var client = Minecraft.getInstance();
+        if (player == client.player) {
+            if (!client.options.getCameraType().isFirstPerson() && client.screen == null) {
+                DashRotationController.poseAvatar(client.player, state, partialTick);
+            }
             return;
         }
         if (state.nameTag != null && Friends.isFriend(player.getGameProfile().name())) {

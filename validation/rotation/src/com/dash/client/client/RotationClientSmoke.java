@@ -45,8 +45,9 @@ import net.minecraft.world.phys.Vec3;
 
 /** Runs only from the QA init script in a new unpublished integrated-server world. */
 public final class RotationClientSmoke implements ClientModInitializer {
-    private enum Step { BOOT, SPAWN, TRIGGER, MANUAL, STYLES, NO_TARGET, AURA, SWITCH, CORRECTION, AIM_FREE,
-                        AIM_LEGIT, UNOWNED, WALL, FORWARD, BACK, LEFT, RIGHT, JUMP, LAND, WALK, PAUSE, DISCONNECT, REOPEN }
+    private enum Step { BOOT, SPAWN, TRIGGER, MANUAL, STYLES, NO_TARGET, AURA, AIMED_HIT, SWITCH, CORRECTION, AIM_FREE,
+                        AIM_LEGIT, UNOWNED, WALL, FORWARD, BACK, LEFT, RIGHT, JUMP, LAND, WALK,
+                        CROSS_SETUP, CROSS_START, CROSS, PAUSE, DISCONNECT, REOPEN }
     private static final boolean RESTART = Boolean.getBoolean("dash.rotation.verifyRestart");
     private static final Path FIXTURE = Path.of(System.getProperty("dash.rotation.fixture.dir"));
     private static final NoSlow.Settings SAVED = new NoSlow.Settings(true, true, false, true);
@@ -62,6 +63,8 @@ public final class RotationClientSmoke implements ClientModInitializer {
     private BlockPos wall;
     private Vec3 start;
     private float manualYaw, manualPitch;
+    private int pass, trackingTicks, behindTicks;
+    private float maximumDrift, maximumStep, lastYaw;
     private Method modify;
 
     @Override public void onInitializeClient() {
@@ -177,13 +180,15 @@ public final class RotationClientSmoke implements ClientModInitializer {
                     next(Step.MANUAL);
                 }
                 case MANUAL -> {
-                    check(DashRotationController.applicationsThisTick() == 0 && close(player.getYRot(), manualYaw)
+                    check(close(player.getYRot(), manualYaw)
                             && close(player.getXRot(), manualPitch), "Manual turn overwritten by a module");
                     checks.add("Manual input has priority over all three");
                     control("Trigger Bot", "trigger.style", style);
                     next(Step.STYLES);
                 }
                 case STYLES -> {
+                    check(close(player.getYRot(), manualYaw) && close(player.getXRot(), manualPitch),
+                            "Combat style changed the manual view");
                     check(TriggerBot.settings().rotationStyle() == RotationStyle.values()[style], "Wrong rotation style");
                     check(DashRotationController.owner() != Owner.KILL_AURA && DashRotationController.owner() != Owner.AIM_ASSIST,
                             "Another module stole rotation under " + RotationStyle.values()[style]);
@@ -210,6 +215,19 @@ public final class RotationClientSmoke implements ClientModInitializer {
                     if (ticks < 6 || DashRotationController.owner() != Owner.KILL_AURA
                             || DashRotationController.applicationsThisTick() != 1) return;
                     checks.add("KillAura active with Aim Assist enabled");
+                    var mob = client.level.getEntity(pigId);
+                    var vector = mob.getBoundingBox().getCenter().subtract(player.getEyePosition());
+                    manualYaw = (float)Math.toDegrees(Math.atan2(-vector.x, vector.z));
+                    manualPitch = (float)-Math.toDegrees(Math.atan2(vector.y, Math.hypot(vector.x, vector.z)));
+                    player.setYRot(manualYaw); player.yRotO = manualYaw;
+                    player.setXRot(manualPitch); player.xRotO = manualPitch;
+                    client.gameRenderer.pick(1F);
+                    next(Step.AIMED_HIT);
+                }
+                case AIMED_HIT -> {
+                    check(close(player.getYRot(), manualYaw) && close(player.getXRot(), manualPitch), "Camera changed during hit");
+                    if (!RotationDebug.snapshot().getLast().attacked()) return;
+                    checks.add("Attack with the real crosshair, unchanged view yaw and pitch");
                     int oldId = pigId;
                     check(DashCombat.currentTarget() != null && DashCombat.currentTarget().getId() == oldId,
                             "Expected the initial test entity");
@@ -397,6 +415,83 @@ public final class RotationClientSmoke implements ClientModInitializer {
                     if (ticks < 120) return;
                     client.options.keyDown.setDown(false);
                     checks.add("120 consecutive moving ticks while disabling Trigger Bot, KillAura and Aim Assist; No Slow offhand check");
+                    next(Step.CROSS_SETUP);
+                }
+                case CROSS_SETUP -> {
+                    // Walk past an offset mob with a clear path. No wall or entity impulse
+                    // should be confused with a change to the movement direction.
+                    if (ticks < 12) return;
+                    lookForward(player);
+                    Vec3 origin = player.position();
+                    var server = client.getSingleplayerServer();
+                    int previousId = pigId;
+                    pigId = -1;
+                    double offset = pass == 0 ? 1.45 : -1.45;
+                    server.execute(() -> {
+                        try {
+                            var level = server.overworld();
+                            var old = level.getEntity(previousId);
+                            if (old != null) old.discard();
+                            var target = new Pig(EntityType.PIG, level);
+                            target.snapTo(origin.x + offset, origin.y, origin.z + 2.15);
+                            target.setNoAi(true);
+                            target.setInvulnerable(true);
+                            if (!level.addFreshEntity(target)) throw new AssertionError("Cannot spawn crossing target");
+                            pigId = target.getId();
+                        } catch (Throwable problem) { serverError = problem; }
+                    });
+                    next(Step.CROSS_START);
+                }
+                case CROSS_START -> {
+                    if (pigId < 0 || client.level.getEntity(pigId) == null) return;
+                    DashCombat.auraPassiveMobs = true;
+                    DashCombat.rotationStyle = RotationStyle.FUN_TIME;
+                    control("Trigger Bot", "trigger.targets", 8);
+                    control("Trigger Bot", "trigger.style", RotationStyle.FUN_TIME.ordinal());
+                    enable("KillAura (Crits)", true);
+                    if (pass == 1) enable("Trigger Bot", true);
+                    lookForward(player);
+                    start = player.position();
+                    lastYaw = maximumDrift = maximumStep = 0;
+                    trackingTicks = behindTicks = 0;
+                    client.options.keyUp.setDown(true);
+                    next(Step.CROSS);
+                }
+                case CROSS -> {
+                    var target = client.level.getEntity(pigId);
+                    check(target != null && player.input.keyPresses.forward(), "Lost target or forward input");
+                    check(player.getZ() > start.z + .01 && !player.horizontalCollision, "Open path stalled or reversed");
+                    check(Math.abs(player.getX() - start.x) < .00001, "Unexpected lateral displacement");
+                    check(close(player.getYRot(), 0) && close(player.getXRot(), 0), "FunTime turned the user camera");
+                    check(!RotationDebug.snapshot().getLast().attacked(), "Off-axis attack during crossing");
+                    var rendered = new net.minecraft.client.renderer.entity.state.AvatarRenderState();
+                    DashRotationController.poseAvatar(player, rendered, 1F);
+                    float yaw = rendered.yRot;
+                    if (DashRotationController.applicationsThisTick() == 1) {
+                        maximumDrift = Math.max(maximumDrift, Math.abs(yaw));
+                        maximumStep = Math.max(maximumStep, Math.abs(yaw - lastYaw));
+                        check(maximumDrift <= 12.001F && maximumStep <= 4.001F, "Excessive avatar turn in FunTime");
+                        DashRotationController.poseAvatar(player, rendered, .5F);
+                        check(close(rendered.yRot, .5F * (lastYaw + yaw)), "Avatar interpolation wrote a second step");
+                        check(DashRotationController.owner() == (pass == 0 ? Owner.KILL_AURA : Owner.TRIGGER_BOT),
+                                "Wrong owner during crossing");
+                        trackingTicks++;
+                    }
+                    if (player.getZ() > target.getZ() + .65) {
+                        check(close(0, yaw), "Turned back toward a passed target");
+                        behindTicks++;
+                    }
+                    start = player.position();
+                    lastYaw = yaw;
+                    if (behindTicks < 5) return;
+                    check(trackingTicks > 0 && maximumDrift > 0, "Tracking was disabled throughout movement");
+                    client.options.keyUp.setDown(false);
+                    if (pass == 1) enable("Trigger Bot", false);
+                    enable("KillAura (Crits)", false);
+                    checks.add("FunTime " + (pass == 0 ? "KillAura" : "Trigger Bot + KillAura")
+                            + " crossing with W: " + ticks + " ticks, view drift=0, avatar turn=" + maximumDrift
+                            + ", peak step=" + maximumStep + ", rear hold=" + behindTicks);
+                    if (++pass == 1) { next(Step.CROSS_SETUP); return; }
                     next(Step.PAUSE);
                 }
                 case PAUSE -> {

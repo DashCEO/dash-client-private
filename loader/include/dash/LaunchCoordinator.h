@@ -1,5 +1,6 @@
 #pragma once
 #include "dash/Core.h"
+#include "dash/LaunchDiagnostics.h"
 #include "dash/Platform.h"
 #include "dash/RuntimeSession.h"
 #include <optional>
@@ -16,10 +17,15 @@ struct LaunchOutcome {
     bool manualFallback = false;
 };
 MinecraftInstance configuredProfile(const Settings& settings);
+Settings selectLaunchProfile(const Settings& saved, const std::vector<LaunchProfile>& profiles);
+struct LaunchOptions {
+    bool manualFallbackAccepted = false;
+    LaunchDiagnostics* diagnostics = nullptr;
+};
 // Explicit reinstall is a separate user action. It never starts a launcher or opens a session.
 LaunchOutcome reinstallDashClient(Core& core, const Settings& settings,
     ProgressCallback progress = {}, Cancellation cancel = {}, ReleaseProvider releaseProvider = {});
 LaunchOutcome prepareAndLaunch(Core& core, const Settings& settings,
     ProgressCallback progress = {}, Cancellation cancel = {}, ReleaseProvider releaseProvider = {},
-    std::chrono::milliseconds waitTimeout = std::chrono::minutes(3));
+    std::chrono::milliseconds waitTimeout = std::chrono::minutes(3), LaunchOptions options = {});
 }

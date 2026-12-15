@@ -9,6 +9,9 @@ final class RotationState {
     private boolean pendingInput;
     private boolean committed;
     private Owner selected;
+    private Owner movingOwner;
+    private float movementYaw;
+    private boolean trackedMovement;
 
     void begin() {
         open = true;
@@ -16,6 +19,7 @@ final class RotationState {
         pendingInput = false;
         committed = false;
         selected = null;
+        trackedMovement = false;
     }
 
     void select(boolean trigger, boolean aura, boolean assist) {
@@ -25,8 +29,17 @@ final class RotationState {
     }
 
     void manualInput() {
+        movingOwner = null;
         if (open) manual = true;
         else pendingInput = true;
+    }
+
+    // A change of target must not grant a new turn budget while a movement key is held.
+    float movementHeading(float yaw, boolean moving) {
+        trackedMovement = true;
+        if (!moving || movingOwner != selected) movementYaw = yaw;
+        movingOwner = moving ? selected : null;
+        return movementYaw;
     }
 
     boolean manual() { return manual || pendingInput; }
@@ -43,12 +56,14 @@ final class RotationState {
     }
 
     void end() {
+        if (!trackedMovement) movingOwner = null;
         open = false;
         selected = null;
     }
 
     void disconnect() {
         end();
+        movingOwner = null;
         manual = pendingInput = committed = false;
     }
 }

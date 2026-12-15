@@ -82,7 +82,7 @@ class RuntimeReceiptFixture {
   static String response(String intent,String challenge,String mode) throws Exception {
     long pid=ProcessHandle.current().pid()+(mode.equals("wrongpid")?1:0);
     String dir=field(intent,"gameDirectory")+(mode.equals("wrongdir")?"\\wrong-directory":"");
-    String fabric=mode.equals("wrongfabric")?"0.1.0":"0.19.5";
+    String fabric=mode.equals("wrongfabric")?"0.1.0":mode.equals("otherprofile")?"0.20.1":"0.19.5";
     String runtime=mode.equals("wrongversion")?"1.0.0":"1.0.34";
     String game=mode.equals("wrongmc")?"1.20.1":"1.21.11";
     String hash=(mode.equals("wronghash")?"b":"a").repeat(64);
@@ -161,7 +161,7 @@ void permissions(const fs::path& intent) {
     require(foundOwner && foundSystem, "launch intent ACL omits owner or SYSTEM");
 }
 dash::RuntimeExpectation expectation(const fs::path& instance) {
-    return {instance, "1.21.11", "0.19.5", "1.0.34", std::string(64, 'a'), 17, 25};
+    return {instance, "1.21.11", "0.19.5", "1.0.34", std::string(64, 'a'), 17, 25, "0.19.5"};
 }
 
 int run(int argc, wchar_t** argv) {
@@ -170,7 +170,7 @@ int run(int argc, wchar_t** argv) {
     fs::create_directories(fixture);
     auto source = fixture / L"RuntimeReceiptFixture.java";
     write(source, JavaFixture);
-    for (const auto& mode : {L"valid", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
+    for (const auto& mode : {L"valid", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"otherprofile", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
         auto instance = fixture / mode;
         if (std::wstring(mode) == L"valid") {
             while (instance.native().size() < 340) instance /= L"Тестова тека з пробілами 漢字";

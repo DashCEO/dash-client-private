@@ -249,10 +249,12 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     public static boolean resetSprintForAttack(LocalPlayer player) {
+        if (sprintResetThisTick) return false;
         sprintResetThisTick = true;
         dashSprintOwner = null;
         if (!player.isSprinting()) return false;
         player.setSprinting(false);
+        ((LocalPlayerSprintAccessor) player).dash$syncSprinting();
         return true;
     }
 
