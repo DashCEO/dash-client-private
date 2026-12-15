@@ -19,7 +19,6 @@ final class KillAuraScreen extends Screen {
     private final Screen parent;
     private RotationStyle rotationStyle;
     private DashCombat.SortMode sortMode;
-    private boolean silentRotation;
     private double range;
     private double fov;
     private boolean players;
@@ -48,7 +47,6 @@ final class KillAuraScreen extends Screen {
         this.parent = parent;
         rotationStyle = DashCombat.rotationStyle;
         sortMode = DashCombat.sortMode;
-        silentRotation = DashCombat.silentRotation;
         range = DashCombat.auraRange;
         fov = DashCombat.auraFov;
         players = DashCombat.auraPlayers;
@@ -93,8 +91,8 @@ final class KillAuraScreen extends Screen {
                     rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(0), innerWidth, controlHeight).build());
-                toggle(1, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
-                        () -> silentRotation, () -> silentRotation = !silentRotation);
+                toggle(1, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
+                        () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
                 addRenderableWidget(DashButton.create(sortLabel(), button -> {
                     DashCombat.SortMode[] values = DashCombat.SortMode.values();
                     sortMode = values[(sortMode.ordinal() + 1) % values.length];
@@ -170,7 +168,7 @@ final class KillAuraScreen extends Screen {
 
     private void save() {
         Values previous = Values.capture();
-        new Values(rotationStyle, sortMode, silentRotation, range, fov, players, mobs, ignoreFriends,
+        new Values(rotationStyle, sortMode, range, fov, players, mobs, ignoreFriends,
                 onlyCrits, sprintReset, shieldBreaker, attackFilters,
                 passiveMobs, smartCriticals, lockTarget, requireAim, trackingExtra).apply();
         if (DashCombat.save()) {
@@ -222,12 +220,12 @@ final class KillAuraScreen extends Screen {
         }
     }
 
-    private record Values(RotationStyle rotation, DashCombat.SortMode sort, boolean silent, double range,
+    private record Values(RotationStyle rotation, DashCombat.SortMode sort, double range,
                           double fov, boolean players, boolean mobs, boolean friends, boolean crits,
                           boolean sprint, boolean shield, CombatAttackFilters attackFilters, boolean passiveMobs,
                           boolean smartCriticals, boolean lockTarget, boolean requireAim, double trackingExtra) {
         static Values capture() {
-            return new Values(DashCombat.rotationStyle, DashCombat.sortMode, DashCombat.silentRotation,
+            return new Values(DashCombat.rotationStyle, DashCombat.sortMode,
                     DashCombat.auraRange, DashCombat.auraFov, DashCombat.auraPlayers, DashCombat.auraMobs,
                     DashCombat.auraIgnoreFriends, DashCombat.auraOnlyCrits, DashCombat.auraSprintReset,
                     DashCombat.auraShieldBreaker, DashCombat.attackFilters, DashCombat.auraPassiveMobs,
@@ -238,7 +236,6 @@ final class KillAuraScreen extends Screen {
         void apply() {
             DashCombat.rotationStyle = rotation;
             DashCombat.sortMode = sort;
-            DashCombat.silentRotation = silent;
             DashCombat.auraRange = range;
             DashCombat.auraFov = fov;
             DashCombat.auraPlayers = players;

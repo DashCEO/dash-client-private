@@ -45,7 +45,6 @@ public final class DashCombat {
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("dash-core-combat.json");
 
     public static DashRotationController.RotationStyle rotationStyle = DashRotationController.RotationStyle.SPOOKY_TIME;
-    public static boolean silentRotation = true;
     public static SortMode sortMode = SortMode.NEAREST;
     public static double auraRange = DashCombatSettings.DEFAULT_RANGE;
     public static double auraFov = DashCombatSettings.DEFAULT_FOV;
@@ -66,7 +65,6 @@ public final class DashCombat {
     private static LivingEntity currentTarget;
     private static int auraCooldownTicks;
     // This counts dispatched attacks, not server-confirmed damage.
-    private static int successfulAttacks;
     private static Consumer<LivingEntity> attackObserver;
 
     private DashCombat() {}
@@ -103,7 +101,6 @@ public final class DashCombat {
                 LOGGER.warn("[Dash Combat] Unknown target priority {}; using default", d.sortMode);
                 sortMode = SortMode.NEAREST;
             }
-            silentRotation = d.silentRotation;
             auraRange = d.auraRange;
             auraFov = d.auraFov;
             auraPlayers = d.auraPlayers;
@@ -132,7 +129,6 @@ public final class DashCombat {
             JsonObject json = Files.isRegularFile(CONFIG_PATH) ? readConfig() : new JsonObject();
             json.addProperty("rotationStyle", rotationStyle.name());
             json.addProperty("sortMode", sortMode.name());
-            json.addProperty("silentRotation", silentRotation);
             json.addProperty("auraRange", auraRange);
             json.addProperty("auraFov", auraFov);
             json.addProperty("auraPlayers", auraPlayers);
@@ -173,7 +169,10 @@ public final class DashCombat {
         owner = null;
         currentTarget = null;
         auraCooldownTicks = 0;
-        successfulAttacks = 0;
+    }
+
+    public static void invalidateTarget() {
+        currentTarget = null;
     }
 
     /** Cleanup-only hook, also called while module callbacks are suppressed by Pause. */
@@ -192,13 +191,15 @@ public final class DashCombat {
         validateSettings();
         if (auraCooldownTicks > 0) auraCooldownTicks--;
         tickAttackAura(client, player);
-        DashRotationController.tick(client, DashRotationController.Owner.KILL_AURA);
     }
 
     private static void tickAttackAura(Minecraft client, LocalPlayer player) {
         LivingEntity best = findTarget(client, player);
         currentTarget = best;
-        if (best == null) return;
+        if (best == null) {
+            DashRotationController.reset(client, DashRotationController.Owner.KILL_AURA);
+            return;
+        }
         boolean inFluid = player.isInWater() || player.isInLava() || player.onClimbable() || player.isFallFlying();
         boolean critOk = !auraOnlyCrits || (auraSmartCriticals
                 ? smartCriticalReady(player, auraSprintReset)
@@ -207,8 +208,8 @@ public final class DashCombat {
                 && player.getAttackStrengthScale(0.5F) >= 0.92F && critOk
                 && player.distanceToSqr(best) <= auraRange * auraRange
                 && player.isWithinAttackRange(best.getBoundingBox(), 0.0);
-        DashRotationController.updateTarget(client, DashRotationController.Owner.KILL_AURA, best, rotationStyle, silentRotation, attackReady,
-                (float) auraRange, successfulAttacks);
+        DashRotationController.updateTarget(client, DashRotationController.Owner.KILL_AURA,
+                best, rotationStyle, attackReady, (float) auraRange);
         if (!attackReady) return;
         if (auraRequireAim && (!(attackFilters.pick(player, auraRange) instanceof EntityHitResult hit)
                 || hit.getEntity() != best
@@ -225,14 +226,13 @@ public final class DashCombat {
         }
         try {
             if (!player.isWithinAttackRange(best.getBoundingBox(), 0.0)) return;
-            if (auraSprintReset && player.isSprinting()) player.setSprinting(false);
+            if (auraSprintReset) com.dash.client.client.DashClientClient.resetSprintForAttack(player);
             client.gameMode.attack(player, best);
             player.swing(InteractionHand.MAIN_HAND);
             if (attackObserver != null) {
                 try { attackObserver.accept(best); }
                 catch (RuntimeException e) { LOGGER.error("[Dash Combat] Attack feedback failed", e); }
             }
-            successfulAttacks++;
             auraCooldownTicks = 2;
         } finally {
             if (prevSlot != -1) inv.setSelectedSlot(prevSlot);
@@ -302,7 +302,6 @@ public final class DashCombat {
     private static final class Data {
         String rotationStyle = "SPOOKY_TIME";
         String sortMode = "NEAREST";
-        boolean silentRotation = true;
         double auraRange = DashCombatSettings.DEFAULT_RANGE;
         double auraFov = DashCombatSettings.DEFAULT_FOV;
         boolean auraPlayers = true;

@@ -11,16 +11,9 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-/**
- * Multi-algorithm silent rotation controller with decoupled visual camera,
- * GCD sensitivity quantization, and 6 genuinely distinct rotation models:
- * SpookyTime, FunTime, ArenaSpooky, Fast, Legit, and Snap.
- */
+/** Single visible rotation writer. All state lives on the Minecraft client thread. */
 public final class DashRotationController {
-    public enum Owner {
-        KILL_AURA,
-        TRIGGER_BOT
-    }
+    public enum Owner { KILL_AURA, TRIGGER_BOT, AIM_ASSIST }
 
     public enum RotationStyle {
         SPOOKY_TIME("SpookyTime"),
@@ -37,47 +30,19 @@ public final class DashRotationController {
         }
     }
 
-    public enum ReturnMode {
-        SMOOTH,
-        FAST,
-        NONE
-    }
-
-    private static boolean active;
+    private static final RotationState STATE = new RotationState();
     private static Owner activeOwner;
-    private static Owner dispatchOwner;
     private static LocalPlayer controlledPlayer;
-    private static boolean silentMode = true;
-    private static ReturnMode returnMode = ReturnMode.SMOOTH;
-    private static float cameraYaw;
-    private static float cameraPitch;
-    private static float targetYaw;
-    private static float targetPitch;
-    private static float maxYawStep = 45.0F;
-    private static float maxPitchStep = 28.0F;
-    private static float returnYawStep = 24.0F;
-    private static float returnPitchStep = 20.0F;
-    private static long lastRequestTick = -100L;
-    private static long tickCounter = 0L;
-    private static long holdUntilMs = 0L;
+    private static Entity currentTarget;
+    private static RotationStyle currentStyle;
+    private static float remainderYaw, remainderPitch;
 
     // SpookyTime state (Ornstein-Uhlenbeck micro-drift + fractional GCD accumulator + multipoint phase)
     private static double ouYaw;
     private static double ouPitch;
     private static float spookyYawVel;
     private static float spookyPitchVel;
-    private static float spookyYawRem;
-    private static float spookyPitchRem;
-    private static int spookyTargetId = Integer.MIN_VALUE;
-
-    // FunTime state (post-attack hold + alternating cooldown sweep + velocity)
-    private static float ftYawVel;
-    private static float ftPitchVel;
-    private static float ftHeldYaw;
-    private static float ftHeldPitch;
-    private static long ftLastReadyMs;
-    private static long ftHoldMs;
-
+    private static float ftYawVel, ftPitchVel;
     // Fast state (attack impulse + yaw-pitch coupling)
     private static float fastImpulse;
     private static float fastYawVel;
@@ -93,128 +58,153 @@ public final class DashRotationController {
     // Legit state
     private static float legitYawVel;
     private static float legitPitchVel;
-    private static float legitYawRem;
-    private static float legitPitchRem;
     private static long legitLastMs;
 
-    private DashRotationController() {
-    }
+    private DashRotationController() {}
 
-    public static boolean isActive() {
-        cleanupIfInactive(Minecraft.getInstance());
-        return active && silentMode;
-    }
+    public static boolean isActive() { return activeOwner != null; }
+    public static Owner owner() { return activeOwner; }
+    public static int applicationsThisTick() { return STATE.applications(); }
+    public static boolean manualOverride() { return STATE.manual(); }
 
-    /** Includes pending non-silent/Legit state, not just a detached visible camera. */
-    public static boolean owns(Owner owner) {
-        cleanupIfInactive(Minecraft.getInstance());
-        return owner != null && activeOwner == owner;
-    }
-
-    public static float cameraYaw() {
-        return cameraYaw;
-    }
-
-    public static float cameraPitch() {
-        return cameraPitch;
-    }
-
-    public static void reset() {
-        reset(Minecraft.getInstance());
-    }
-
-    /** Restore only the player whose view was captured; never carry rotation across worlds. */
-    public static void reset(Minecraft client) {
-        if (active && silentMode && controlledPlayer != null && controlledPlayer == client.player
-                && controlledPlayer.level() == client.level) {
-            controlledPlayer.setYRot(cameraYaw);
-            controlledPlayer.yHeadRot = cameraYaw;
-            controlledPlayer.setXRot(cameraPitch);
+    public static void beginTick(Minecraft client) {
+        STATE.begin();
+        if (controlledPlayer != null && (controlledPlayer != client.player || controlledPlayer.level() != client.level
+                || !controlledPlayer.isAlive() || controlledPlayer.isRemoved())) {
+            release("player/world changed");
+        } else if (currentTarget != null && (currentTarget.isRemoved() || !currentTarget.isAlive()
+                || currentTarget.level() != client.level)) {
+            release("target lost");
         }
-        active = false;
+        if (SaveMode.isPaused()) release("pause");
+    }
+
+    public static void select(boolean trigger, boolean aura, boolean assist) {
+        STATE.select(trigger, aura, assist);
+        if (activeOwner != null && !STATE.accepts(activeOwner)) release("control changed");
+        if (trigger && aura) RotationDebug.conflict("Trigger > Aura");
+        else if (assist && (trigger || aura)) RotationDebug.conflict("Combat > Aim");
+    }
+
+    public static void endTick() {
+        if (STATE.applications() == 0) release("no request");
+        STATE.end();
+    }
+
+    public static void manualInput() {
+        STATE.manualInput();
+        release("mouse");
+    }
+
+    public static void corrected() {
+        STATE.manualInput();
+        release("server correction");
+        RotationDebug.correction();
+    }
+
+    public static void disconnect() {
+        release("disconnect");
+        STATE.disconnect();
+        RotationDebug.clear();
+    }
+
+    public static void reset(Minecraft client) { release("reset"); }
+
+    public static void reset(Minecraft client, Owner owner) {
+        if (owner != null && activeOwner == owner) release("module inactive");
+    }
+
+    private static void release(String reason) {
+        if (activeOwner == null) return;
+        RotationDebug.reset(reason);
         activeOwner = null;
-        dispatchOwner = null;
         controlledPlayer = null;
-        holdUntilMs = 0L;
-        lastRequestTick = -100L;
-        tickCounter = 0L;
+        currentTarget = null;
+        currentStyle = null;
+        remainderYaw = remainderPitch = 0F;
         ouYaw = ouPitch = 0.0;
-        spookyYawVel = spookyPitchVel = spookyYawRem = spookyPitchRem = 0.0F;
-        spookyTargetId = Integer.MIN_VALUE;
-        ftYawVel = ftPitchVel = ftHeldYaw = ftHeldPitch = 0.0F;
-        ftLastReadyMs = ftHoldMs = 0L;
+        spookyYawVel = spookyPitchVel = ftYawVel = ftPitchVel = 0.0F;
         fastImpulse = fastYawVel = fastPitchVel = 0.0F;
         fastStartMs = fastLastRandMs = fastRandInterval = 0L;
-        legitYawVel = legitPitchVel = legitYawRem = legitPitchRem = 0.0F;
+        legitYawVel = legitPitchVel = 0.0F;
         legitLastMs = 0L;
     }
 
-    /** An inactive module must not release another module's rotation state. */
-    public static void reset(Minecraft client, Owner owner) {
-        if (owner != null && activeOwner == owner) reset(client);
-    }
-
-    private static void claim(Minecraft client, Owner owner) {
-        if (activeOwner != owner) {
-            reset(client);
-            activeOwner = owner;
-        }
-        if (controlledPlayer == null) controlledPlayer = client.player;
-    }
-
-    public static void cleanupIfInactive(Minecraft client) {
-        if (SaveMode.isPaused() || client.player == null || client.level == null
-                || (controlledPlayer != null && (controlledPlayer != client.player
-                || controlledPlayer.level() != client.level))) {
-            reset(client);
-        }
-    }
-
-    public static boolean applyMouseInput(double yawDelta, double pitchDelta) {
-        if (!isActive()) {
+    private static boolean acquire(Minecraft client, Owner owner, Entity target, RotationStyle style) {
+        RotationDebug.request();
+        if (!STATE.accepts(owner)) {
+            RotationDebug.conflict(STATE.manual() ? "manual input" : "duplicate or lower priority");
             return false;
         }
-        cameraYaw += (float) yawDelta * 0.15F;
-        cameraPitch = Mth.clamp(cameraPitch + (float) pitchDelta * 0.15F, -90.0F, 90.0F);
+        LocalPlayer player = client.player;
+        if (SaveMode.isPaused() || player == null || client.level == null || !player.isAlive()
+                || player.isRemoved() || player.isSleeping() || player.isSpectator()
+                || client.getCameraEntity() != player || target == null || !target.isAlive()
+                || target.isRemoved() || target.level() != client.level || player.level() != client.level
+                || !Float.isFinite(player.getYRot()) || !Float.isFinite(player.getXRot())) {
+            release("invalid view");
+            return false;
+        }
+        if (controlledPlayer != player || activeOwner != owner || currentTarget != target || currentStyle != style) {
+            release("target/style changed");
+            activeOwner = owner;
+            controlledPlayer = player;
+            currentTarget = target;
+            currentStyle = style;
+        }
         return true;
     }
 
-    public static void updateTarget(
-            Minecraft client, LivingEntity target, RotationStyle style,
-            boolean silent, boolean attackReady, float attackRange, int successfulAttacks) {
-        updateTarget(client, Owner.KILL_AURA, target, style, silent, attackReady, attackRange, successfulAttacks);
-    }
-
-    public static void updateTarget(
-            Minecraft client, Owner owner, LivingEntity target, RotationStyle style,
-            boolean silent, boolean attackReady, float attackRange, int successfulAttacks) {
-        LocalPlayer player = client.player;
-        cleanupIfInactive(client);
-        if (owner == null || SaveMode.isPaused() || player == null || client.level == null || target == null
-                || target.level() != client.level) return;
-        claim(client, owner);
-        dispatchOwner = owner;
+    public static void updateTarget(Minecraft client, Owner owner, LivingEntity target,
+                                    RotationStyle style, boolean attackReady, float attackRange) {
+        if (owner == null || owner == Owner.AIM_ASSIST || style == null || !Float.isFinite(attackRange)) {
+            reset(client, owner);
+            return;
+        }
+        if (!acquire(client, owner, target, style)) return;
+        long started = System.nanoTime();
         try {
-            switch (style) {
-                case SPOOKY_TIME -> updateSpookyTime(client, player, target, silent);
-                case FUN_TIME -> updateFunTime(client, player, target, silent, attackReady, attackRange, successfulAttacks);
-                case ARENA_SPOOKY -> updateArenaSpooky(client, player, target, silent, attackReady, attackRange);
-                case FAST -> updateFast(client, player, target, silent, attackReady, attackRange);
-                case LEGIT -> updateLegit(client, player, target);
-                case SNAP -> updateSnap(client, player, target, silent, attackReady);
-            }
+            LocalPlayer player = client.player;
+            RotationRequest step = switch (style) {
+                case SPOOKY_TIME -> updateSpookyTime(player, target);
+                case FUN_TIME -> updateFunTime(player, target, attackRange);
+                case ARENA_SPOOKY -> updateArenaSpooky(player, target, attackReady, attackRange);
+                case FAST -> updateFast(player, target, attackReady, attackRange);
+                case LEGIT -> updateLegit(player, target);
+                case SNAP -> updateSnap(player, target, attackReady);
+            };
+            apply(client, step);
         } finally {
-            dispatchOwner = null;
+            if (STATE.applications() == 0) release("no valid step");
+            RotationDebug.timing(System.nanoTime() - started);
         }
     }
 
-    /** 1. SpookyTime: OU micro-drift, smooth multipoint traversal, zero attack-tick spikes, GCD remainder accumulator. */
-    private static void updateSpookyTime(Minecraft client, LocalPlayer player, LivingEntity entity, boolean silent) {
-        if (entity.getId() != spookyTargetId) {
-            spookyTargetId = entity.getId();
-            spookyYawVel = spookyPitchVel = spookyYawRem = spookyPitchRem = 0.0F;
-            ouYaw = ouPitch = 0.0;
+    public static void aim(Minecraft client, Entity target, float yaw, float pitch) {
+        if (!acquire(client, Owner.AIM_ASSIST, target, null)) return;
+        try {
+            apply(client, new RotationRequest(yaw, pitch, 180F, 180F));
+        } finally {
+            if (STATE.applications() == 0) release("no valid aim step");
         }
+    }
+
+    private static void apply(Minecraft client, RotationRequest request) {
+        LocalPlayer player = client.player;
+        RotationMath.Step step = RotationMath.step(player.getYRot(), player.getXRot(), request,
+                client.options.sensitivity().get(), remainderYaw, remainderPitch);
+        if (step == null || !STATE.commit(activeOwner)) return;
+        // Absolute targets already include last tick's rounding error in their new delta.
+        boolean absolute = currentStyle == RotationStyle.FAST || currentStyle == RotationStyle.SNAP;
+        remainderYaw = absolute ? 0F : step.remainderYaw();
+        remainderPitch = absolute ? 0F : step.remainderPitch();
+        player.setYRot(step.yaw());
+        player.yHeadRot = step.yaw();
+        player.setXRot(step.pitch());
+        RotationDebug.applied();
+    }
+
+    private static RotationRequest updateSpookyTime(LocalPlayer player, LivingEntity entity) {
         Vec3 eye = player.getEyePosition(1.0F);
         AABB box = entity.getBoundingBox();
         Vec3 center = box.getCenter();
@@ -239,7 +229,7 @@ public final class DashRotationController {
         ouYaw = Mth.clamp(ouYaw * 0.74 + (rng.nextDouble() - rng.nextDouble()) * 0.16 * closeDamp, -0.42, 0.42);
         ouPitch = Mth.clamp(ouPitch * 0.78 + (rng.nextDouble() - rng.nextDouble()) * 0.11 * closeDamp, -0.28, 0.28);
 
-        float[] goal = anglesTo(eye, aimPos);
+        float[] goal = anglesTo(player, eye, aimPos);
         float yawErr = Mth.wrapDegrees(goal[0] - player.getYRot());
         float pitchErr = goal[1] - player.getXRot();
 
@@ -249,23 +239,11 @@ public final class DashRotationController {
         spookyYawVel += (desiredYawVel - spookyYawVel) * 0.55F;
         spookyPitchVel += (desiredPitchVel - spookyPitchVel) * 0.50F;
 
-        spookyYawRem += spookyYawVel + (float) ouYaw;
-        spookyPitchRem += spookyPitchVel + (float) ouPitch;
-        float qYaw = quantize(client, spookyYawRem);
-        float qPitch = quantize(client, spookyPitchRem);
-        spookyYawRem -= qYaw;
-        spookyPitchRem -= qPitch;
-
-        float nextYaw = player.getYRot() + qYaw;
-        float nextPitch = Mth.clamp(player.getXRot() + qPitch, -89.0F, 89.0F);
-        request(client, nextYaw, nextPitch, Math.max(Math.abs(qYaw), 1.0F), Math.max(Math.abs(qPitch), 1.0F),
-                22.0F, 18.0F, silent, 120L, ReturnMode.SMOOTH);
+        return new RotationRequest(player.getYRot() + spookyYawVel + (float) ouYaw,
+                player.getXRot() + spookyPitchVel + (float) ouPitch, 37F, 23F);
     }
 
-    /** 2. FunTime: motion lead, 200-250ms post-attack hold, large alternating cooldown sweep, cubic cooldown snap-back. */
-    private static void updateFunTime(
-            Minecraft client, LocalPlayer player, LivingEntity entity,
-            boolean silent, boolean attackReady, float attackRange, int successfulAttacks) {
+    private static RotationRequest updateFunTime(LocalPlayer player, LivingEntity entity, float attackRange) {
         Vec3 pos = player.getEyePosition(1.0F);
         Vec3 motion = new Vec3(entity.getX() - entity.xo, entity.getY() - entity.yo, entity.getZ() - entity.zo);
         Vec3 clampedMotion = motion.lengthSqr() > 0.36 ? motion.normalize().scale(0.6) : motion;
@@ -284,30 +262,11 @@ public final class DashRotationController {
                 Mth.clamp(adj.y, contracted.minY, contracted.maxY),
                 Mth.clamp(adj.z, contracted.minZ, contracted.maxZ)
         );
-        float[] aim = anglesTo(pos, aimPoint);
-
-        long nowMs = System.currentTimeMillis();
+        float[] aim = anglesTo(player, pos, aimPoint);
+        // Keep tracking the current point. Never reuse pre-hit angles or force a cooldown sweep.
         float goalYaw = aim[0];
         float goalPitch = aim[1];
-        if (attackReady) {
-            ftLastReadyMs = nowMs;
-            ftHoldMs = (long) randFloat(200.0F, 250.0F);
-            ftHeldYaw = goalYaw;
-            ftHeldPitch = goalPitch;
-        } else if (nowMs - ftLastReadyMs < ftHoldMs) {
-            goalYaw = ftHeldYaw;
-            goalPitch = ftHeldPitch;
-        }
-
         float cdProg = player.getAttackStrengthScale(1.0F);
-        float cdRem = 1.0F - cdProg;
-        float noiseStrength = attackReady ? 0.0F : cdRem * cdRem;
-        float altDir = (successfulAttacks % 2 == 0) ? 1.0F : -1.0F;
-        if (!attackReady) {
-            goalYaw += (float) Math.ceil(noiseStrength * (randFloat(5.0F, 15.0F) * Mth.cos(player.tickCount * 0.5F) + randFloat(310.0F, 530.0F) * altDir));
-            goalPitch += (float) Math.ceil(noiseStrength * (randFloat(5.0F, 10.0F) * Mth.sin(player.tickCount * 0.5F) + randFloat(310.0F, 530.0F) * altDir));
-        }
-
         float curYaw = player.getYRot();
         float curPitch = player.getXRot();
         float yawErr = Mth.wrapDegrees(goalYaw - curYaw);
@@ -326,19 +285,13 @@ public final class DashRotationController {
         float effAccel = 6.0F + 26.0F * cdBlend;
         ftYawVel += Mth.clamp(effSpeed * (angDist < 0.001F ? 0.0F : yawErr / angDist) - ftYawVel, -effAccel, effAccel);
         ftPitchVel += Mth.clamp(effSpeed * (angDist < 0.001F ? 0.0F : pitchErr / angDist) - ftPitchVel, -effAccel * 0.72F, effAccel * 0.72F);
-        ftYawVel = Mth.clamp(ftYawVel, -Math.abs(yawErr), Math.abs(yawErr));
-        ftPitchVel = Mth.clamp(ftPitchVel, -Math.abs(pitchErr), Math.abs(pitchErr));
-
-        float reqYaw = curYaw + ftYawVel + randFloat(-0.08F, 0.08F);
-        float reqPitch = Mth.clamp(curPitch + ftPitchVel + randFloat(-0.04F, 0.04F), -90.0F, 90.0F);
-        request(client, reqYaw, reqPitch, Math.abs(Mth.wrapDegrees(reqYaw - curYaw)) + 0.5F,
-                Math.abs(reqPitch - curPitch) + 0.5F, 23.0F, 23.0F, silent, 100L, ReturnMode.FAST);
+        ftYawVel = Mth.clamp(ftYawVel, Math.min(0F, yawErr), Math.max(0F, yawErr));
+        ftPitchVel = Mth.clamp(ftPitchVel, Math.min(0F, pitchErr), Math.max(0F, pitchErr));
+        return new RotationRequest(curYaw + ftYawVel, curPitch + ftPitchVel, 180F, 180F);
     }
 
-    /** 3. ArenaSpooky: 1.5x relative velocity lead, dual-frequency angular weave on cooldown, raycast-verified hit snap. */
-    private static void updateArenaSpooky(
-            Minecraft client, LocalPlayer player, LivingEntity entity,
-            boolean silent, boolean attackReady, float attackRange) {
+    private static RotationRequest updateArenaSpooky(LocalPlayer player, LivingEntity entity,
+                                                       boolean attackReady, float attackRange) {
         float curYaw = player.getYRot();
         float curPitch = player.getXRot();
         Vec3 pos = player.getEyePosition(1.0F);
@@ -378,14 +331,12 @@ public final class DashRotationController {
                 ? pitchErr * randFloat(0.8F, 0.95F)
                 : pitchNoise * 0.35F + pitchErr * (Math.abs(pitchErr) > 18.0F ? 0.30F : 0.15F);
 
-        request(client, curYaw + yawStep, Mth.clamp(curPitch + pitchStep, -89.0F, 89.0F),
-                nearlyVert ? 8.0F : 35.0F, 22.0F, 30.0F, 30.0F, silent, 120L, ReturnMode.NONE);
+        return new RotationRequest(curYaw + yawStep, Mth.clamp(curPitch + pitchStep, -89.0F, 89.0F),
+                nearlyVert ? 8.0F : 35.0F, 22.0F);
     }
 
-    /** 4. Fast: high-speed velocity-coupled rotation with 4x attack-impulse burst and yaw-pitch coupling. */
-    private static void updateFast(
-            Minecraft client, LocalPlayer player, LivingEntity entity,
-            boolean silent, boolean attackReady, float attackRange) {
+    private static RotationRequest updateFast(LocalPlayer player, LivingEntity entity,
+                                               boolean attackReady, float attackRange) {
         long now = System.currentTimeMillis();
         if (fastStartMs == 0L) fastStartMs = now;
         if (now - fastLastRandMs > fastRandInterval) {
@@ -399,7 +350,7 @@ public final class DashRotationController {
 
         Vec3 pos = player.getEyePosition(1.0F);
         Vec3 aimPt = new Vec3(entity.getX(), entity.getY() + Math.max(0.1, entity.getBbHeight() - 0.1), entity.getZ());
-        float[] goal = anglesTo(pos, aimPt);
+        float[] goal = anglesTo(player, pos, aimPt);
 
         boolean impulse = false;
         if (attackReady && player.distanceTo(entity) < attackRange) {
@@ -422,12 +373,11 @@ public final class DashRotationController {
         fastYawVel = Mth.clamp(fastYawVel, -Math.abs(yawErr), Math.abs(yawErr));
         fastPitchVel = Mth.clamp(fastPitchVel, -Math.abs(pitchErr) - Math.abs(fastYawVel * fastCoupling), Math.abs(pitchErr) + Math.abs(fastYawVel * fastCoupling));
 
-        request(client, goal[0], goal[1], Math.abs(fastYawVel) * 1.2F + 2.0F, Math.abs(fastPitchVel) * 1.2F + 2.0F,
-                25.0F, 25.0F, silent, 120L, ReturnMode.NONE);
+        return new RotationRequest(goal[0], goal[1], Math.abs(fastYawVel) * 1.2F + 2.0F,
+                Math.abs(fastPitchVel) * 1.2F + 2.0F);
     }
 
-    /** 5. Legit: gentle real-camera tracking onto contracted hitbox with GCD remainder accumulator. */
-    private static void updateLegit(Minecraft client, LocalPlayer player, LivingEntity entity) {
+    private static RotationRequest updateLegit(LocalPlayer player, LivingEntity entity) {
         long now = System.currentTimeMillis();
         float elapsedTicks = Math.max(1.0F, Math.min(legitLastMs == 0L ? 50.0F : (float) (now - legitLastMs), 100.0F)) / 50.0F;
         legitLastMs = now;
@@ -437,156 +387,40 @@ public final class DashRotationController {
         Vec3 proj = pos.add(directionVec(player.getYRot(), player.getXRot()).scale(pos.distanceTo(box.getCenter())));
         Vec3 clamped = new Vec3(Mth.clamp(proj.x, box.minX, box.maxX), Mth.clamp(proj.y, box.minY, box.maxY), Mth.clamp(proj.z, box.minZ, box.maxZ));
 
-        float[] goal = anglesTo(pos, clamped);
+        float[] goal = anglesTo(player, pos, clamped);
         float yawErr = Mth.wrapDegrees(goal[0] - player.getYRot());
         float pitchErr = goal[1] - player.getXRot();
         float angleFactor = Mth.clamp((100.0F - (float) Math.hypot(yawErr, pitchErr)) / 25.0F, 0.0F, 1.0F);
-        if (angleFactor <= 0.0F) return;
+        if (angleFactor <= 0.0F) return null;
 
         float desYaw = Mth.clamp(yawErr * 0.15F, -15.0F, 15.0F) * angleFactor;
         float desPitch = Mth.clamp(pitchErr * 0.15F, -5.0F, 5.0F) * angleFactor;
         legitYawVel += (desYaw - legitYawVel) * Mth.clamp(0.4F * elapsedTicks, 0.0F, 1.0F);
         legitPitchVel += (desPitch - legitPitchVel) * Mth.clamp(0.4F * elapsedTicks, 0.0F, 1.0F);
 
-        legitYawRem += Mth.clamp(legitYawVel * elapsedTicks, -Math.abs(yawErr), Math.abs(yawErr));
-        legitPitchRem += Mth.clamp(legitPitchVel * elapsedTicks, -Math.abs(pitchErr), Math.abs(pitchErr));
-        float qYaw = quantize(client, legitYawRem);
-        float qPitch = quantize(client, legitPitchRem);
-        legitYawRem -= qYaw;
-        legitPitchRem -= qPitch;
-
-        player.setYRot(player.getYRot() + qYaw);
-        player.yHeadRot = player.getYRot();
-        player.setXRot(Mth.clamp(player.getXRot() + qPitch, -90.0F, 90.0F));
-        active = false;
+        float sy = Mth.clamp(legitYawVel * elapsedTicks, -Math.abs(yawErr), Math.abs(yawErr));
+        float sp = Mth.clamp(legitPitchVel * elapsedTicks, -Math.abs(pitchErr), Math.abs(pitchErr));
+        return new RotationRequest(player.getYRot() + sy, player.getXRot() + sp, 30F, 10F);
     }
 
-    /** 6. Snap: instant single-tick snap ONLY when attackReady, immediately returns to camera between hits. */
-    private static void updateSnap(Minecraft client, LocalPlayer player, LivingEntity entity, boolean silent, boolean attackReady) {
-        if (!attackReady) {
-            return;
-        }
+    private static RotationRequest updateSnap(LocalPlayer player, LivingEntity entity, boolean attackReady) {
+        if (!attackReady) return null;
         Vec3 eye = player.getEyePosition(1.0F);
         AABB box = entity.getBoundingBox();
         Vec3 pt = new Vec3(box.getCenter().x, Mth.clamp(eye.y, box.minY + 0.15, box.maxY - 0.15), box.getCenter().z);
-        float[] goal = anglesTo(eye, pt);
-        request(client, goal[0], goal[1], 180.0F, 90.0F, 180.0F, 90.0F, silent, 40L, ReturnMode.SMOOTH);
+        float[] goal = anglesTo(player, eye, pt);
+        return new RotationRequest(goal[0], goal[1], 180F, 90F);
     }
 
-    public static void request(
-            Minecraft client, float yaw, float pitch, float yawStep, float pitchStep,
-            float retYaw, float retPitch, boolean silent, long holdMs, ReturnMode retMode) {
-        LocalPlayer player = client.player;
-        cleanupIfInactive(client);
-        if (SaveMode.isPaused() || player == null || client.level == null) return;
-        if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(yawStep)
-                || !Float.isFinite(pitchStep) || !Float.isFinite(retYaw) || !Float.isFinite(retPitch)) return;
-        claim(client, dispatchOwner == null ? Owner.KILL_AURA : dispatchOwner);
-
-        if (!active) {
-            controlledPlayer = player;
-            cameraYaw = player.getYRot();
-            cameraPitch = player.getXRot();
-            active = true;
-        }
-        silentMode = silent;
-        returnMode = retMode;
-        targetYaw = yaw;
-        targetPitch = Mth.clamp(pitch, -90.0F, 90.0F);
-        maxYawStep = Math.max(0.5F, yawStep);
-        maxPitchStep = Math.max(0.5F, pitchStep);
-        returnYawStep = Math.max(1.0F, retYaw);
-        returnPitchStep = Math.max(1.0F, retPitch);
-        lastRequestTick = tickCounter;
-        holdUntilMs = System.currentTimeMillis() + Math.max(0L, holdMs);
-
-        applyStep(client, player, targetYaw, targetPitch, maxYawStep, maxPitchStep);
-        if (!silent) {
-            cameraYaw = player.getYRot();
-            cameraPitch = player.getXRot();
-        }
-    }
-
-    public static void tick(Minecraft client) {
-        tick(client, Owner.KILL_AURA);
-    }
-
-    public static void tick(Minecraft client, Owner owner) {
-        cleanupIfInactive(client);
-        LocalPlayer player = client.player;
-        if (owner == null || activeOwner != owner || SaveMode.isPaused() || player == null || client.level == null) {
-            return;
-        }
-        tickCounter++;
-        if (!active) return;
-
-        boolean holding = (tickCounter - lastRequestTick <= 1L) || System.currentTimeMillis() < holdUntilMs;
-        if (holding) {
-            applyStep(client, player, targetYaw, targetPitch, maxYawStep, maxPitchStep);
-            if (!silentMode) {
-                cameraYaw = player.getYRot();
-                cameraPitch = player.getXRot();
-            }
-            return;
-        }
-
-        if (!silentMode || returnMode == ReturnMode.NONE) {
-            if (!silentMode) {
-                active = false;
-                return;
-            }
-        }
-
-        float yawErr = Mth.wrapDegrees(cameraYaw - player.getYRot());
-        float pitchErr = cameraPitch - player.getXRot();
-        if (Math.abs(yawErr) <= returnYawStep && Math.abs(pitchErr) <= returnPitchStep) {
-            player.setYRot(cameraYaw);
-            player.yHeadRot = cameraYaw;
-            player.setXRot(cameraPitch);
-            active = false;
-            return;
-        }
-
-        if (returnMode == ReturnMode.FAST) {
-            float ang = (float) Math.hypot(yawErr, pitchErr);
-            float spd = player.getAttackStrengthScale(1.0F) >= 1.0F ? randFloat(35.0F, 45.0F) : 24.0F;
-            float ys = ang > 0.001F ? Math.abs(yawErr / ang) * spd : returnYawStep;
-            float ps = ang > 0.001F ? Math.abs(pitchErr / ang) * spd : returnPitchStep;
-            applyStep(client, player, cameraYaw, cameraPitch, ys, ps);
-        } else {
-            applyStep(client, player, cameraYaw, cameraPitch, returnYawStep, returnPitchStep);
-        }
-    }
-
-    private static void applyStep(Minecraft client, LocalPlayer player, float goalYaw, float goalPitch, float yawLim, float pitchLim) {
-        float yawDelta = Mth.clamp(Mth.wrapDegrees(goalYaw - player.getYRot()), -yawLim, yawLim);
-        float pitchDelta = Mth.clamp(goalPitch - player.getXRot(), -pitchLim, pitchLim);
-
-        float qYaw = quantize(client, yawDelta);
-        float qPitch = quantize(client, pitchDelta);
-
-        float nextYaw = player.getYRot() + qYaw;
-        float nextPitch = Mth.clamp(player.getXRot() + qPitch, -90.0F, 90.0F);
-        player.setYRot(nextYaw);
-        player.yHeadRot = nextYaw;
-        player.setXRot(nextPitch);
-    }
-
-    public static float quantize(Minecraft client, float delta) {
-        double sens = client.options.sensitivity().get();
-        double f = sens * 0.6 + 0.2;
-        double gcd = f * f * f * 1.2;
-        if (gcd <= 1.0E-6) return delta;
-        return (float) (Math.round(delta / gcd) * gcd);
-    }
-
-    private static float[] anglesTo(Vec3 from, Vec3 to) {
+    private static float[] anglesTo(LocalPlayer player, Vec3 from, Vec3 to) {
         double dx = to.x - from.x;
         double dy = to.y - from.y;
         double dz = to.z - from.z;
         double horiz = Math.hypot(dx, dz);
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) Mth.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(1.0E-4, horiz))), -90.0, 90.0);
+        // Directly above/below the player there is no well-defined horizontal direction.
+        float yaw = horiz < 1.0E-7 ? player.getYRot() : (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = horiz < 1.0E-7 && Math.abs(dy) < 1.0E-7
+                ? player.getXRot() : (float) -Math.toDegrees(Math.atan2(dy, horiz));
         return new float[]{yaw, pitch};
     }
 
@@ -608,8 +442,8 @@ public final class DashRotationController {
         Vec3 eye = player.getEyePosition(1.0F);
         double dx = target.getX() - eye.x;
         double dz = target.getZ() - eye.z;
-        float yawTo = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float refYaw = isActive() ? cameraYaw : player.getYRot();
-        return Math.abs(Mth.wrapDegrees(yawTo - refYaw));
+        if (dx * dx + dz * dz < 1.0E-14) return 0.0;
+        float yawTo = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        return Math.abs(RotationMath.difference(player.getYRot(), yawTo));
     }
 }

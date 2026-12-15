@@ -94,4 +94,11 @@ public class ClientPacketListenerMixin {
         Velocity.onPositionCorrection(packet);
     }
 
+    // Execute after vanilla processing on the client thread, never cancel or rewrite a packet.
+    @Inject(method = {"handleMovePlayer", "handleRotatePlayer"}, at = @At("TAIL"))
+    private void dashAfterCorrection(CallbackInfo ci) {
+        Minecraft client = Minecraft.getInstance();
+        if (client.getConnection() == (Object) this) DashClientClient.onRotationCorrection(client);
+    }
+
 }

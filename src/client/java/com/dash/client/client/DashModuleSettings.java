@@ -8,6 +8,7 @@ import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashCombatSettings;
 import com.dash.client.client.core.DashRotationController.RotationStyle;
+import com.dash.client.client.core.RotationDebug;
 import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -84,6 +85,15 @@ final class DashModuleSettings {
         ArrayList<Control> result = new ArrayList<>();
         switch (module.id()) {
             case "FTHelper" -> helper(result);
+            case "No Slow" -> {
+                result.add(toggle("noSlow.eating", text("Під час їжі", "Во время еды", "While Eating"), "",
+                        () -> NoSlow.settings().eating(), NoSlow::setEating));
+                result.add(toggle("noSlow.drinking", text("Під час пиття", "Во время питья", "While Drinking"), "",
+                        () -> NoSlow.settings().drinking(), NoSlow::setDrinking));
+                result.add(toggle("noSlow.usingItems", text("Інші предмети", "Другие предметы", "While Using Items"),
+                        text("Крім їжі та напоїв", "Кроме еды и напитков", "Excludes food and drinks"),
+                        () -> NoSlow.settings().usingItems(), NoSlow::setUsingItems));
+            }
             case "Trigger Bot" -> trigger(result);
             case "Aim Assist" -> aim(result);
             case "Jump Circles" -> jumpCircles(result);
@@ -458,6 +468,9 @@ final class DashModuleSettings {
         return switch (module.id()) {
             case "Trigger Bot" -> text("Удар по цілі та керована доводка", "Удар по цели и управляемая доводка", "Target timing and configurable aim correction");
             case "Aim Assist" -> text("Плавна допомога прицілюванню", "Плавная помощь прицеливанию", "Smooth, configurable aim assistance");
+            case "No Slow" -> text("Без уповільнення від предметів в одиночній грі або за дозволом сервера",
+                    "Без замедления от предметов в одиночной игре или с разрешения сервера",
+                    "Remove item slowdown in singleplayer or on servers that allow it");
             case "KillAura (Crits)" -> text("Вибір цілі, ротації та час удару", "Выбор цели, ротации и время удара", "Target selection, rotations and attack timing");
             case "Auto Armor" -> text("Одягає кращу доступну броню", "Надевает лучшую доступную броню", "Equip better available armor");
             case "Auto GApple" -> text("Їсть золоте яблуко за низького здоров’я", "Ест золотое яблоко при низком здоровье", "Eat a golden apple at low health");
@@ -518,13 +531,18 @@ final class DashModuleSettings {
                 option.min / 2.0, option.max / 2.0, .5);
     }
 
+    private static Control rotationDebug() {
+        return toggle("rotation.debug", "Rotation Debug",
+                text("Кути, керування, корекції та No Slow", "Углы, управление, коррекции и No Slow",
+                        "View angles, movement, corrections and No Slow"), RotationDebug::enabled, RotationDebug::setEnabled);
+    }
+
     private static void trigger(List<Control> out) {
         out.add(toggle("trigger.rotation", text("Доводка до цілі", "Доводка до цели", "Target rotation"), "",
                 () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
         out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
                 () -> TriggerBot.settings().rotationStyle().ordinal(), v -> updateTrigger("style", v), rotationNames()));
-        out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
-                () -> TriggerBot.settings().silentRotation(), v -> updateTrigger("silent", v)));
+        out.add(rotationDebug());
         out.add(choice("trigger.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> TriggerBot.settings().priority().ordinal(), v -> updateTrigger("priority", v), priorityNames()));
         out.add(slider("trigger.range", text("Дальність", "Дальность", "Range"), "",
@@ -567,7 +585,7 @@ final class DashModuleSettings {
         return TriggerBot.update(new TriggerBot.Settings(
                 field.equals("rotation") ? (Boolean) value : s.rotationEnabled(),
                 field.equals("style") ? RotationStyle.values()[((Number) value).intValue()] : s.rotationStyle(),
-                field.equals("silent") ? (Boolean) value : s.silentRotation(),
+                false,
                 field.equals("priority") ? DashCombat.SortMode.values()[((Number) value).intValue()] : s.priority(),
                 field.equals("range") ? ((Number) value).doubleValue() : s.range(),
                 field.equals("fov") ? ((Number) value).doubleValue() : s.fov(),
@@ -683,8 +701,7 @@ final class DashModuleSettings {
                 () -> DashCombat.auraRange, v -> combatChange(() -> DashCombat.auraRange = v.doubleValue()), DashCombatSettings.MIN_RANGE, DashCombatSettings.MAX_RANGE, .1));
         out.add(slider("combat.fov", "FOV", "", () -> DashCombat.auraFov,
                 v -> combatChange(() -> DashCombat.auraFov = v.doubleValue()), 1, 360, 1));
-        out.add(toggle("combat.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
-                () -> DashCombat.silentRotation, v -> combatChange(() -> DashCombat.silentRotation = v)));
+        out.add(rotationDebug());
         out.add(new Control("combat.targets", Kind.MULTISELECT, text("Типи цілей", "Типы целей", "Target types"), "",
                 () -> (DashCombat.auraPlayers ? 1 : 0) | (DashCombat.auraMobs ? 2 : 0)
                         | (DashCombat.auraPassiveMobs ? 4 : 0), v -> combatChange(() -> {
@@ -817,7 +834,7 @@ final class DashModuleSettings {
         var rotation = DashCombat.rotationStyle;
         var priority = DashCombat.sortMode;
         double range = DashCombat.auraRange, fov = DashCombat.auraFov, trackingExtra = DashCombat.auraTrackingExtra;
-        boolean silent = DashCombat.silentRotation, players = DashCombat.auraPlayers, mobs = DashCombat.auraMobs,
+        boolean players = DashCombat.auraPlayers, mobs = DashCombat.auraMobs,
                 friends = DashCombat.auraIgnoreFriends, crits = DashCombat.auraOnlyCrits,
                 sprint = DashCombat.auraSprintReset, shield = DashCombat.auraShieldBreaker,
                 passiveMobs = DashCombat.auraPassiveMobs, smartCriticals = DashCombat.auraSmartCriticals,
@@ -826,7 +843,7 @@ final class DashModuleSettings {
         change.run();
         if (DashCombat.save()) return true;
         DashCombat.rotationStyle = rotation; DashCombat.sortMode = priority;
-        DashCombat.auraRange = range; DashCombat.auraFov = fov; DashCombat.silentRotation = silent;
+        DashCombat.auraRange = range; DashCombat.auraFov = fov;
         DashCombat.auraPlayers = players; DashCombat.auraMobs = mobs; DashCombat.auraIgnoreFriends = friends;
         DashCombat.auraOnlyCrits = crits; DashCombat.auraSprintReset = sprint; DashCombat.auraShieldBreaker = shield;
         DashCombat.auraPassiveMobs = passiveMobs;

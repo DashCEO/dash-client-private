@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "dash-rotation-smoke",
+  "version": "1.0.0",
+  "environment": "client",
+  "depends": {"dash-client": "*", "fabricloader": "*", "minecraft": "1.21.11"},
+  "entrypoints": {"client": ["com.dash.client.client.RotationClientSmoke"]},
+  "mixins": ["dash-rotation-smoke.mixins.json"]
+}

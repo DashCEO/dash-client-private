@@ -1,5 +1,7 @@
 package com.dash.client.client;
 
+import com.dash.client.client.core.DashRotationController;
+import com.dash.client.client.core.RotationDebug;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
@@ -11,9 +13,11 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -40,7 +44,8 @@ public final class AimAssist {
             TRACK_PLAYERS | TRACK_ARMORED, false, 20);
 
     private Options options = Options.defaults();
-    private final DonorAimController controller = new DonorAimController(() -> options, this::disableForWorldChange);
+    private final DonorAimController controller = new DonorAimController(() -> options);
+    private ResourceKey<Level> dimension;
     private boolean enabled;
     private KeyMapping key;
 
@@ -52,15 +57,18 @@ public final class AimAssist {
     }
 
     void tick(Minecraft client) {
-        if (!active(client)) controller.reset();
-    }
-
-    void frame(Minecraft client) {
-        if (!active(client) || client.isPaused() || !client.isWindowActive() || client.getCameraEntity() != client.player) {
-            controller.reset();
+        if (!active(client) || client.isPaused() || !client.isWindowActive() || client.getCameraEntity() != client.player
+                || !client.mouseHandler.isMouseGrabbed() || client.getOverlay() != null || client.screen != null
+                || DashRotationController.manualOverride()) {
+            reset();
             return;
         }
-        controller.frame();
+        long start = System.nanoTime();
+        try {
+            controller.frame();
+        } finally {
+            RotationDebug.timing(System.nanoTime() - start);
+        }
     }
 
     private boolean active(Minecraft client) {
@@ -72,7 +80,10 @@ public final class AimAssist {
         if (active(client)) controller.recordAttack(target);
     }
 
-    void reset() { controller.reset(); }
+    void reset() {
+        controller.reset();
+        DashRotationController.reset(Minecraft.getInstance(), DashRotationController.Owner.AIM_ASSIST);
+    }
 
     boolean isEnabled() { return enabled; }
     KeyMapping key() { return key; }
@@ -93,10 +104,23 @@ public final class AimAssist {
         return true;
     }
 
-    private void disableForWorldChange() {
-        enabled = false;
+    // Keep the last dimension independent of transient mouse/owner resets.
+    void observeWorld(Minecraft client) {
+        if (client.level == null) return;
+        ResourceKey<Level> next = client.level.dimension();
+        boolean changed = dimension != null && !dimension.equals(next);
+        dimension = next;
+        if (!changed || !enabled) return;
         reset();
-        save(false, options);
+        if (options.condition(DISABLE_ON_WORLD_CHANGE)) {
+            enabled = false;
+            save(false, options);
+        }
+    }
+
+    void disconnect() {
+        dimension = null;
+        reset();
     }
 
     void capture(Properties values) { options.write(values, "aim.donor."); }

@@ -158,9 +158,6 @@ final class DonorFreeAim extends DonorAimMode {
          d27 = value15 + Math.signum(d19) * d17;
       }
 
-      double d20 = DonorAimMode.mouseStep();
-      d26 = DonorAimMode.quantize(d20, d26);
-      d27 = DonorAimMode.quantize(d20, d27);
       return new double[]{d26, d27, d26, d27};
    }
 

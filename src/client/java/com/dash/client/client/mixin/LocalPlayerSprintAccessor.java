@@ -8,4 +8,7 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface LocalPlayerSprintAccessor {
     @Invoker("sendIsSprintingIfNeeded")
     void dash$syncSprinting();
+
+    @Invoker("canStartSprinting")
+    boolean dash$canStartSprinting();
 }

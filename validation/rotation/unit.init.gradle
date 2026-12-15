@@ -1,0 +1,26 @@
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def client = project.sourceSets.client
+        def out = project.layout.buildDirectory.dir('rotation-unit')
+        def compile = project.tasks.register('compileRotationUnit', JavaCompile) {
+            dependsOn(project.tasks.named(client.classesTaskName))
+            source(project.fileTree('validation/rotation') {
+                include 'RotationMathTest.java', 'NoSlowTest.java'
+            })
+            classpath = client.runtimeClasspath
+            destinationDirectory.set(out)
+            options.encoding = 'UTF-8'
+            options.release.set(21)
+        }
+        def checks = ['core.RotationMathTest', 'NoSlowTest'].collect { test ->
+            project.tasks.register('check' + test.tokenize('.').last(), JavaExec) {
+                dependsOn(compile)
+                classpath = project.files(out) + client.runtimeClasspath
+                mainClass.set('com.dash.client.client.' + test)
+                workingDir = out.get().asFile
+            }
+        }
+        project.tasks.register('rotationUnit') { dependsOn(checks) }
+    }
+}

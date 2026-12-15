@@ -1,5 +1,6 @@
 package com.dash.client.client;
 
+import com.dash.client.client.core.DashRotationController;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -11,7 +12,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -23,7 +23,6 @@ import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemUseAnimation;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -36,19 +35,16 @@ final class DonorAimController {
       EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
    };
    private final Supplier<AimAssist.Options> options;
-   private final Runnable disable;
    private final DonorAimMode free;
    private final DonorAimMode legit;
    private final Map<UUID, Sample> samples = new HashMap<>();
    private Entity selected, lastHit;
    private long selectedAt, lastHitAt, frameAt;
    private double previousYawStep, previousPitchStep, motionAccumulator;
-   private ResourceKey<Level> dimension;
    private Vec3 targetPreviousPosition, playerPreviousPosition;
 
-   DonorAimController(Supplier<AimAssist.Options> options, Runnable disable) {
+   DonorAimController(Supplier<AimAssist.Options> options) {
       this.options = options;
-      this.disable = disable;
       free = new DonorFreeAim(options);
       legit = new DonorLegitAim(options);
    }
@@ -117,10 +113,7 @@ final class DonorAimController {
 
 
    private static double wrapAngle(double value) {
-      value %= 360.0;
-      if (value > 180.0) value -= 360.0;
-      if (value < -180.0) value += 360.0;
-      return value;
+      return Mth.wrapDegrees(value);
    }
 
    void recordAttack(LivingEntity entity3) {
@@ -175,14 +168,14 @@ final class DonorAimController {
       frameAt = 0;
       this.previousYawStep = 0.0;
       this.previousPitchStep = 0.0;
-      this.dimension = null;
       this.targetPreviousPosition = null;
       this.playerPreviousPosition = null;
       this.lastHit = null;
       this.lastHitAt = 0L;
       this.motionAccumulator = 0.0;
       this.samples.clear();
-      this.getAimMode().reset();
+      free.reset();
+      legit.reset();
    }
 
 
@@ -286,8 +279,7 @@ final class DonorAimController {
 
          float f2 = f + (float)d10;
          float f3 = Mth.clamp(f1 + (float)d11, -90.0F, 90.0F);
-         this.player().setYRot(f2);
-         this.player().setXRot(f3);
+         DashRotationController.aim(Minecraft.getInstance(), entity2, f2, f3);
       }
    }
 
@@ -567,21 +559,6 @@ final class DonorAimController {
                this.reset();
             }
          } else {
-            ResourceKey<Level> registrykey = this.world().dimension();
-            if (this.dimension == null) {
-               this.dimension = registrykey;
-            } else if (!this.dimension.equals(registrykey)) {
-               if (options.get().condition(AimAssist.DISABLE_ON_WORLD_CHANGE)) {
-                  disable.run();
-                  return;
-               }
-
-               this.dimension = registrykey;
-               this.reset();
-               this.dimension = registrykey;
-               return;
-            }
-
             Vec3 vec3dx = this.player().position();
             if (this.playerPreviousPosition != null && vec3dx.distanceToSqr(this.playerPreviousPosition) > 64.0) {
                this.reset();
@@ -689,8 +666,7 @@ final class DonorAimController {
                                  if (!(Math.abs(d16) < 0.003) || !(Math.abs(d10) < 0.003)) {
                                     float f3 = f + (float)d16;
                                     float f2 = Mth.clamp(f1 + (float)d10, -90.0F, 90.0F);
-                                    this.player().setYRot(f3);
-                                    this.player().setXRot(f2);
+                                    DashRotationController.aim(Minecraft.getInstance(), entityx, f3, f2);
                                  }
                               }
                            }

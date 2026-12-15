@@ -192,9 +192,6 @@ final class DonorLegitAim extends DonorAimMode {
       double d4 = Mth.clamp(d1 * f2 * f3, d2, d3);
       double d5 = value * d4;
       double d6 = 0.0;
-      double d7 = DonorAimMode.mouseStep();
-      d5 = DonorAimMode.quantize(d7, d5);
-      d6 = DonorAimMode.quantize(d7, d6);
       return new double[]{d5, d6, d5, d6};
    }
 }

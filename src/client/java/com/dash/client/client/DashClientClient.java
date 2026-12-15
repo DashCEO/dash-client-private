@@ -5,6 +5,8 @@ import static com.dash.client.client.DashLanguage.text;
 import com.dash.client.client.DashHudLayout.Widget;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashRotationController;
+import com.dash.client.client.core.RotationDebug;
+import com.dash.client.client.mixin.LocalPlayerSprintAccessor;
 import com.dash.client.client.mixin.MinecraftAttackInvoker;
 import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -81,6 +83,7 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean keysEnabled = true;
     private static boolean sprintEnabled = false;
     private static LocalPlayer dashSprintOwner;
+    private static boolean sprintResetThisTick;
 
     private static boolean targetHudEnabled = true;
     private static boolean hitParticlesEnabled = true;
@@ -196,6 +199,11 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Combat consumables", CombatConsumables::reset);
         PauseManager.step("Combat actions", CombatActionAssist::reset);
         InventoryBindSupport.clearReservation();
+        PauseManager.step("Rotation", () -> {
+            DashRotationController.disconnect();
+            DashCombat.reset(client);
+            RotationDebug.setEnabled(false);
+        });
         PauseManager.step("Aim Assist", () -> {
             AIM_ASSIST.reset();
             AimCritTiming.markTick(null);
@@ -240,11 +248,24 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("intro playback", () -> DashIntroVideo.finish(client));
     }
 
+    public static boolean resetSprintForAttack(LocalPlayer player) {
+        sprintResetThisTick = true;
+        dashSprintOwner = null;
+        if (!player.isSprinting()) return false;
+        player.setSprinting(false);
+        return true;
+    }
+
     private static void tickSprint(Minecraft client) {
         LocalPlayer player = client.player;
         if (client.options.keySprint.isDown()) {
             dashSprintOwner = null;
-        } else if (!player.isSprinting()) {
+        } else if (sprintResetThisTick) {
+            RotationDebug.conflict("sprint reset");
+        } else if (client.screen == null && client.isWindowActive() && !client.isPaused()
+                && player.isAlive() && !player.isSprinting()
+                && (player.isSwimming() || !player.horizontalCollision || player.minorHorizontalCollision)
+                && ((LocalPlayerSprintAccessor) player).dash$canStartSprinting()) {
             player.setSprinting(true);
             dashSprintOwner = player;
         }
@@ -298,7 +319,7 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case UTILITY -> switch (id) {
                             case "Waypoints", "Marks" -> "Client";
-                            case "Playlist", "Dance" -> "Utility";
+                            case "Playlist", "Dance", "No Slow" -> "Utility";
                             default -> "Player";
                         };
                         case COSMETICS -> "Cosmetics";
@@ -394,11 +415,6 @@ public class DashClientClient implements ClientModInitializer {
     static boolean updateAimOptions(AimAssist.Options options) { return AIM_ASSIST.updateOptions(options); }
     static void captureAimOptions(java.util.Properties profile) { AIM_ASSIST.capture(profile); }
     static boolean applyAimOptions(java.util.Properties profile) { return AIM_ASSIST.apply(profile); }
-    public static void updateAimFrame(Minecraft client) {
-        if (!WardenModule.isRunning() && !Freelook.isActive(client)) AIM_ASSIST.frame(client);
-    }
-
-
     static AimAssist.TrackingOptions aimTrackingOptions() { return AIM_ASSIST.trackingOptions(); }
 
     static boolean applyAimTrackingOptions(AimAssist.TrackingOptions options) {
@@ -430,6 +446,7 @@ public class DashClientClient implements ClientModInitializer {
         MotionBlur.register();
         ShieldBreaker.register();
         NoJumpDelay.register();
+        NoSlow.register();
         Wings.register();
         DashAppearance.load();
         DashNicknameSetupScreen.register();
@@ -447,16 +464,24 @@ public class DashClientClient implements ClientModInitializer {
         CombatSuiteSettings.load();
         CombatActionAssist.register();
         DashCombat.setAttackObserver(TargetEsp::recordAttack);
-        // This callback only releases owned rotation state; it never runs attacks while paused.
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            sprintResetThisTick = false;
+            if (dashSprintOwner != client.player) dashSprintOwner = null;
+            AIM_ASSIST.observeWorld(client);
+            RotationDebug.beginTick(client);
+            DashRotationController.beginTick(client);
             DashCombat.cleanupIfInactive(client, killAuraEnabled && canRunKillAura(client));
             TriggerBot.cleanupIfInactive(client, !aimOwnsAttacksThisTick);
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(DashCombat::reset);
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> DashCombat.reset(client));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            DashRotationController.disconnect();
+            DashCombat.reset(client);
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            DashRotationController.disconnect();
+            DashCombat.reset(client);
             dashSprintOwner = null;
-            AIM_ASSIST.reset();
+            AIM_ASSIST.disconnect();
             AimCritTiming.markTick(null);
             SwapBind.reset();
             ConsumableBind.reset();
@@ -537,7 +562,6 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(DashBindInput::tick);
         registerModuleTick(SwapBind::tick);
         registerModuleTick(ConsumableBind::tick);
-        registerModuleTick(DashClientClient::tickAim);
         registerModuleTick(DashHudLayout::tick);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (SaveMode.isPaused()) {
@@ -576,9 +600,6 @@ public class DashClientClient implements ClientModInitializer {
             dashTickCounter++;
             tickNightVision(client);
 
-            if (sprintEnabled && !WardenModule.isRunning()) {
-                tickSprint(client);
-            }
             if (autoTotemEnabled) {
                 CombatEquipment.tickTotem(client);
             }
@@ -587,8 +608,13 @@ public class DashClientClient implements ClientModInitializer {
             if (autoFarmEnabled && !InventoryBindSupport.busy(client)) {
                 tickAutoFarm(client);
             }
+            DashRotationController.select(TriggerBot.isEnabled(), killAuraEnabled, AIM_ASSIST.isEnabled());
+            tickAim(client);
             boolean canRunAura = canRunKillAura(client);
             DashCombat.tick(client, killAuraEnabled && canRunAura);
+            if (!aimOwnsAttacksThisTick) TriggerBot.tick(client);
+            else TriggerBot.resetRotations(client);
+            if (sprintEnabled && !WardenModule.isRunning()) tickSprint(client);
             if (!WardenModule.isRunning() && !aimOwnsAttacksThisTick && !TriggerBot.isEnabled() && !ConsumableBind.busy(client)) {
                 if (pvp18Enabled && !(killAuraEnabled && canRunAura && DashCombat.currentTarget() != null)) {
                     tickPvP18(client);
@@ -599,10 +625,6 @@ public class DashClientClient implements ClientModInitializer {
             }
         });
 
-        registerModuleTick(client -> {
-            if (!aimOwnsAttacksThisTick) TriggerBot.tick(client);
-            else TriggerBot.resetRotations(client);
-        });
         registerModuleTick(CombatActionAssist::tick);
         registerModuleTick(AutoSwap::tick);
         registerModuleTick(AutoBuy::tick);
@@ -619,6 +641,10 @@ public class DashClientClient implements ClientModInitializer {
         WorldRenderEvents.AFTER_ENTITIES.register(OreHighlight::render);
         registerModuleTick(BaseFinder::tick);
         WorldRenderEvents.AFTER_ENTITIES.register(BaseFinder::render);
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            DashRotationController.endTick();
+            RotationDebug.endTick(client);
+        });
 
         HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath("dash-client", "hud"),
@@ -665,7 +691,8 @@ public class DashClientClient implements ClientModInitializer {
                         }
                     }
 
-                    drawHud(graphics, client, showActiveStatus);
+                drawHud(graphics, client, showActiveStatus);
+                RotationDebug.render(graphics, client);
                 }
         );
         com.dash.client.client.runtime.LoaderRuntimeBridge.register();
@@ -837,26 +864,19 @@ public class DashClientClient implements ClientModInitializer {
 
     // ==================== AIM ASSIST ====================
 
-    public static AimAssist.Input correctAimInput(Minecraft client, LocalPlayer player, double yaw, double pitch,
-                                                  boolean physicalMovement) {
-        if (WardenModule.isRunning()) return null;
-        return AIM_ASSIST.correct(client, player, yaw, pitch, physicalMovement);
-    }
-
     public static void cancelAimInput() {
         AIM_ASSIST.reset();
         DashCombat.reset(Minecraft.getInstance());
         TriggerBot.resetRotations(Minecraft.getInstance());
     }
 
-    public static boolean applyAuraMouseInput(Minecraft client, double yaw, double pitch) {
-        if (AIM_ASSIST.blocksOtherAttacks(client)) {
-            DashCombat.reset(client);
-            TriggerBot.resetRotations(client);
-            return false;
-        }
-        return DashRotationController.applyMouseInput(yaw, pitch);
+    public static void onRotationCorrection(Minecraft client) {
+        DashRotationController.corrected();
+        DashCombat.invalidateTarget();
+        TriggerBot.resetRotations(client);
+        AIM_ASSIST.reset();
     }
+
 
     public static boolean queueAimAttack(Minecraft client) {
         if (WardenModule.isRunning()) return false;
@@ -877,12 +897,13 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void tickAim(Minecraft client) {
-        if (WardenModule.isRunning()) {
-            AIM_ASSIST.reset();
+        AimCritTiming.markTick(client.player);
+        if (!AIM_ASSIST.isEnabled() || WardenModule.isRunning() || Freelook.isActive(client)
+                || TriggerBot.isEnabled() || killAuraEnabled || InventoryBindSupport.busy(client)) {
+            if (AIM_ASSIST.isEnabled()) AIM_ASSIST.reset();
             aimOwnsAttacksThisTick = false;
             return;
         }
-        AimCritTiming.markTick(client.player);
         AIM_ASSIST.tick(client);
         aimOwnsAttacksThisTick = AIM_ASSIST.blocksOtherAttacks(client);
         if (aimOwnsAttacksThisTick) {
@@ -2259,6 +2280,7 @@ public class DashClientClient implements ClientModInitializer {
                             () -> killAuraEnabled, () -> {
                         killAuraEnabled = !killAuraEnabled;
                         if (!killAuraEnabled) DashCombat.reset(Minecraft.getInstance());
+                        else AIM_ASSIST.reset();
                     }, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new KillAuraScreen(client.screen));
@@ -2322,12 +2344,16 @@ public class DashClientClient implements ClientModInitializer {
             MOVEMENT("Рух", "Движение", "Movement",
                     "Рух і керування камерою", "Движение и управление камерой", "Movement and camera controls",
                     new Module("No Jump Delay", "Без затримки стрибка", "Без задержки прыжка", NoJumpDelay::isEnabled, NoJumpDelay::toggle),
-                    new Module("Sprint", "Спринт", "Спринт", () -> sprintEnabled, () -> sprintEnabled = !sprintEnabled),
+                    new Module("Sprint", "Спринт", "Спринт", () -> sprintEnabled, () -> {
+                        sprintEnabled = !sprintEnabled;
+                        if (!sprintEnabled) releaseDashSprint(Minecraft.getInstance());
+                    }),
                     new Module("Packet Fly", "Packet Fly", "Packet Fly", () -> packetFlyEnabled, () -> packetFlyEnabled = !packetFlyEnabled),
                     new Module("Velocity", "Відкидання", "Отбрасывание", Velocity::isEnabled, Velocity::toggle),
                     new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
+                    new Module("No Slow", "No Slow", "No Slow", NoSlow::isEnabled, NoSlow::toggle),
                     new Module("Auto Warden", "Auto Warden", "Auto Warden", WardenModule::isRunning,
                             WardenModule::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();

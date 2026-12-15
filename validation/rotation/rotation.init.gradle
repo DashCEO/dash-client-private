@@ -1,0 +1,53 @@
+import org.gradle.api.tasks.SourceSetContainer
+
+def root = System.getProperty('dash.rotation.fixture.dir')
+if (!root) throw new GradleException('Provide an isolated dash.rotation.fixture.dir')
+def fixture = new File(root).canonicalFile
+def restart = System.getProperty('dash.rotation.verifyRestart') == 'true'
+
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def suite = project.file('validation/rotation').canonicalFile
+        def fixtures = new File(suite, 'run')
+        def isolatedRun = new File(fixture, 'run').canonicalFile
+        if (fixture.parentFile != fixtures || !(fixture.name ==~ /[0-9a-fA-F]{32}/) ||
+                isolatedRun.parentFile != fixture || (!restart && fixture.exists())) {
+            throw new GradleException('Use a new validation/rotation/run/<32 hex digits> fixture per run')
+        }
+        if (restart && !new File(fixture, 'result.txt').readLines('UTF-8').contains('success=true')) {
+            throw new GradleException('Restart requires a successful prior local smoke test')
+        }
+
+        def loom = project.extensions.getByName('loom')
+        def sets = project.extensions.getByType(SourceSetContainer)
+        def client = sets.getByName('client')
+        def smoke = sets.create('dashRotationSmoke')
+        // Reuse only the existing test-window setup. Neither fixture can enter the release JAR.
+        smoke.java.setSrcDirs([new File(suite, 'src'), project.file('validation/radius/src')])
+        smoke.java.include('com/dash/client/client/RotationClientSmoke.java',
+                'dashradiussmoke/mixin/ActiveWindowMixin.java', 'dashradiussmoke/mixin/BackgroundWindowMixin.java')
+        smoke.resources.setSrcDirs([new File(suite, 'resources')])
+        smoke.compileClasspath += client.compileClasspath + client.output
+        project.tasks.named(smoke.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        client.runtimeClasspath += smoke.output
+        loom.mods.create('dash-rotation-smoke') { sourceSet(smoke) }
+        loom.runs.named('rtxSafeClient') {
+            runDir(isolatedRun.absolutePath)
+            if (getRunDirectory().get().asFile.canonicalFile != isolatedRun) throw new GradleException('Unexpected run directory')
+            ideConfigGenerated(false)
+            vmArg('-Ddash.rotation.fixture.dir=' + fixture.absolutePath)
+            if (restart) vmArg '-Ddash.rotation.verifyRestart=true'
+            vmArg '-Ddash.rtxBorderless=false'
+            vmArg '-Ddash.rtxFpsCap=60'
+            vmArg '-Ddash.skipStartupIntro=true'
+            vmArg '-Dhttp.proxyHost=127.0.0.1'
+            vmArg '-Dhttp.proxyPort=1'
+            vmArg '-Dhttps.proxyHost=127.0.0.1'
+            vmArg '-Dhttps.proxyPort=1'
+            programArgs('--username', 'DashRotationQA', '--width', '1100', '--height', '640',
+                    '--disableMultiplayer', '--proxyHost', '127.0.0.1', '--proxyPort', '1')
+            task { dependsOn(project.tasks.named(smoke.classesTaskName)) }
+        }
+    }
+}

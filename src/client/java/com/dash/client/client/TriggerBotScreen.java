@@ -19,7 +19,6 @@ final class TriggerBotScreen extends Screen {
     private final Screen parent;
     private boolean rotationEnabled;
     private RotationStyle rotationStyle;
-    private boolean silentRotation;
     private DashCombat.SortMode priority;
     private double range;
     private double fov;
@@ -49,7 +48,6 @@ final class TriggerBotScreen extends Screen {
         TriggerBot.Settings settings = TriggerBot.settings();
         rotationEnabled = settings.rotationEnabled();
         rotationStyle = settings.rotationStyle();
-        silentRotation = settings.silentRotation();
         priority = settings.priority();
         range = settings.range();
         fov = settings.fov();
@@ -96,8 +94,8 @@ final class TriggerBotScreen extends Screen {
                     rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(1), innerWidth, controlHeight).build());
-                toggle(2, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
-                        () -> silentRotation, () -> silentRotation = !silentRotation);
+                toggle(2, "Rotation Debug", com.dash.client.client.core.RotationDebug::enabled,
+                        () -> com.dash.client.client.core.RotationDebug.setEnabled(!com.dash.client.client.core.RotationDebug.enabled()));
             }
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);
@@ -181,7 +179,7 @@ final class TriggerBotScreen extends Screen {
     }
 
     private void save() {
-        TriggerBot.Settings settings = new TriggerBot.Settings(rotationEnabled, rotationStyle, silentRotation,
+        TriggerBot.Settings settings = new TriggerBot.Settings(rotationEnabled, rotationStyle, false,
                 priority, range, fov, players, hostile, neutral, passive, ignoreFriends, attackMode != AttackMode.NORMAL,
                 sprintReset, shieldBreaker, attackFilters, attackMode == AttackMode.SMART, minAttackIntervalMs, weaponOnly);
         if (TriggerBot.update(settings)) {
