@@ -30,6 +30,24 @@
 #include <sstream>
 
 namespace dash {
+
+bool Release::isRecovery() const {
+    return version == "1.0.42" && sequence == 43 && runtime.size == 52372300
+        && runtime.sha256 == "59982878600f87d3eaa65207f2f6333350ea95256ae58d0f7df6eac651af10ed";
+}
+
+std::string Release::runtimeVersion() const {
+    return isRecovery() ? "1.0.39" : version;
+}
+
+bool Release::canRecover(const InstalledRuntime& installed) const {
+    if (!isRecovery() || !installed.verified) return false;
+    return (installed.version == "1.0.40"
+            && installed.sha256 == "6773a6ccc198a25eeaee53a2f8cae870e2cde52f6f7766be8157d4cda4a29d02")
+        || (installed.version == "1.0.41"
+            && installed.sha256 == "d8309d44d0d45b9bf5edaaf279aafe81c34c4e8c91e5850cd2f8e389eaec23eb");
+}
+
 namespace {
 
 using Json = nlohmann::json;
@@ -1038,7 +1056,7 @@ fs::path Core::fetchRuntime(const Release& input) {
     if (release.manifestSha256 != input.manifestSha256) throw CoreError("Release changed after verification.");
     report("verifying", "Verifying the signed runtime.");
     auto path = fetchArtifact(release.runtime);
-    inspectJar(path, "dash-client", release.version);
+    inspectJar(path, "dash-client", release.runtimeVersion());
     return path;
 }
 
@@ -1052,7 +1070,7 @@ std::vector<Artifact> allArtifacts(const Release& release) {
 
 Json signedState(const Release& release, const Json& files) {
     return Json{{"manifest", release.manifestBytes}, {"signature", release.signatureBytes},
-        {"manifestSha256", release.manifestSha256}, {"files", files}, {"version", release.version}};
+        {"manifestSha256", release.manifestSha256}, {"files", files}, {"version", release.runtimeVersion()}};
 }
 
 std::string installedFilename(const Artifact& artifact) {
@@ -1489,10 +1507,10 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             const auto livePid = processFinished(request) ? 0u : request.at("pid").get<std::uint32_t>();
 
             const auto jar = ownedPath(instance, L"mods/dash-client.jar");
-            // Only a durable, already verified deletion journal may account for
-            // an absent file after an interrupted operation.
-            if (!record.contains("removal") || winpath::exists(jar)) {
-                WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+            const auto nativeJar = winpath::io(jar);
+            bool alreadyAbsent = false;
+            {
+                WinHandle file(CreateFileW(nativeJar.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
                 if (file.value == INVALID_HANDLE_VALUE) {
                     auto error = GetLastError();
@@ -1501,15 +1519,22 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
                             "JAR зайнятий іншою програмою. Loader повторить видалення, щойно файл звільниться.", livePid});
                         continue;
                     }
-                    winError("Cannot lock installed Runtime for removal");
-                }
-                if (fileIdentity(file.value, jar) != control.at("identity") || hashHandle(file.value) != release.runtime.sha256)
+                    // The authenticated request can outlive the installed file. A
+                    // missing JAR still records an explicit opt-out, never a repair.
+                    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                        winError("Cannot lock installed Runtime for removal");
+                    alreadyAbsent = true;
+                } else if (fileIdentity(file.value, jar) != control.at("identity") || hashHandle(file.value) != release.runtime.sha256) {
                     throw CoreError("The original signed DashClient JAR is missing, changed or replaced.");
+                }
                 record["removal"] = request;
                 saveInstallation(entry.path(), record);
-                verifyHandlePath(file.value, jar);
-                disposeHandle(file.value);
+                if (!alreadyAbsent) {
+                    verifyHandlePath(file.value, jar);
+                    disposeHandle(file.value);
+                }
             }
+            noReparse(jar);
             if (winpath::exists(jar)) throw CoreError("DashClient removal could not be verified.");
             if (remove) disposeHandle(command.value);
             record.erase("removal");
@@ -1519,7 +1544,8 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             results.push_back({instance, RuntimeAction::Removed,
                 livePid ? "JAR видалено з mods. Завантажені класи залишаться в пам’яті до виходу з Minecraft."
                         : "DashClient видалено з вибраного інстансу Minecraft.", livePid});
-            log(paths_, livePid ? "removed verified, unlocked installation JAR during paused session"
+            log(paths_, alreadyAbsent ? "completed authenticated removal of already absent Runtime"
+                      : livePid ? "removed verified, unlocked installation JAR during paused session"
                                  : "removed verified Runtime after process exit");
         } catch (const std::exception& error) {
             results.push_back({instance, RuntimeAction::Rejected, std::string("Не вдалося обробити запит DashClient. ") + error.what()});
@@ -1548,7 +1574,7 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     auto state = record.at("current");
     auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
     validateStoredFiles(instance, state, release);
-    result.version = release.version;
+    result.version = release.runtimeVersion();
     result.sha256 = release.runtime.sha256;
     result.verified = true;
     result.canRollback = record.contains("previous") && !record["previous"].is_null();
@@ -1557,7 +1583,7 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
 }
 
 InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cachedJar, const fs::path& selected,
-                                      bool gameRunning, bool explicitReinstall) {
+                                      bool gameRunning, bool explicitReinstall, const std::string& expectedCurrentHash) {
     if (gameRunning) throw CoreError("Close Minecraft before installing or updating DashClient.");
     Lock lock(paths_.root);
     auto instance = canonicalInstance(selected);
@@ -1572,10 +1598,17 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         throw CoreError("A release sequence was reused with different metadata.");
     if (!winpath::is_regular_file(cachedJar) || winpath::file_size(cachedJar) != release.runtime.size || sha256File(cachedJar) != release.runtime.sha256)
         throw CoreError("Runtime cache failed its final integrity check.");
-    inspectJar(cachedJar, "dash-client", release.version);
+    inspectJar(cachedJar, "dash-client", release.runtimeVersion());
     auto recordPath = installationRecord(paths_, instance);
     auto record = loadInstallation(paths_, instance, true);
     requireAvailable(record, instance, explicitReinstall);
+    // Recheck the signed source and on-disk bytes under both installation locks.
+    // A download must never become an implicit install after an intervening change.
+    if (!expectedCurrentHash.empty()) {
+        if (explicitReinstall || !record.contains("current") || record.at("current").is_null()
+            || (record.contains("pending") && !record.at("pending").is_null()))
+            throw CoreError("Installation changed while downloading the recovery release.");
+    }
     const bool reinstall = record.value("removed", false);
     Json old;
     bool oldUsable = false;
@@ -1625,6 +1658,16 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             validateStoredShape(old, previousRelease);
             try { validateStoredFiles(instance, old, previousRelease); oldUsable = true; }
             catch (const CoreError&) { oldUsable = false; }
+            InstalledRuntime source;
+            source.verified = oldUsable;
+            source.version = previousRelease.runtimeVersion();
+            source.sha256 = previousRelease.runtime.sha256;
+            if (!expectedCurrentHash.empty() &&
+                (source.sha256 != expectedCurrentHash || !release.canRecover(source)))
+                throw CoreError("The installed Runtime is not eligible for this recovery release.");
+            if (release.isRecovery() && !reinstall && versionParts(source.version) > versionParts(release.runtimeVersion())
+                && !release.canRecover(source))
+                throw CoreError("Cannot replace an unverified or unrelated newer Runtime.");
         }
     }
     winpath::create_directories(instance / L"mods");
@@ -1712,7 +1755,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         record.erase("removed");
         saveInstallation(recordPath, record);
         publishControl(record, instance);
-        log(paths_, "explicitly reinstalled runtime " + release.version);
+        log(paths_, "explicitly reinstalled runtime " + release.runtimeVersion());
         return verifyInstalled(instance);
     }
     if (!old.is_null() && old.value("manifestSha256", "") == release.manifestSha256) {
@@ -1788,7 +1831,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         record.erase("removed");
         bindControl(record, instance, release);
         saveInstallation(recordPath, record);
-        log(paths_, "installed runtime " + release.version);
+        log(paths_, "installed runtime " + release.runtimeVersion());
     } catch (...) {
         bool recovered = true;
         for (const auto& row : recovery) {

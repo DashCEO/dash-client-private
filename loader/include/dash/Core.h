@@ -63,6 +63,7 @@ struct LoaderUpdate {
     std::string sha256;
 };
 
+struct InstalledRuntime;
 struct Release {
     std::string version;
     std::uint64_t sequence = 0;
@@ -72,6 +73,12 @@ struct Release {
     std::string manifestBytes;
     std::string signatureBytes;
     std::string manifestSha256;
+
+    // Schema 1 ties the download name and update check to the Loader tag.
+    // The original Fabric runtime retains its own version and byte identity.
+    bool isRecovery() const;
+    std::string runtimeVersion() const;
+    bool canRecover(const InstalledRuntime& installed) const;
 };
 
 struct TrustedKey {
@@ -168,7 +175,8 @@ public:
                           const std::string& signatureBytes) const;
     fs::path fetchRuntime(const Release& release);
     InstalledRuntime installRuntime(const Release& release, const fs::path& cachedJar,
-                                    const fs::path& instanceDir, bool gameRunning, bool explicitReinstall = false);
+                                    const fs::path& instanceDir, bool gameRunning, bool explicitReinstall = false,
+                                    const std::string& expectedCurrentHash = {});
     InstalledRuntime verifyInstalled(const fs::path& instanceDir) const;
     InstalledRuntime rollback(const fs::path& instanceDir, bool gameRunning);
     void ensureControl(const fs::path& instanceDir);

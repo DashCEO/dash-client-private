@@ -17,6 +17,43 @@ MinecraftInstance configuredProfile(const Settings& settings) {
     return missing;
 }
 
+static void checkInstallSpace(const Core& core, const Release& release, const fs::path& instanceDir) {
+    // Cache + staging + backup can coexist. Reserve separately on both volumes;
+    // do not assume Minecraft and LocalAppData are on the same drive.
+    std::uint64_t bytes = release.runtime.size;
+    for (const auto& dependency : release.dependencies) {
+        if (dependency.size > UINT64_MAX - bytes) throw CoreError("Некоректний розмір компонентів релізу.");
+        bytes += dependency.size;
+    }
+    if (bytes > (UINT64_MAX - 64ULL * 1024 * 1024) / 4) throw CoreError("Некоректний обсяг установки.");
+    const auto required = bytes * 4 + 64ULL * 1024 * 1024;
+    for (const auto& directory : {core.paths().root, instanceDir}) {
+        const auto disk = inspectStorageSpace(directory);
+        if (!disk.known) throw CoreError("Не вдалося визначити вільне місце на диску: " + toUtf8(directory.wstring()));
+        if (disk.availableBytes < required) throw CoreError("Недостатньо місця для перевіреної установки та резервної копії: " + toUtf8(directory.wstring()));
+    }
+}
+
+std::optional<InstalledRuntime> recoverManagedRuntime(Core& core, const MinecraftInstance& instance,
+    const Release& input, bool gameRunning) {
+    if (gameRunning || !input.isRecovery() || !instance.recognized || !instance.hasFabric ||
+        instance.versionId.empty() || instance.directory.empty()) return std::nullopt;
+    const auto release = core.verifyRelease(input.manifestBytes, input.signatureBytes);
+    if (!release.isRecovery() || instance.minecraftVersion != release.requirements.minecraft
+        || !fabricVersionAtLeast(instance.fabricVersion, release.requirements.fabricLoader)
+        || core.isUninstalled(instance.directory)) return std::nullopt;
+    core.checkInstallIntent(instance.directory, false);
+    const auto installed = core.verifyInstalled(instance.directory);
+    if (!release.canRecover(installed)) return std::nullopt;
+    checkInstallSpace(core, release, instance.directory);
+    const auto jar = core.fetchRuntime(release);
+    const auto updated = core.installRuntime(release, jar, instance.directory,
+        !findRunningMinecraft().empty(), false, installed.sha256);
+    if (!updated.verified || updated.version != release.runtimeVersion() || updated.sha256 != release.runtime.sha256)
+        throw CoreError("Не вдалося підтвердити відновлення DashClient 1.0.39.");
+    return updated;
+}
+
 static LaunchOutcome prepare(Core& core, const Settings& settings, const ProgressCallback& progress,
     const Cancellation& cancel, const ReleaseProvider& provider, std::chrono::milliseconds waitTimeout,
     bool reinstallOnly) {
@@ -68,29 +105,18 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
         outcome.installed = {};
         stage("runtime", "Локальний Runtime потребує перевіреного відновлення.");
     }
-    // Keep a verified newer install rather than silently downgrading it.
-    if (outcome.installed.verified && outcome.installed.version != release.version
-            && fabricVersionAtLeast(outcome.installed.version, release.version))
+    const auto runtimeVersion = release.runtimeVersion();
+    const bool recovery = release.canRecover(outcome.installed);
+    if (!recovery && outcome.installed.verified && outcome.installed.version != runtimeVersion
+            && fabricVersionAtLeast(outcome.installed.version, runtimeVersion))
         throw CoreError("У цьому instance встановлено новіший перевірений Runtime. Перевірте канал оновлень перед запуском.");
     if (!outcome.installed.verified || outcome.installed.sha256 != release.runtime.sha256) {
-        // Cache + staging + backup can coexist. Reserve separately on both volumes;
-        // do not assume Minecraft and LocalAppData are on the same drive.
-        std::uint64_t bytes = release.runtime.size;
-        for (const auto& dependency : release.dependencies) {
-            if (dependency.size > UINT64_MAX - bytes) throw CoreError("Некоректний розмір компонентів релізу.");
-            bytes += dependency.size;
-        }
-        if (bytes > (UINT64_MAX - 64ULL * 1024 * 1024) / 4) throw CoreError("Некоректний обсяг установки.");
-        const auto required = bytes * 4 + 64ULL * 1024 * 1024;
-        for (const auto& directory : {core.paths().root, outcome.instance.directory}) {
-            const auto disk = inspectStorageSpace(directory);
-            if (!disk.known) throw CoreError("Не вдалося визначити вільне місце на диску: " + toUtf8(directory.wstring()));
-            if (disk.availableBytes < required) throw CoreError("Недостатньо місця для перевіреної установки та резервної копії: " + toUtf8(directory.wstring()));
-        }
+        checkInstallSpace(core, release, outcome.instance.directory);
         stage("downloading", "Завантажую й перевіряю Runtime DashClient.");
         auto jar = core.fetchRuntime(release);
         stage("installing", "Встановлюю DashClient у " + toUtf8((outcome.instance.directory / L"mods").wstring()));
-        outcome.installed = core.installRuntime(release, jar, outcome.instance.directory, !findRunningMinecraft().empty(), reinstallOnly);
+        outcome.installed = core.installRuntime(release, jar, outcome.instance.directory, !findRunningMinecraft().empty(),
+            reinstallOnly, recovery ? outcome.installed.sha256 : std::string{});
     }
     outcome.installed = core.verifyInstalled(outcome.instance.directory);
     if (!outcome.installed.verified || outcome.installed.sha256 != release.runtime.sha256)
@@ -99,14 +125,14 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     if (reinstallOnly) return outcome;
     if (!findRunningMinecraft().empty()) throw CoreError("Minecraft запущено під час підготовки. Закрийте його та повторіть запуск.");
     RuntimeExpectation expected{outcome.instance.directory, release.requirements.minecraft, release.requirements.fabricLoader,
-        release.version, release.runtime.sha256, minimumJava, release.requirements.javaMax};
+        runtimeVersion, release.runtime.sha256, minimumJava, release.requirements.javaMax};
     RuntimeSession session(expected);
     stage("launching", "Запускаю Fabric-профіль " + outcome.instance.versionId + ".");
     LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {},
         settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax,
         core.paths().root / L"temp", {}};
     std::unique_ptr<FabricSessionFiles> fabricFiles;
-    if (!settings.manualLaunch && fabricVersionAtLeast(release.version, "1.0.38")) {
+    if (!settings.manualLaunch && fabricVersionAtLeast(runtimeVersion, "1.0.38")) {
         stage("launching", "Fabric відкриє перевірений Runtime з кешу Loader. Файл у mods залишиться доступним для видалення після паузи.");
         fabricFiles = core.prepareFabricSession(outcome.instance.directory, release, session.sessionId());
         request.fabricSessionId = session.sessionId();

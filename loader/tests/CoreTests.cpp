@@ -357,6 +357,31 @@ void controlTests(const fs::path& temporary, const Signer& signer, const fs::pat
     write(pending, oldPid.dump());
     expect(core, Action::Removed, "reused PID incorrectly locked removal");
     unchanged();
+    // A signed request can arrive after the user already removed the JAR.
+    require(core.installRuntime(release, jarFile, game, false, true).verified, "missing-JAR fixture reinstall failed");
+    fresh = readFixture(mailbox / "control.json");
+    auto absent = commandFixture(fresh, "remove", pid, start);
+    require(fs::remove(own), "fixture JAR already absent");
+    write(pending, remove.dump());
+    expect(core, Action::Rejected, "absent JAR bypassed request authentication");
+    require(!core.isUninstalled(game) && fs::exists(pending), "invalid request marked missing JAR removed");
+    write(pending, absent.dump());
+    expect(restarted, Action::Removed, "authenticated missing JAR rejected with Windows 2");
+    require(!fs::exists(own) && !fs::exists(pending) && core.isUninstalled(game), "missing JAR removal not durable");
+    require(core.processRuntimeRequests().empty(), "missing JAR request repeated after restart");
+    rejects([&] { core.installRuntime(release, jarFile, game, false); }, "missing JAR lost uninstall opt-out");
+    require(dash::Core::sha256File(dependency) == apiHash, "missing JAR removal altered dependency");
+    unchanged();
+    require(core.installRuntime(release, jarFile, game, false, true).verified, "reinstall after absent JAR failed");
+    // Simulate a restart after command disposal but before finalizing the registry.
+    auto recovery = readFixture(registry);
+    recovery["removal"] = commandFixture(recovery.at("control").at("grant"), "remove", pid, start);
+    write(registry, recovery.dump());
+    require(fs::remove(own), "journal fixture JAR already absent");
+    expect(restarted, Action::Removed, "missing JAR journal recovery failed");
+    require(core.isUninstalled(game) && core.processRuntimeRequests().empty(), "removal journal was not consumed");
+    unchanged();
+    std::cout << "PASS absent JAR, authenticated opt-out, command idempotence, explicit reinstall and journal recovery\n";
     std::cout << "PASS pause, live unlocked removal, offline queue, lock before/after exit, signed identity, replay, PID reuse, reinstall, unrelated files\n";
 }
 

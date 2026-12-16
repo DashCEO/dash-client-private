@@ -150,6 +150,7 @@ enum class Job { Scan, Check, Download, Install, Verify, Launch, Reinstall, Roll
 struct WorkerResult {
     bool restarted = false;
     bool offlineBundle = false;
+    bool recovered = false;
     Job job = Job::Scan;
     std::wstring error;
     Settings settings;
@@ -930,24 +931,29 @@ private:
                 result->processes = findRunningMinecraft();
                 auto runJob = [&] {
                     if (job == Job::Poll) return;
+                    bool exactProfile = true;
                     try { result->selected = configuredProfile(result->settings); }
                     catch (const CoreError&) {
+                        exactProfile = false;
                         result->selected = inspectMinecraftInstance(result->settings.metadataRoot.empty() ? result->settings.instanceDir : result->settings.metadataRoot);
                         result->selected.directory = result->settings.instanceDir;
                     }
-                    if (result->holdInstance() && job != Job::Cleanup && job != Job::CleanupPreview) return;
+                    if (result->holdInstance() && job != Job::Cleanup && job != Job::CleanupPreview &&
+                        job != Job::Scan && job != Job::Check) return;
                     auto provider = [&] {
                         try { return core.discoverLatest(); }
                         catch (const CoreError&) {
                             if (bundle_.empty() || cancelled_.load()) throw;
                             auto release = core.readSignedBundle(bundle_, DASH_LOADER_VERSION,
-                                job == Job::Launch || job == Job::Reinstall);
+                                job == Job::Launch || job == Job::Reinstall ||
+                                (exactProfile && result->installed && result->installed->verified &&
+                                 (result->installed->version == "1.0.40" || result->installed->version == "1.0.41")));
                             result->offlineBundle = true;
                             return release;
                         }
                     };
                     if (job == Job::Scan || job == Job::Check) {
-                        if (result->selected.recognized) {
+                        if (result->selected.recognized && !result->holdInstance()) {
                             try { result->installed = core.verifyInstalled(result->selected.directory); }
                             catch (const CoreError&) { result->installed = InstalledRuntime{}; }
                         }
@@ -962,6 +968,15 @@ private:
                             if (next && !cancelled_.load()) {
                                 result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.root);
                                 if (result->restarted) return;
+                            }
+                        }
+                        if (result->holdInstance()) return;
+                        if (exactProfile && result->release && result->installed && result->processes.empty()
+                            && result->release->canRecover(*result->installed)) {
+                            auto updated = recoverManagedRuntime(core, result->selected, *result->release, false);
+                            if (updated) {
+                                result->installed = *updated;
+                                result->recovered = true;
                             }
                         }
                         // A missing or incompatible JVM must not prevent the Loader itself updating.
@@ -1112,6 +1127,11 @@ private:
                 refreshState();
                 controls();
             }
+            if (processChanged && processes_.empty() && !pending && !removed_ && !blocked_ && !pausedPid_
+                && result->error.empty() && release_ && installed_ && release_->canRecover(*installed_)) {
+                start(Job::Check);
+                return;
+            }
             // A click on Launch while polling must never turn into consent to reinstall.
             if (pending && (LOWORD(pending) != ID_PRIMARY || (!controlChanged && result->error.empty())))
                 SendMessageW(window_, WM_COMMAND, pending, 0);
@@ -1133,9 +1153,11 @@ private:
         if (result->installed) installed_ = result->installed;
         refreshState();
         if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити DashClient».";
-        if (result->job == Job::Check && result->release) detail_ = L"Доступна версія " + fromUtf8(release_->version) + L". Маніфест релізу перевірено.";
+        if (result->job == Job::Check && result->release && !result->holdInstance())
+            detail_ = L"Доступна версія " + fromUtf8(release_->runtimeVersion()) + L". Маніфест релізу перевірено.";
         if (result->offlineBundle && result->release && state_ == State::Found && processes_.empty())
-            detail_ = L"Використано перевірений локальний комплект " + fromUtf8(release_->version) + L".";
+            detail_ = L"Використано перевірений локальний комплект " + fromUtf8(release_->runtimeVersion()) + L".";
+        if (result->recovered) detail_ = L"DashClient 1.0.39 відновлено автоматично. Можна запускати гру.";
         if (result->job == Job::Reinstall && result->installed && result->installed->verified)
             detail_ = L"DashClient встановлено повторно. Перевірку JAR пройдено. Тепер можна запустити гру.";
         if (!result->updateWarning.empty()) detail_ = L"Локальний Runtime перевірено. Перевірка нової версії зараз недоступна.";
@@ -1212,7 +1234,7 @@ private:
             installed_.reset();
             release_.reset();
             cachedJar_.clear();
-            start(Job::Verify);
+        start(Job::Check);
         } catch (const std::exception& error) {
             state_ = State::Error;
             detail_ = fromUtf8(error.what());

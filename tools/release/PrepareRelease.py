@@ -27,7 +27,13 @@ def main():
                 raise ValueError("Wrong Fabric identity: " + name)
         digest = hashlib.file_digest(file.open("rb"), "sha256").hexdigest()
         return {"role": role, "file": name, "url": base + name, "size": file.stat().st_size, "sha256": digest}
-    runtime = artifact(f"dash-client-{args.version}.jar", "runtime", "dash-client", args.version)
+    # The schema-1 Loader only discovers an update if the tag is newer and
+    # the asset name matches that tag. Never repack the recovery JAR.
+    recovery = (args.version, args.sequence) == ("1.0.42", 43)
+    runtime = artifact(f"dash-client-{args.version}.jar", "runtime", "dash-client",
+                       "1.0.39" if recovery else args.version)
+    if recovery and runtime["sha256"] != "59982878600f87d3eaa65207f2f6333350ea95256ae58d0f7df6eac651af10ed":
+        raise ValueError("Expected the exact published 1.0.39 Runtime")
     api = artifact("fabric-api-0.141.6+1.21.11.jar", "fabric-api", "fabric-api")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     utc = lambda date: date.isoformat().replace("+00:00", "Z")

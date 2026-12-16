@@ -86,7 +86,8 @@ def main():
         if not release["draft"] or release["target_commitish"] != args.commit:
             raise ValueError("Refusing to alter an existing published or unrelated release")
     else:
-        release = request(f"{API}/repos/{REPO}/releases", "POST", {"tag_name": tag, "target_commitish": args.commit, "name": f"DashClient {tag} — Loader & Runtime", "body": body, "draft": True, "prerelease": False})
+        title = "DashClient Loader v1.0.42 — Runtime v1.0.39" if tag == "v1.0.42" else f"DashClient {tag} — Loader & Runtime"
+        release = request(f"{API}/repos/{REPO}/releases", "POST", {"tag_name": tag, "target_commitish": args.commit, "name": title, "body": body, "draft": True, "prerelease": False})
     assets = request(release["assets_url"])
     for path in files:
         data = path.read_bytes()

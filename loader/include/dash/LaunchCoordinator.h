@@ -16,6 +16,8 @@ struct LaunchOutcome {
     bool manualFallback = false;
 };
 MinecraftInstance configuredProfile(const Settings& settings);
+std::optional<InstalledRuntime> recoverManagedRuntime(Core& core, const MinecraftInstance& instance,
+    const Release& release, bool gameRunning);
 // Explicit reinstall is a separate user action. It never starts a launcher or opens a session.
 LaunchOutcome reinstallDashClient(Core& core, const Settings& settings,
     ProgressCallback progress = {}, Cancellation cancel = {}, ReleaseProvider releaseProvider = {});
