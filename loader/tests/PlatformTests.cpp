@@ -74,6 +74,17 @@ void markFixtureAsInstaller(const fs::path& executable) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 2 && std::wstring(argv[1]) == L"--profiles") {
+            for (const auto& entry : dash::findLaunchProfiles()) {
+                const auto& p = entry.instance;
+                if (!p.hasFabric) continue;
+                std::cout << dash::toUtf8(entry.launcherPath.filename().wstring())
+                          << " MC=" << p.minecraftVersion << " Fabric=" << p.fabricVersion
+                          << " JavaMajor=" << p.javaMajor << " automatic=" << entry.automatic
+                          << " splitRoot=" << (p.directory != p.launcherGameRoot) << '\n';
+            }
+            return 0;
+        }
         if (argc == 2 && std::wstring(argv[1]) == L"--environment") {
             const auto machine = dash::inspectSystemEnvironment();
             std::wcout << machine.windowsName << L" kernel " << machine.windowsMajor << L'.' << machine.windowsMinor << L" build " << machine.windowsBuild
@@ -93,7 +104,9 @@ int wmain(int argc, wchar_t** argv) {
             GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
             const auto family = fs::path(image.data()).parent_path().parent_path().filename().wstring();
             const int major = family == L"java17" ? 17 : family == L"java21" || family == L"java32" ? 21 : 25;
-            std::cout << "    java.version = " << major << ".0.4\n    sun.arch.data.model = " << (family == L"java32" ? 32 : 64) << "\n";
+            std::cout << "    java.version = " << major << ".0.4\n    sun.arch.data.model = " << (family == L"java32" ? 32 : 64)
+                      << "\n    os.arch = " << (family == L"javaArm" ? "aarch64" : family == L"java32" ? "x86" : "amd64") << "\n";
+            if (family == L"javaBroken") return 1;
             return 0;
         }
         for (int i = 1; i < argc; ++i) if (std::wstring(argv[i]) == L"-jar") {
@@ -142,7 +155,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto customGame = custom.roaming / L".minecraft";
         write(customGame / L"versions/1.20.1/1.20.1.json", R"({"id":"1.20.1","javaVersion":{"majorVersion":17}})");
         write(customGame / L"versions/fabric-loader-0.19.5-1.20.1/fabric-loader-0.19.5-1.20.1.json",
-            R"({"id":"fabric-loader-0.19.5-1.20.1","inheritsFrom":"1.20.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+            R"({"id":"fabric-loader-0.19.5-1.20.1","inheritsFrom":"1.20.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.19.5"}]})");
         auto alternateUser = dash::findMinecraftInstances(custom);
         auto deepDisk = dash::inspectStorageSpace(customGame / L"mods/ще нема");
         require(deepDisk.known && deepDisk.directory == customGame, "Deep instance free-space query failed");
@@ -154,7 +167,7 @@ int wmain(int argc, wchar_t** argv) {
         auto standard = fixture / L"minecraft";
         write(standard / L"versions/1.21.11/1.21.11.json", R"({"id":"1.21.11","javaVersion":{"majorVersion":21}})");
         write(standard / L"versions/fabric-loader-0.19.5-1.21.11/fabric-loader-0.19.5-1.21.11.json",
-            R"({"id":"fabric-loader-0.19.5-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+            R"({"id":"fabric-loader-0.19.5-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.19.5"}]})");
         auto found = dash::inspectMinecraftInstance(standard);
         require(found.recognized && found.hasFabric, "Fabric instance not detected");
         require(found.minecraftVersion == "1.21.11" && found.fabricVersion == "0.19.5", "Wrong selected versions");
@@ -162,12 +175,13 @@ int wmain(int argc, wchar_t** argv) {
         require(found.versionId == "fabric-loader-0.19.5-1.21.11" && found.launcherGameRoot == standard,
             "Exact profile identity or metadata root was lost");
         write(standard / L"versions/fabric-loader-0.19.4-1.21.11/fabric-loader-0.19.4-1.21.11.json",
-            R"({"id":"fabric-loader-0.19.4-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+            R"({"id":"fabric-loader-0.19.4-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.19.4"}]})");
         write(standard / L"versions/fabric-loader-0.20.0-1.21.11/fabric-loader-0.20.0-1.21.11.json",
-            R"({"id":"fabric-loader-0.20.0-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
+            R"({"id":"fabric-loader-0.20.0-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.20.0"}]})");
         require(dash::inspectMinecraftInstance(standard).fabricVersion == "0.20.0", "Newest compatible Fabric profile was not preferred");
         auto catalog = dash::enumerateMinecraftProfiles(standard, standard);
-        require(catalog.size() == 3 && catalog.front().explicitGameDirectory, "Exact profile catalog was collapsed or game directory was not explicit");
+        require(catalog.size() == 3 && catalog.front().explicitGameDirectory && catalog.front().fabricVersion == dash::inspectMinecraftInstance(standard).fabricVersion,
+            "Inspection and profile catalog selected different Fabric versions");
         auto deepAscii = fixture;
         while (deepAscii.native().size() < 340) deepAscii /= L"deep game folder";
         auto mixedGame = fixture / L"漢字 Україна";
@@ -188,6 +202,28 @@ int wmain(int argc, wchar_t** argv) {
         write(traversal / L"versions/custom/custom.json",
             R"({"id":"custom","inheritsFrom":"../../private","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"})");
         require(!dash::inspectMinecraftInstance(traversal).hasFabric, "Path traversal version accepted");
+
+        auto inheritance = fixture / L"chained metadata";
+        write(inheritance / L"versions/1.21.11/1.21.11.json", R"({"id":"1.21.11","javaVersion":{"majorVersion":21}})");
+        write(inheritance / L"versions/Base Fabric/Base Fabric.json",
+            R"({"id":"Base Fabric","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
+        write(inheritance / L"versions/Shared/Shared.json", R"({"id":"Shared","inheritsFrom":"Base Fabric","javaVersion":{"majorVersion":17}})");
+        write(inheritance / L"versions/Loop/Loop.json", R"({"id":"Loop","inheritsFrom":"Loop"})");
+        write(inheritance / L"versions/BadJava/BadJava.json", R"({"id":"BadJava","inheritsFrom":"Base Fabric","javaVersion":{"majorVersion":21.75}})");
+        write(inheritance / L"versions/BadJavaType/BadJavaType.json", R"({"id":"BadJavaType","inheritsFrom":"Base Fabric","javaVersion":"21"})");
+        write(inheritance / L"versions/1.20.4/1.20.4.json", "{");
+        write(inheritance / L"versions/BrokenParent/BrokenParent.json",
+            R"({"id":"BrokenParent","inheritsFrom":"1.20.4","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
+        write(inheritance / L"versions/Conflict/Conflict.json",
+            R"({"id":"Conflict","inheritsFrom":"Base Fabric","libraries":[{"name":"net.fabricmc:intermediary:1.20.1"}]})");
+        write(inheritance / L"versions/fabric-loader-0.99.9-1.21.11/fabric-loader-0.99.9-1.21.11.json",
+            R"({"id":"fabric-loader-0.99.9-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.minecraft.client.main.Main"})");
+        write(inheritance / L"versions/fabric-loader-0.99.8-1.21.11/fabric-loader-0.99.8-1.21.11.json",
+            R"({"id":"fabric-loader-0.99.8-1.21.11","inheritsFrom":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[{"name":"net.fabricmc:fabric-loader:0.19.2"}]})");
+        const auto inherited = dash::enumerateMinecraftProfiles(inheritance, instance);
+        require(inherited.size() == 3 && inherited[1].versionId == "Shared" && inherited[1].minecraftVersion == "1.21.11"
+            && inherited[1].javaMajor == 21 && inherited[1].fabricVersion == "0.20.1" && inherited[1].directory == instance
+            && inherited.back().fabricVersion == "0.19.2", "Inherited metadata or actual Maven version was ignored");
 
         require(dash::fabricVersionAtLeast("0.19.5", "0.19.5"), "Exact Fabric version rejected");
         require(dash::fabricVersionAtLeast("0.20.0", "0.19.5"), "Newer Fabric version rejected");
@@ -214,15 +250,51 @@ int wmain(int argc, wchar_t** argv) {
         std::array<wchar_t, 32768> executable{};
         require(GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())) != 0, "Test executable path unavailable");
         fs::copy_file(executable.data(), package / L"LL.exe");
+        dash::DiscoveryRoots dual;
+        dual.roaming = fixture / L"dual launcher" / L"Roaming";
+        const auto legacyRoot = dual.roaming / L".tlauncher/legacy/Minecraft/game";
+        const auto tlRoot = dual.roaming / L".minecraft";
+        const auto ll = legacyRoot.parent_path() / L"LL.exe";
+        const auto tl = tlRoot / L"TLauncher.exe";
+        write(legacyRoot / L"versions/Fabric 1.21.11/Fabric 1.21.11.json",
+            R"({"id":"Fabric 1.21.11","jar":"1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","javaVersion":{"majorVersion":21},"libraries":[{"name":"net.fabricmc:fabric-loader:0.20.1"}]})");
+        write(tlRoot / L"versions/Fabric 1.21.11/Fabric 1.21.11.json",
+            R"({"id":"Fabric 1.21.11","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","javaVersion":{"majorVersion":21.0},"libraries":[{"name":"net.fabricmc:intermediary:1.21.11"},{"name":"net.fabricmc:fabric-loader:0.19.5"}]})");
+        write(tlRoot / L"versions/Fabric 1.21.11/TLauncherAdditional.json", R"({"jar":"1.21.11"})");
+        fs::copy_file(executable.data(), tl);
+        fs::copy_file(executable.data(), ll);
+        auto roots = dash::findMinecraftInstances(dual);
+        auto dualProfiles = dash::findLaunchProfiles(roots, {tl, ll});
+        require(dualProfiles.size() == 2 && !dualProfiles.front().automatic && !dualProfiles.back().automatic,
+            "Missing Legacy bootstrap was treated as a working package");
+        write(ll.parent_path() / L"launcher/bootstrap.jar", "fixture");
+        write(ll.parent_path() / L"launcher/bin/legacy.jar", "fixture");
+        fs::create_directories(ll.parent_path() / L"launcher/libraries");
+        dualProfiles = dash::findLaunchProfiles(roots, {tl, ll});
+        require(dualProfiles.size() == 2 && dualProfiles.front().automatic && dualProfiles.front().launcherPath == ll
+            && dualProfiles.front().instance.directory == legacyRoot && dualProfiles.front().instance.fabricVersion == "0.20.1"
+            && !dualProfiles.back().automatic && dualProfiles.back().launcherPath == tl
+            && dualProfiles.back().instance.directory == tlRoot && dualProfiles.back().instance.fabricVersion == "0.19.5"
+            && dualProfiles.back().instance.javaMajor == 21,
+            "Equal Legacy and TLauncher labels were mixed or launch priority was wrong");
+        require(!dash::canAutoLaunch(ll, inherited[1]) && !dash::canAutoLaunch(tl, *flattened),
+            "Split directory or undocumented TLauncher CLI marked automatic");
+        write(tlRoot / L"versions/Fabric 1.21.11/TLauncherAdditional.json", R"({"jar":"1.20.1"})");
+        require(dash::enumerateMinecraftProfiles(tlRoot, tlRoot).empty(), "Conflicting TLauncher metadata was accepted");
+        write(tlRoot / L"versions/Fabric 1.21.11/TLauncherAdditional.json", "{");
+        require(dash::enumerateMinecraftProfiles(tlRoot, tlRoot).empty(), "Corrupt TLauncher metadata was accepted");
         fs::create_directories(package / L"java fixture/bin");
         fs::copy_file(executable.data(), package / L"java fixture/bin/java.exe");
-        for (const wchar_t* name : {L"java17", L"java21", L"java25", L"java32"}) {
+        for (const wchar_t* name : {L"java17", L"java21", L"java25", L"java32", L"javaArm", L"javaBroken"}) {
             auto directory = (std::wstring(name) == L"java21" ? custom.profile : fixture) / name / L"bin";
             dash::winpath::create_directories(directory);
             fs::copy_file(executable.data(), dash::winpath::io(directory / L"java.exe"));
             auto probe = dash::inspectJavaRuntime(directory / L"java.exe", 17, 25);
-            require(probe.major == (std::wstring(name) == L"java17" ? 17 : std::wstring(name) == L"java25" ? 25 : 21), "Actual Java version-probe fixture returned wrong version");
-            require(probe.compatible == (std::wstring(name) != L"java32"), "Actual Java architecture-probe fixture accepted x86 or rejected x64");
+            std::wstring family(name);
+            require(probe.major == (family == L"java17" ? 17 : family == L"java25" || family == L"javaArm" ? 25 : family == L"javaBroken" ? 0 : 21),
+                "Java version probe accepted unsuccessful process or returned wrong major");
+            require(probe.compatible == (family != L"java32" && family != L"javaArm" && family != L"javaBroken"),
+                "Java architecture probe accepted x86 or ARM, or rejected x64");
         }
         dash::LaunchRequest request;
         request.launcherPath = package / L"LL.exe";
@@ -297,6 +369,8 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (!launched.dispatched) std::cerr << "Dispatch diagnostic: " << dash::toUtf8(launched.message) << "\n";
             require(launched.dispatched && !launched.manualRequired && launched.processId != 0, "Argument-capture JVM fixture was not dispatched");
+            require(launched.bootstrapProcess && GetProcessId(launched.bootstrapProcess.get()) == launched.processId,
+                "Bootstrap process handle did not survive dispatch");
             require(launched.commandLine.find(L"--username") == std::wstring::npos && launched.commandLine.find(L"--usertype") == std::wstring::npos,
                 "Launch invented account parameters");
             fs::path capture;

@@ -729,6 +729,16 @@ Settings Core::loadSettings() const {
         if (!data["manualLaunch"].is_boolean()) throw CoreError("Invalid manual-launch setting.");
         settings.manualLaunch = data["manualLaunch"].get<bool>();
     }
+    // Keep settings.json readable by earlier Loaders, even after rollback.
+    // A changed settings document cannot inherit another installation's pin.
+    const auto pin = paths_.root / L"profile-selection.json";
+    if (winpath::exists(pin)) {
+        try {
+            auto saved = readOrEmpty(pin);
+            settings.profilePinned = saved.is_object() && saved.contains("pinnedSettings")
+                && saved.at("pinnedSettings") == sha256Bytes(data.dump());
+        } catch (const CoreError&) { settings.profilePinned = false; }
+    }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") settings.language = "uk";
     return settings;
 }
@@ -752,10 +762,13 @@ void Core::saveSettings(const Settings& settings) {
     }
     if (settings.language != "uk" && settings.language != "ru" && settings.language != "en") throw CoreError("Unsupported interface language.");
     auto encodePath = [](const fs::path& path) { return utf8(winpath::normal(path).native()); };
-    writeAtomic(paths_.root / L"settings.json", Json{{"schema", 1}, {"instanceDir", encodePath(settings.instanceDir)},
+    const Json data{{"schema", 1}, {"instanceDir", encodePath(settings.instanceDir)},
         {"launcherPath", encodePath(settings.launcherPath)}, {"language", settings.language},
         {"metadataRoot", encodePath(settings.metadataRoot)}, {"versionId", settings.versionId},
-        {"javaPath", encodePath(settings.javaPath)}, {"memoryMiB", settings.memoryMiB}, {"manualLaunch", settings.manualLaunch}}.dump(2));
+        {"javaPath", encodePath(settings.javaPath)}, {"memoryMiB", settings.memoryMiB}, {"manualLaunch", settings.manualLaunch}};
+    writeAtomic(paths_.root / L"settings.json", data.dump(2));
+    writeAtomic(paths_.root / L"profile-selection.json",
+                Json{{"pinnedSettings", settings.profilePinned ? sha256Bytes(data.dump()) : ""}}.dump());
 }
 
 Release Core::verifyRelease(const std::string& manifestBytes, const std::string& signatureBytes) const {
@@ -952,7 +965,43 @@ std::string Core::sha256File(const fs::path& path) {
     return hashHandle(file.value);
 }
 
-std::string Core::inspectJar(const fs::path& path, const std::string& expectedModId, const std::string& expectedVersion) {
+namespace {
+// Only the constraints used in our signed release set. Arbitrary third-party
+// Fabric constraints are deliberately left to Fabric, not guessed here.
+void validateDependencies(const Json& metadata, const std::string& id, const Release& release) {
+    if (id != "dash-client" && id != "fabric-api") return;
+    if (!metadata.contains("depends") || !metadata["depends"].is_object())
+        throw CoreError("Missing Fabric dependency metadata in " + id);
+    const auto& deps = metadata.at("depends");
+    const auto& req = release.requirements;
+    const auto mc = textField(deps, "minecraft", 100);
+    const auto game = versionParts(req.minecraft);
+    bool matches = mc == req.minecraft || mc == "=" + req.minecraft;
+    if (mc.starts_with('~')) {
+        auto min = versionParts(mc.substr(1));
+        matches = game[0] == min[0] && game[1] == min[1] && game >= min;
+    } else if (mc.starts_with(">=") && mc.ends_with('-')) {
+        // Fabric API uses a stable-release interval e.g. >=1.21.11- <1.21.12-.
+        auto split = mc.find("- <");
+        if (split != std::string::npos)
+            matches = game >= versionParts(mc.substr(2, split - 2))
+                && game < versionParts(mc.substr(split + 3, mc.size() - split - 4));
+    }
+    if (!matches) throw CoreError("Minecraft version conflicts with " + id + " metadata.");
+    const auto loader = textField(deps, "fabricloader", 48);
+    if (!loader.starts_with(">=") || versionParts(req.fabricLoader) < versionParts(loader.substr(2)))
+        throw CoreError("Fabric Loader requirement conflicts with " + id + " metadata.");
+    const auto java = textField(deps, "java", 12);
+    if (!std::regex_match(java, std::regex(">=[1-9][0-9]?")) || std::stoi(java.substr(2)) > req.javaMin)
+        throw CoreError("Java requirement conflicts with " + id + " metadata.");
+    if (deps.contains("fabric-api") && (deps.at("fabric-api") != "*" ||
+        std::none_of(release.dependencies.begin(), release.dependencies.end(),
+            [](const Artifact& a) { return a.role == "fabric-api" && !a.optional; })))
+        throw CoreError("Missing or unsupported required Fabric API in the signed release.");
+}
+} // namespace
+
+std::string Core::inspectJar(const fs::path& path, const std::string& expectedModId, const std::string& expectedVersion, const Release* release) {
     noReparse(path);
     FILE* input = nullptr;
     if (_wfopen_s(&input, winpath::io(path).c_str(), L"rb") != 0 || !input) throw CoreError("Cannot read JAR.");
@@ -981,6 +1030,7 @@ std::string Core::inspectJar(const fs::path& path, const std::string& expectedMo
         if (textField(metadata, "id", 100) != expectedModId) throw CoreError("JAR module ID does not match the signed artifact.");
         std::string version = textField(metadata, "version", 100);
         if (!expectedVersion.empty() && version != expectedVersion) throw CoreError("JAR version does not match the signed release.");
+        if (release) validateDependencies(metadata, expectedModId, *release);
         mz_zip_reader_end(&archive);
         fclose(input);
         return version;
@@ -1056,7 +1106,7 @@ fs::path Core::fetchRuntime(const Release& input) {
     if (release.manifestSha256 != input.manifestSha256) throw CoreError("Release changed after verification.");
     report("verifying", "Verifying the signed runtime.");
     auto path = fetchArtifact(release.runtime);
-    inspectJar(path, "dash-client", release.runtimeVersion());
+    inspectJar(path, "dash-client", release.runtimeVersion(), &release);
     return path;
 }
 
@@ -1574,6 +1624,26 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     auto state = record.at("current");
     auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
     validateStoredFiles(instance, state, release);
+    // Files may have been added after a successful install. Check for extra
+    // copies by Fabric ID even when the managed bytes have not changed.
+    const auto artifacts = allArtifacts(release);
+    for (const auto& artifact : artifacts) {
+        auto component = ownedPath(instance / L"mods", wide(installedFilename(artifact)));
+        inspectJar(component, roleModId(artifact.role), artifact.role == "runtime" ? release.runtimeVersion() : "", &release);
+    }
+    for (const auto& entry : fs::directory_iterator(winpath::io(instance / L"mods"))) {
+        checkCancelled();
+        const auto filename = entry.path().filename().wstring();
+        if (_wcsicmp(entry.path().extension().c_str(), L".jar") != 0 || !entry.is_regular_file()) continue;
+        if (std::any_of(artifacts.begin(), artifacts.end(), [&](const Artifact& a) {
+                return !_wcsicmp(filename.c_str(), wide(installedFilename(a)).c_str());
+            })) continue;
+        for (const auto& a : artifacts) {
+            try { inspectJar(entry.path(), roleModId(a.role)); }
+            catch (const CoreError&) { continue; }
+            throw CoreError("Duplicate Fabric mod " + roleModId(a.role) + " in the selected instance. Keep only one copy.");
+        }
+    }
     result.version = release.runtimeVersion();
     result.sha256 = release.runtime.sha256;
     result.verified = true;
@@ -1598,7 +1668,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         throw CoreError("A release sequence was reused with different metadata.");
     if (!winpath::is_regular_file(cachedJar) || winpath::file_size(cachedJar) != release.runtime.size || sha256File(cachedJar) != release.runtime.sha256)
         throw CoreError("Runtime cache failed its final integrity check.");
-    inspectJar(cachedJar, "dash-client", release.runtimeVersion());
+    inspectJar(cachedJar, "dash-client", release.runtimeVersion(), &release);
     auto recordPath = installationRecord(paths_, instance);
     auto record = loadInstallation(paths_, instance, true);
     requireAvailable(record, instance, explicitReinstall);
@@ -1684,12 +1754,12 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         } else {
             sources[artifact.role] = fetchArtifact(artifact);
         }
-        inspectJar(sources[artifact.role], roleModId(artifact.role));
+        inspectJar(sources[artifact.role], roleModId(artifact.role), {}, &release);
     }
 
     // Exact known module identities are checked in the selected mods directory only.
     for (const auto& entry : fs::directory_iterator(winpath::io(instance / L"mods"))) {
-        if (!entry.is_regular_file() || entry.path().extension() != L".jar") continue;
+        if (!entry.is_regular_file() || _wcsicmp(entry.path().extension().c_str(), L".jar") != 0) continue;
         noReparse(entry.path());
         for (const auto& artifact : artifacts) {
             bool sameId = false;

@@ -22,6 +22,7 @@ uniform float uFormationMix;
 uniform int uCloudSteps;
 uniform int uLightSteps;
 uniform vec3 uAtmosphere;
+uniform vec4 uCloudPresets; // dawn, night, dawn warmth, cloud visibility
 uniform float uLightning;
 
 #ifdef DASH_CLOUD_SHADOW_MAP
@@ -90,15 +91,30 @@ float phaseHG(float g, float mu) {
 }
 
 float lightThroughCloud(vec3 position, float bottom, float thickness, vec2 wind,
-                        vec3 frequency, vec2 forms, int samples, float extinction) {
+                        vec3 frequency, vec2 forms, int samples, float extinction,
+                        float density, float grazing) {
     if (samples == 0) return 1.0;
     float stride = thickness * 0.35;
     float depth = 0.0;
-    for (int i = 0; i < 5; ++i) {
-        if (i >= samples) break;
-        position += uSunDirection * stride;
-        if (position.y >= bottom + thickness || position.y <= bottom) break;
-        depth += densityAt(position, bottom, thickness, wind, frequency, forms, false) * stride;
+    if (grazing > 0.0) {
+        // Near sunrise the light path runs almost parallel to the layer. Integrate
+        // a local linear density profile along the light axis instead of marching
+        // the same long, nearly horizontal column at every camera-ray sample.
+        float path = min(stride * float(samples), (bottom + thickness - position.y) / max(0.001, uSunDirection.y));
+        float probe = min(stride, path * 0.5);
+        float nextDensity = densityAt(position + uSunDirection * probe, bottom, thickness, wind, frequency, forms, false);
+        float tail = clamp(2.0 * nextDensity - density, 0.0, 1.0);
+        depth = 0.5 * (probe * (density + nextDensity) + (path - probe) * (nextDensity + tail));
+    }
+    if (grazing < 1.0) {
+        float marched = 0.0;
+        for (int i = 0; i < 5; ++i) {
+            if (i >= samples) break;
+            position += uSunDirection * stride;
+            if (position.y >= bottom + thickness || position.y <= bottom) break;
+            marched += densityAt(position, bottom, thickness, wind, frequency, forms, false) * stride;
+        }
+        depth = mix(marched, depth, grazing);
     }
     // A small diffuse term models light returning from nearby parts of the cloud.
     return mix(0.17, 1.0, exp(-depth * extinction));
@@ -181,6 +197,7 @@ void main() {
     float extinction = volumeExtinction(forms);
     float day = smoothstep(-0.13, 0.20, uSunDirection.y);
     float solar = smoothstep(-0.085, 0.13, uSunDirection.y) * mix(1.0, 0.30, uRain);
+    float grazing = smoothstep(0.24, 0.82, uCloudPresets.x) * (1.0 - smoothstep(0.09, 0.20, uSunDirection.y));
     float warm = 1.0 - smoothstep(-0.01, 0.32, uSunDirection.y);
     float mu = dot(ray, uSunDirection);
     float phase = min(1.45, 0.57 + 2.0 * phaseHG(0.64, mu) + 0.26 * phaseHG(-0.32, mu));
@@ -191,6 +208,14 @@ void main() {
     skyLight += uLightning * uAtmosphere.x * vec3(0.6, 0.75, 1.0);
     float sunsetLight = warm * smoothstep(-0.15, 0.025, uSunDirection.y);
     skyLight = mix(skyLight, vec3(0.52, 0.28, 0.16) * mix(0.37, 1.0, day), sunsetLight * 0.76);
+    if (uCloudPresets.x + uCloudPresets.y > 0.0) {
+        vec3 rose = mix(vec3(0.235, 0.196, 0.20), vec3(0.355, 0.155, 0.145), uCloudPresets.z);
+        vec3 gold = mix(vec3(0.36, 0.32, 0.27), vec3(0.80, 0.37, 0.15), uCloudPresets.z);
+        float base = max(0.0, 1.0 - uCloudPresets.x - uCloudPresets.y);
+        skyLight = skyLight * base + rose * uCloudPresets.x * (1.0 - 0.56 * uRain)
+                + vec3(0.004, 0.011, 0.053) * uCloudPresets.y;
+        sunlight = sunlight * base + gold * uCloudPresets.x;
+    }
     vec3 accumulated = vec3(0.0);
     float transmittance = 1.0;
     bool details = steps > 12;
@@ -202,7 +227,8 @@ void main() {
         if (density > 0.001 && distanceFade > 0.001) {
             float height = clamp((point.y - bottom) / thickness, 0.0, 1.0);
             float shadow = solar > 0.01
-                    ? lightThroughCloud(point, bottom, thickness, wind, frequency, forms, lights, extinction)
+                    ? lightThroughCloud(point, bottom, thickness, wind, frequency, forms, lights, extinction,
+                                        density, grazing)
                     : 0.0;
             vec3 lit = skyLight * (0.43 + 0.67 * height)
                     + sunlight * (0.84 * phase * shadow * solar);
@@ -213,6 +239,9 @@ void main() {
         }
         t += stride;
     }
-    FragColor = vec4(accumulated, 1.0 - transmittance);
+    float visibility = uCloudPresets.x + uCloudPresets.y > 0.0 ? uCloudPresets.w : 1.0;
+    // In clear weather, forward scattering washes out cloud edges near the rising sun.
+    visibility *= 1.0 - uCloudPresets.x * (1.0 - uRain) * (0.23 + 0.68 * smoothstep(0.5, 1.0, mu));
+    FragColor = vec4(accumulated, 1.0 - transmittance) * visibility;
 }
 #endif

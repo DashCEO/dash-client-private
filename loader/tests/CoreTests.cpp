@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
 #include "dash/Core.h"
@@ -38,6 +39,36 @@ void write(const fs::path& file, const std::string& text) {
     std::ofstream output(wp::io(file), std::ios::binary | std::ios::trunc);
     output << text;
     require(output.good(), "test fixture write failed");
+}
+void linkTestDirectory(const fs::path& target, const fs::path& link) {
+    std::error_code ec;
+    fs::create_directory_symlink(target, link, ec);
+    if (!ec) return;
+    // A stock Windows user may lack the symbolic-link privilege. An NTFS
+    // junction exercises the same directory reparse guard without elevation.
+    struct MountPoint {
+        DWORD tag = IO_REPARSE_TAG_MOUNT_POINT;
+        WORD length{}, reserved{}, targetOffset{}, targetLength{}, labelOffset{}, labelLength{};
+        wchar_t names[2048]{};
+    } data;
+    const auto label = target.native(), path = L"\\??\\" + label;
+    require(path.size() + label.size() + 2 <= std::size(data.names), "test directory link too long");
+    data.targetLength = static_cast<WORD>(path.size() * sizeof(wchar_t));
+    data.labelOffset = data.targetLength + sizeof(wchar_t);
+    data.labelLength = static_cast<WORD>(label.size() * sizeof(wchar_t));
+    data.length = static_cast<WORD>(8 + data.labelOffset + data.labelLength + sizeof(wchar_t));
+    std::memcpy(data.names, path.c_str(), data.targetLength);
+    std::memcpy(data.names + path.size() + 1, label.c_str(), data.labelLength);
+    require(fs::create_directory(link), "cannot create junction fixture");
+    auto handle = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    require(handle != INVALID_HANDLE_VALUE, "cannot open junction fixture");
+    DWORD written{};
+    auto ok = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, &data, 8 + data.length,
+        nullptr, 0, &written, nullptr);
+    CloseHandle(handle);
+    require(ok, "directory reparse fixture unavailable");
+    std::cout << "Directory reparse test uses an NTFS junction\n";
 }
 std::string hex(const unsigned char* data, std::size_t count) {
     constexpr char chars[] = "0123456789abcdef";
@@ -553,6 +584,14 @@ int run() {
     require(dash::Core::inspectJar(one, "dash-client", "1.0.33") == "1.0.33", "JAR version check failed");
     rejects([&] { dash::Core::inspectJar(one, "another-mod"); }, "wrong module ID accepted");
     rejects([&] { dash::Core::inspectJar(one, "dash-client", "1.0.34"); }, "wrong module version accepted");
+    for (int field : {0, 1, 2}) {
+        auto mismatch = release;
+        if (!field) mismatch.requirements.minecraft = "1.21.10";
+        if (field == 1) mismatch.requirements.javaMin = 17;
+        if (field == 2) mismatch.requirements.fabricLoader = "0.19.2";
+        rejects([&] { dash::Core::inspectJar(one, "dash-client", "1.0.33", &mismatch); },
+                "incompatible signed dependency requirements were accepted");
+    }
 
     fs::path instance = temporary / "instance";
     fs::create_directories(instance / "mods");
@@ -561,6 +600,11 @@ int run() {
     rejects([&] { core.installRuntime(release, one, instance, true); }, "live game install accepted");
     auto installed = core.installRuntime(release, one, instance, false);
     require(installed.verified && installed.version == "1.0.33", "initial install failed");
+    auto copy = instance / "mods" / "another-name.JAR";
+    fs::copy_file(one, copy);
+    rejects([&] { core.verifyInstalled(instance); }, "post-install duplicate was accepted");
+    require(dash::Core::sha256File(copy) == dash::Core::sha256File(one), "other mod was modified");
+    fs::rename(copy, temporary / "retained-duplicate.jar");
     auto repeated = core.installRuntime(release, one, instance, false);
     require(repeated.verified, "idempotent install failed");
     auto release2 = core.verifyRelease(second.dump(), signer.signature(second.dump()));
@@ -596,7 +640,12 @@ int run() {
     settings.memoryMiB = 1536;
     settings.manualLaunch = true;
     settings.versionId = "Fabric 1.21.11";
+    settings.profilePinned = true;
     core.saveSettings(settings);
+    require(core.loadSettings().profilePinned, "explicit user selection was lost");
+    settings.profilePinned = false;
+    core.saveSettings(settings);
+    require(!core.loadSettings().profilePinned, "automatic selection was not restored");
     require(core.loadSettings().instanceDir == instance, "settings did not persist");
     require(core.loadSettings().metadataRoot == instance && core.loadSettings().versionId == "Fabric 1.21.11", "exact launch profile did not persist");
     require(core.loadSettings().javaPath == settings.javaPath && core.loadSettings().memoryMiB == 1536 && core.loadSettings().manualLaunch, "explicit Java, manual mode or memory setting did not persist");
@@ -617,6 +666,17 @@ int run() {
     auto partial = paths.downloads / "abandoned.part";
     auto active = paths.downloads / "active.part";
     auto changed = paths.downloads / "changed.part";
+    auto swapped = paths.downloads / "swapped.part";
+    auto external = temporary / "outside-the-loader" / "untouched.part";
+    auto throughDirectory = external.parent_path() / "via-directory.part";
+    auto linked = paths.downloads / "linked.part";
+    write(external, "must survive cleanup");
+    fs::create_hard_link(external, linked);
+    write(throughDirectory, "independent file");
+    linkTestDirectory(external.parent_path(), paths.downloads / "linked-dir");
+    require(fs::equivalent(throughDirectory, paths.downloads / "linked-dir/via-directory.part"),
+        "directory fixture did not point outside test Loader");
+    write(swapped, "same contents");
     write(partial, "remove me");
     write(active, "still active");
     write(changed, "old bytes");
@@ -627,6 +687,9 @@ int run() {
         {"downloads/abandoned.part", {{"id", "one"}, {"category", "download"}}},
         {"downloads/active.part", {{"id", "two"}, {"category", "download"}}},
         {"downloads/changed.part", {{"id", "three"}, {"category", "download"}}},
+        {"downloads/swapped.part", {{"id", "four"}, {"category", "download"}}},
+        {"downloads/linked.part", {{"id", "five"}, {"category", "download"}}},
+        {"downloads/linked-dir/via-directory.part", {{"id", "six"}, {"category", "download"}}},
         {"logs/important.log", {{"id", "forged"}, {"category", "download"}}},
         {"staging/settings.json", {{"id", "forged"}, {"category", "staging"}}},
         {"staging/runtime.jar", {{"id", "forged"}, {"category", "staging"}}},
@@ -636,11 +699,15 @@ int run() {
     HANDLE activeHandle = CreateFileW(active.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     require(activeHandle != INVALID_HANDLE_VALUE, "active-file fixture failed");
     auto plan = core.previewCleanup();
-    require(plan.entries.size() == 2, "cleanup preview included protected or active files");
+    require(plan.entries.size() == 3, "cleanup preview included protected, linked or active files");
     write(changed, "new bytes");
+    fs::rename(swapped, paths.downloads / "moved.part");
+    write(swapped, "same contents");
     auto cleaned = core.clean(plan);
     CloseHandle(activeHandle);
     require(cleaned.deletedFiles == 1 && !fs::exists(partial) && fs::exists(changed), "cleanup identity recheck failed");
+    require(cleaned.skipped.size() == 2 && fs::exists(swapped) && fs::exists(linked)
+        && fs::exists(external) && fs::exists(throughDirectory), "cleanup followed a link or removed a same-content replacement");
     require(fs::exists(active) && fs::exists(paths.logs / "important.log") && fs::exists(paths.staging / "settings.json")
         && fs::exists(paths.staging / "runtime.jar") && fs::exists(instance / "mods" / "dash-client.jar"), "cleanup removed a protected file");
     require(core.verifyInstalled(instance).verified, "cleanup damaged installed runtime");

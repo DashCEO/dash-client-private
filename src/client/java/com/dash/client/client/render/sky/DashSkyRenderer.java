@@ -107,7 +107,7 @@ public final class DashSkyRenderer {
 
     public static void renderCloudShadows() {
         if (drawnClouds && settings != null && settings.shadows()
-                && settings.density() > 0 && settings.coverage() > 0) {
+                && settings.density() > 0 && settings.coverage() > 0 && FRAME.cloudVisibility > .001F) {
             drawnShadows = SHADOWS.render(FRAME, CLOUDS, vao);
         }
     }
@@ -131,9 +131,7 @@ public final class DashSkyRenderer {
                 || target.width < 1 || target.height < 1) {
             return false;
         }
-        // Vanilla rotates the upward sun quad about X, then about Y by -90 degrees.
-        FRAME.sunX = -(float) Math.sin(vanilla.sunAngle);
-        FRAME.sunY = (float) Math.cos(vanilla.sunAngle);
+        FRAME.sampleSun(vanilla.sunAngle);
         FRAME.rain = Math.clamp(1.0F - vanilla.rainBrightness, 0.0F, 1.0F);
         try (DashGlState ignored = DashGlState.capture()) {
             if (vao == 0) {
@@ -149,7 +147,7 @@ public final class DashSkyRenderer {
             GL33C.glDisable(GL33C.GL_STENCIL_TEST);
             GL33C.glDisable(GL33C.GL_FRAMEBUFFER_SRGB);
 
-            int cloudsTexture = settings.clouds()
+            int cloudsTexture = settings.clouds() && FRAME.cloudVisibility > .001F
                     ? CLOUDS.render(FRAME, settings, target.width, target.height) : 0;
             int liveFramebuffer = view.getFbo(device.directStateAccess(), target.getDepthTexture());
             GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, liveFramebuffer);
@@ -173,6 +171,7 @@ public final class DashSkyRenderer {
 
     public static void resetWorld() {
         settings = null;
+        FRAME.cloudSunDelta = Float.NaN;
         drawnSky = false;
         drawnClouds = false;
         drawnShadows = false;
@@ -202,23 +201,58 @@ public final class DashSkyRenderer {
     }
 
     static final class Frame {
+        static final float DAWN_X = -(float) Math.sin(Atmosphere.DAWN_ANGLE);
+        static final float DAWN_Y = (float) Math.cos(Atmosphere.DAWN_ANGLE);
         final float[] inverseProjection = new float[16];
         final float[] inverseView = new float[16];
         final float[] inverseTerrainClip = new float[16];
         float x, y, z, time, rain, sunX, sunY;
+        float baseSunX, baseSunY, sunrise, midnight, cloudVisibility;
+        private float cloudSunDelta = Float.NaN;
         int skyLight;
+
+        void sampleSun(float angle) {
+            // Vanilla rotates the upward sun quad about X, then about Y by -90 degrees.
+            baseSunX = -(float) Math.sin(angle);
+            baseSunY = (float) Math.cos(angle);
+            // The sky pass already fades as a whole over vanilla when switching Off.
+            float opacity = Math.max(.001F, Atmosphere.customSkyOpacity());
+            sunrise = Atmosphere.sunriseWeight() / opacity;
+            midnight = Atmosphere.midnightWeight() / opacity;
+            cloudVisibility = Atmosphere.cloudVisibility();
+            float total = sunrise + midnight;
+            if (total > .0001F) {
+                // Interpolate on an arc below the eastern horizon, never through noon.
+                float target = Atmosphere.DAWN_ANGLE - ((float) Math.PI + Atmosphere.DAWN_ANGLE) * midnight / total;
+                if (total >= 1F) {
+                    angle = target;
+                    cloudSunDelta = Float.NaN;
+                } else {
+                    // Keep the same arc if the moving vanilla sun crosses the
+                    // antipode of the requested direction halfway through a fade.
+                    float anchor = Float.isFinite(cloudSunDelta) ? cloudSunDelta : 0;
+                    cloudSunDelta = anchor + (float) Math.IEEEremainder(target - angle - anchor, Math.TAU);
+                    angle += total * cloudSunDelta;
+                }
+                sunX = -(float) Math.sin(angle);
+                sunY = (float) Math.cos(angle);
+            } else {
+                cloudSunDelta = Float.NaN;
+                sunX = baseSunX;
+                sunY = baseSunY;
+            }
+        }
 
         void bind(DashShader shader) {
             shader.bind();
             GL33C.glUniformMatrix4fv(shader.uniform("uInverseProjection"), false, inverseProjection);
             GL33C.glUniformMatrix4fv(shader.uniform("uInverseView"), false, inverseView);
-            GL33C.glUniform3f(shader.uniform("uSunDirection"), sunX, sunY, 0);
             set(shader, "uTime", time);
             set(shader, "uCameraHeight", y);
             set(shader, "uRain", rain);
             GL33C.glUniform3f(shader.uniform("uAtmosphere"), Atmosphere.modeWeight(0),
                     Atmosphere.modeWeight(1), Atmosphere.modeWeight(2));
-            set(shader, "uLightning", Atmosphere.flash(System.nanoTime()));
+            set(shader, "uLightning", Atmosphere.modeWeight(0) > 0F ? Atmosphere.flash(System.nanoTime()) : 0F);
         }
     }
 }

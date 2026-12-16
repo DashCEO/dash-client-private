@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "dash-atmosphere-test",
+  "version": "1.0.0",
+  "environment": "client",
+  "entrypoints": { "client": ["com.dash.client.client.AtmosphereSmoke"] },
+  "depends": { "dash-client": "*", "minecraft": "1.21.11", "fabricloader": ">=0.19.5" }
+}

@@ -41,6 +41,8 @@ final class AtmosphereEffects {
         Minecraft client = Minecraft.getInstance();
         Atmosphere.Mode mode = Atmosphere.activeMode(client.level);
         if (mode == null || context.consumers() == null) return;
+        // Sunrise and Midnight are drawn exclusively by the world sky pass.
+        if (mode == Atmosphere.Mode.SUNRISE || mode == Atmosphere.Mode.MIDNIGHT) return;
         if (mode != Atmosphere.Mode.LIGHTING && DashSkyRenderer.skyRenderedThisFrame()) return;
         Camera camera = client.gameRenderer.getMainCamera();
         if (!camera.isInitialized() || camera.getFluidInCamera() != FogType.NONE) return;

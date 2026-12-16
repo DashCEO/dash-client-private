@@ -1,0 +1,33 @@
+import org.gradle.api.tasks.SourceSetContainer
+
+// This source set only exists on an explicit, isolated validation run.
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def suite = project.file('validation/atmosphere').canonicalFile
+        def root = new File(suite, 'run').canonicalFile
+        def isolated = new File(root, System.getProperty('dash.sky.case', 'local')).canonicalFile
+        if (!isolated.toPath().startsWith(root.toPath()) || isolated == root) throw new GradleException('Invalid test directory')
+        def sources = project.extensions.getByType(SourceSetContainer)
+        def client = sources.getByName('client')
+        def tests = sources.create('atmosphereSmoke')
+        tests.java.setSrcDirs([new File(suite, 'src')])
+        tests.resources.setSrcDirs([new File(suite, 'resources')])
+        tests.compileClasspath += client.compileClasspath + client.output
+        project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        client.runtimeClasspath += tests.output
+        def loom = project.extensions.getByName('loom')
+        loom.mods.create('dash-atmosphere-test') { sourceSet(tests) }
+        loom.runs.named('rtxSafeClient') {
+            runDir(isolated.absolutePath)
+            if (getRunDirectory().get().asFile.canonicalFile != isolated) throw new GradleException('Isolated game directory required')
+            ideConfigGenerated(false)
+            vmArg('-Ddash.atmosphere.test=' + isolated.absolutePath)
+            vmArg('-Ddash.atmosphere.restart=' + Boolean.getBoolean('dash.sky.restart'))
+            vmArg '-Ddash.rtxBorderless=false'
+            vmArg '-Ddash.skipStartupIntro=true'
+            programArgs('--username', 'DashSkyQA', '--width', '1280', '--height', '720', '--disableMultiplayer')
+            task { dependsOn(project.tasks.named(tests.classesTaskName)) }
+        }
+    }
+}

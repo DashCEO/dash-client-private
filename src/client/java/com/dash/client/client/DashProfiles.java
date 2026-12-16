@@ -222,6 +222,7 @@ final class DashProfiles {
         profile.setProperty("hud.autoChunkReload", Boolean.toString(hud.autoChunkReload()));
         profile.setProperty("hud.theme", hud.theme());
         DashAppearance.writeProfile(profile);
+        Atmosphere.captureProfile(profile);
         DashHudLayout.capture(profile);
         DashClientClient.profileModules().forEach((label, enabled) ->
                 profile.setProperty("module." + label, Boolean.toString(enabled)));
@@ -274,6 +275,7 @@ final class DashProfiles {
 
         Map<String, Boolean> modules = new LinkedHashMap<>();
         for (String label : DashClientClient.profileModules().keySet()) {
+            if (label.equals("Atmosphere") && profile.containsKey("atmosphere.mode")) continue;
             String key = "module." + label;
             if (label.equals("FTHelper") && !profile.containsKey(key) && profile.containsKey("module.Trap Preview")) {
                 key = "module.Trap Preview";
@@ -298,6 +300,7 @@ final class DashProfiles {
         HudSettings.applyProfile(hud);
         Velocity.setForce(force);
         DashClientClient.applyProfileModules(modules);
+        Atmosphere.applyProfile(profile);
         DashAppearance.applyProfile(profile);
         DashHudLayout.apply(profile);
         if (helper != null) com.dash.client.client.helper.HelperConfig.apply(helper);

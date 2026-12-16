@@ -1,6 +1,7 @@
 package com.dash.client.client.render.sky;
 
 import com.dash.client.client.Atmosphere;
+import com.dash.client.client.Atmosphere.Parameter;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashShader;
 import com.mojang.blaze3d.opengl.GlStateManager;
@@ -30,6 +31,13 @@ final class DashAtmosphereRenderer implements AutoCloseable {
         }
         previousSeconds = seconds;
         frame.bind(shader);
+        GL33C.glUniform3f(shader.uniform("uSunDirection"), frame.baseSunX, frame.baseSunY, 0);
+        GL33C.glUniform2f(shader.uniform("uDawnDirection"), DashSkyRenderer.Frame.DAWN_X, DashSkyRenderer.Frame.DAWN_Y);
+        GL33C.glUniform4f(shader.uniform("uSkyPresets"),
+                frame.sunrise * Parameter.SKY.sunrise(), frame.midnight * Parameter.SKY.midnight(),
+                Parameter.COLOR.sunrise(), Parameter.COLOR.midnight());
+        GL33C.glUniform3f(shader.uniform("uHazeStars"),
+                Parameter.FOG.sunrise(), Parameter.FOG.midnight(), Parameter.STARS.midnight());
         set(shader, "uCloudTexture", 0);
         set(shader, "uHasClouds", cloudTexture == 0 ? 0 : 1);
         set(shader, "uStars", settings.stars() ? 1 : 0);

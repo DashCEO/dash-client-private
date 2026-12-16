@@ -1,5 +1,6 @@
 package com.dash.client.client.render.sky;
 
+import com.dash.client.client.Atmosphere.Parameter;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashFramebuffer;
 import com.dash.client.client.render.threed.DashShader;
@@ -76,6 +77,9 @@ final class DashVolumetricCloudRenderer implements AutoCloseable {
             target.bind();
         }
         frame.bind(shader);
+        GL33C.glUniform3f(shader.uniform("uSunDirection"), frame.sunX, frame.sunY, 0);
+        GL33C.glUniform4f(shader.uniform("uCloudPresets"), frame.sunrise, frame.midnight,
+                Parameter.CLOUD_WARMTH.sunrise() * Parameter.COLOR.sunrise(), frame.cloudVisibility);
         GL33C.glUniform2f(shader.uniform("uCameraXZ"), frame.x, frame.z);
         bindDensityParameters(shader, frame.rain);
         set(shader, "uCloudSteps", switch (settings.cloudQuality()) {

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,8 @@ MemoryBudget memoryBudget(std::uint64_t totalBytes, std::uint64_t availableBytes
 DiscoveryRoots systemDiscoveryRoots();
 bool javaVersionCompatible(int actualMajor, bool x64, int minimumMajor, int maximumMajor = 0);
 
+enum class LauncherFamily { Unknown, Legacy, TLauncher, Minecraft, Shared };
+
 struct MinecraftInstance {
     std::filesystem::path directory;
     std::wstring label;
@@ -54,6 +57,15 @@ struct MinecraftInstance {
     std::filesystem::path profileJson;
     std::string versionId;
     bool explicitGameDirectory = false;
+    LauncherFamily family = LauncherFamily::Unknown;
+};
+
+// A directory and profile are selected together with their launcher. A manual
+// profile may have no known executable (e.g. Store or a custom installation).
+struct LaunchProfile {
+    MinecraftInstance instance;
+    std::filesystem::path launcherPath;
+    bool automatic = false;
 };
 
 struct JavaRuntime {
@@ -91,6 +103,7 @@ struct LaunchResult {
     std::filesystem::path settingsPath;
     std::wstring commandLine;
     std::wstring message;
+    std::shared_ptr<void> bootstrapProcess; // Bootstrap only, never the game's exit code.
 };
 
 std::filesystem::path localDataRoot();
@@ -106,6 +119,11 @@ std::vector<JavaRuntime> findJavaRuntimes(const MinecraftInstance& instance, int
 JavaRuntime inspectJavaRuntime(const std::filesystem::path& executable, int minimumMajor, int maximumMajor = 0,
                                const std::function<bool()>& cancelled = {});
 std::vector<std::filesystem::path> findMinecraftLaunchers();
+bool supportsCurrentRuntime(const MinecraftInstance& instance);
+bool canAutoLaunch(const std::filesystem::path& launcher, const MinecraftInstance& instance);
+std::vector<LaunchProfile> findLaunchProfiles();
+std::vector<LaunchProfile> findLaunchProfiles(const std::vector<MinecraftInstance>& roots,
+                                              const std::vector<std::filesystem::path>& launchers);
 bool fabricVersionAtLeast(const std::string& actual, const std::string& minimum);
 bool openMinecraftLauncher(const std::filesystem::path& launcher, std::wstring& error);
 bool isKnownLauncherInstaller(const std::filesystem::path& executable);

@@ -100,6 +100,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         layoutWidth = -1;
         layout();
         filter();
+        if (selected != null && selected.module.id().equals("Atmosphere")) refreshAtmosphere();
     }
 
     private void filter() {
@@ -372,7 +373,10 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case SLIDER -> {
                 float amount = (float) ((c.number() - c.min()) / Math.max(.000001, c.max() - c.min()));
                 if (dragging == Action.SETTING_SLIDER && dragData == index) amount = dragAmount;
-                slider(g, x, y + 34, right, amount, format(c.min() + amount * (c.max() - c.min())), Action.SETTING_SLIDER, index);
+                String value = format(c.min() + amount * (c.max() - c.min()));
+                if (c.id().equals("atmosphere.transition")) value += " s";
+                else if (c.id().startsWith("atmosphere.") && c.max() == 100) value += "%";
+                slider(g, x, y + 34, right, amount, value, Action.SETTING_SLIDER, index);
             }
             case CHOICE, MULTISELECT -> {
                 String value;
@@ -714,8 +718,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case MODULE_PICKER -> { openPopup(Popup.MODULES, h, -1); moduleOffset = 0; }
             case SELECT_MODULE -> select(results.get(h.data));
             case STAR_MODULE -> { DashAppearance.toggleFavorite(results.get(h.data).module.id()); if (favoritesOnly) filter(); }
-            case TOGGLE_MODULE -> results.get(h.data).module.toggle().run();
-            case SELECTED_TOGGLE -> { if (selected != null) selected.module.toggle().run(); }
+            case TOGGLE_MODULE -> toggleModule(results.get(h.data));
+            case SELECTED_TOGGLE -> { if (selected != null) toggleModule(selected); }
             case SELECTED_STAR -> { if (selected != null) { DashAppearance.toggleFavorite(selected.module.id()); if (favoritesOnly) filter(); } }
             case CONFIGURE -> { if (selected != null && selected.module.configure() != null) selected.module.configure().run(); }
             case KEY_CAPTURE -> { if (selected != null) captureKey = DashModuleBindings.bindingFor(selected.module); closePopup(); }
@@ -744,6 +748,17 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case APPEARANCE -> minecraft.setScreen(new DashAppearanceScreen(this));
             case POPUP_SELECT -> selectPopup(h.data);
         }
+    }
+
+    private void toggleModule(ModuleRow row) {
+        row.module.toggle().run();
+        if (row == selected && row.module.id().equals("Atmosphere")) refreshAtmosphere();
+    }
+
+    private void refreshAtmosphere() {
+        dragging = null;
+        select(selected);
+        hitCount = 0;
     }
 
     private void selectPopup(int index) {
@@ -781,7 +796,12 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 else if (index == 1) minecraft.setScreen(new DashFourDimensionalScreen(this));
                 else if (index == 2) PauseManager.pause(minecraft);
             }
-            case CHOICE -> { if (!controls.get(popupControl).setValue(index)) failed(); closePopup(); }
+            case CHOICE -> {
+                var control = controls.get(popupControl);
+                if (!control.setValue(index)) failed();
+                closePopup();
+                if (control.id().equals("atmosphere.mode")) refreshAtmosphere();
+            }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
             default -> { }
         }

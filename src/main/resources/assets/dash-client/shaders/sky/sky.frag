@@ -16,6 +16,9 @@ uniform float uHaze;
 uniform float uExposure;
 uniform float uRain;
 uniform vec3 uAtmosphere;
+uniform vec2 uDawnDirection;
+uniform vec4 uSkyPresets; // sunrise/night weights, sunrise/night colour saturation
+uniform vec3 uHazeStars;  // sunrise haze, night haze, night star intensity
 uniform float uLightning;
 uniform float uOpacity;
 
@@ -58,17 +61,30 @@ float hash2(vec2 p) {
     return fract((q.x + q.y) * q.z);
 }
 
-float starField(vec2 u, vec2 grid, float threshold, float twinkle) {
+float starField(vec2 u, vec2 grid, float threshold, float twinkle, float glowScale) {
     vec2 samplePos = u * grid;
     vec2 cell = floor(samplePos);
     float random = hash2(cell);
+    float feather = clamp(length(fwidth(samplePos)) * 0.48, 0.012, 0.26);
+    if (random < threshold) return 0.0;
     vec2 offset = vec2(hash2(cell + 19.0), hash2(cell + 43.0)) * 0.52 - 0.26;
     vec2 local = fract(samplePos) - 0.5 - offset;
-    float radius = mix(0.035, 0.090, pow(random, 6.0));
-    float feather = clamp(length(fwidth(samplePos)) * 0.48, 0.03, 0.26);
+    float radius = glowScale > 0.0 ? mix(0.010, 0.043, hash2(cell + 6.1)) * glowScale
+                                   : mix(0.035, 0.090, pow(random, 6.0));
     float brightness = smoothstep(threshold, 1.0, random);
     float pulse = 0.88 + 0.12 * sin(twinkle + random * 28.0);
-    return (1.0 - smoothstep(radius, radius + feather, length(local))) * brightness * pulse;
+    float r = length(local);
+    float core = 1.0 - smoothstep(radius, radius + feather, r);
+    // Keep each halo inside the jittered cell so adjacent stars never leave tile seams.
+    float halo = glowScale > 0.0 ? 0.16 * (1.0 - smoothstep(0.0, 0.235 * glowScale, r)) : 0.0;
+    return (core + halo * halo * 6.0) * brightness * pulse;
+}
+
+float angularStars(vec3 ray) {
+    vec2 angular = vec2(atan(ray.z, ray.x) / (2.0 * PI) + 0.5,
+            asin(clamp(ray.y, -1.0, 1.0)) / PI + 0.5);
+    return starField(angular, vec2(780.0, 390.0), 0.970, uTime * 0.87, 0.0)
+            + starField(angular + vec2(0.17, 0.0), vec2(410.0, 205.0), 0.992, uTime * 0.61, 0.0) * 1.80;
 }
 
 vec3 rainySky(vec3 clear, float daylight, float dayHorizon) {
@@ -153,10 +169,7 @@ vec3 atmosphere(vec3 ray) {
     color += (disk * 3.3 + pow(max(0.0, mu), 48.0) * 0.19) * solarColor * sunVisible;
 
     if ((uStars != 0 || uAtmosphere.y > 0.001) && (solarHeight < 0.04 || uAtmosphere.y > 0.001) && rise > 0.0) {
-        vec2 angular = vec2(atan(ray.z, ray.x) / (2.0 * PI) + 0.5,
-                asin(clamp(ray.y, -1.0, 1.0)) / PI + 0.5);
-        float stars = starField(angular, vec2(780.0, 390.0), 0.970, uTime * 0.87)
-                + starField(angular + vec2(0.17, 0.0), vec2(410.0, 205.0), 0.992, uTime * 0.61) * 1.80;
+        float stars = angularStars(ray);
         float darkness = max(uAtmosphere.y, 1.0 - smoothstep(-0.17, 0.04, solarHeight)) * smoothstep(0.02, 0.18, rise);
         color += vec3(0.72, 0.84, 1.0) * stars * darkness * 0.72;
     }
@@ -165,8 +178,7 @@ vec3 atmosphere(vec3 ray) {
     return rainySky(mix(groundFog, color, smoothstep(-0.32, 0.015, rise)), daylight, dayHorizon);
 }
 
-void main() {
-    vec3 ray = viewRay();
+vec3 originalSky(vec3 ray) {
     vec3 color = atmosphere(ray);
     if (uAtmosphere.y > 0.001) {
         float horizon = exp(-abs(ray.y) * 3.0);
@@ -174,16 +186,72 @@ void main() {
         float nebula = pow(max(0.0, sin(ray.x * 4.0 + sin(ray.z * 3.0) + ray.y * 5.0)), 5.0);
         cosmic += nebula * vec3(0.075, 0.031, 0.16) * smoothstep(-0.2, 0.6, ray.y);
         // Keep the same angular stars in the cosmic palette, including during daytime.
-        vec2 angular = vec2(atan(ray.z, ray.x) / (2.0 * PI) + 0.5,
-                asin(clamp(ray.y, -1.0, 1.0)) / PI + 0.5);
-        float stars = starField(angular, vec2(780.0, 390.0), 0.970, uTime * 0.87)
-                + starField(angular + vec2(0.17, 0.0), vec2(410.0, 205.0), 0.992, uTime * 0.61) * 1.8;
+        float stars = angularStars(ray);
         cosmic += vec3(0.72, 0.84, 1.0) * stars * smoothstep(0.02, 0.18, ray.y) * 0.72;
         color = mix(color, cosmic, uAtmosphere.y);
     }
     vec3 storm = mix(color * vec3(0.55, 0.67, 0.86), vec3(0.09, 0.12, 0.18), 0.34);
     storm += uLightning * vec3(0.65, 0.80, 1.0);
-    color = mix(color, storm, uAtmosphere.x * 0.72);
+    return mix(color, storm, uAtmosphere.x * 0.72);
+}
+
+// These are linear radiances, calibrated for the shared exposure curve below.
+vec3 saturation(vec3 radiance, float amount) {
+    float neutral = 1.0 - amount;
+    return mix(radiance, vec3(dot(radiance, vec3(0.2126, 0.7152, 0.0722))), neutral * neutral);
+}
+
+vec3 sunriseSky(vec3 ray) {
+    float y = max(0.0, ray.y);
+    float mu = clamp(dot(ray.xy, uDawnDirection), -1.0, 1.0);
+    float horizon = exp(-y * mix(10.0, 4.0, uHazeStars.x));
+    float east = clamp(ray.x * inversesqrt(max(0.20, 1.0 - y * y)), 0.0, 1.0);
+    float glow = pow(east, 9.0);
+    vec3 zenith = mix(vec3(0.085, 0.060, 0.065), vec3(0.138, 0.085, 0.065), glow);
+    vec3 haze = mix(vec3(0.92, 0.662, 0.79), vec3(1.18, 0.70, 0.27), sqrt(glow));
+    vec3 gradient = mix(zenith, haze, horizon);
+    // Two scattering lobes around the eastern sun, and a small, soft solar disc.
+    float aureole = phaseMie(0.80, mu) * 0.285 + phaseMie(0.93, mu) * 0.078;
+    float disk = smoothstep(cos(0.017), cos(0.0038), mu);
+    float transmission = smoothstep(-0.095, -0.005, ray.y) * (1.0 - uRain * 0.94);
+    vec3 sun = vec3(1.23, 0.279, 0.042) * aureole;
+    sun += vec3(1.41, 0.21, 0.008) * exp(-y * 17.0) * glow;
+    sun += vec3(2.6, 1.25, 0.36) * disk;
+    gradient += sun * transmission;
+    gradient = mix(haze, gradient, smoothstep(-0.16, 0.0, ray.y));
+    return rainySky(saturation(gradient, uSkyPresets.z), 0.65, horizon);
+}
+
+vec3 midnightSky(vec3 ray) {
+    float y = max(0.0, ray.y);
+    float horizon = exp(-y * mix(25.0, 10.0, uHazeStars.y));
+    vec3 sky = mix(vec3(0.000005, 0.00009, 0.01195), vec3(0.00015, 0.0034, 0.068), exp(-y * 3.4));
+    sky = mix(sky, vec3(0.0041, 0.0181, 0.182), horizon);
+    sky += vec3(0.00003, 0.00005, 0.003) * (0.5 + ray.z * 0.5) * (1.0 - horizon);
+    sky = mix(vec3(0.006, 0.028, 0.234), sky, smoothstep(-0.075, 0.01, ray.y));
+    sky = saturation(sky, uSkyPresets.w);
+    if (uHazeStars.z > 0.0 && uRain < 0.999) {
+        // Stereographic projection keeps the star discs round right down to
+        // the horizon. Scale their radii by the same local projection factor.
+        float scale = 1.0 / (1.0 + y);
+        vec2 disk = ray.xz * scale;
+        float faint = starField(disk, vec2(176.0), 0.9965, 0.47 * uTime, 0.0);
+        float bright = starField(disk + vec2(0.21, 0.43), vec2(62.0), 0.992, 0.59 * uTime, scale);
+        float beacon = starField(disk - vec2(0.1, 0.61), vec2(23.0), 0.956, 0.72 * uTime, scale);
+        vec3 stars = vec3(0.28, 0.38, 0.60) * (faint * 0.16 + bright * 1.6);
+        stars += vec3(1.65, 2.05, 1.21) * beacon * (0.30 + 1.32 * exp(-y * 5.5));
+        sky += stars * uHazeStars.z * (1.0 - uRain) * smoothstep(-0.012, 0.046, ray.y);
+    }
+    return rainySky(sky, 0.0, horizon);
+}
+
+void main() {
+    vec3 ray = viewRay();
+    float base = max(0.0, 1.0 - uSkyPresets.x - uSkyPresets.y);
+    vec3 color = vec3(0.0);
+    if (base > 0.00001) color += originalSky(ray) * base;
+    if (uSkyPresets.x > 0.0) color += sunriseSky(ray) * uSkyPresets.x;
+    if (uSkyPresets.y > 0.0) color += midnightSky(ray) * uSkyPresets.y;
     if (uHasClouds != 0) {
         vec4 cloud = texture(uCloudTexture, vUv);
         color = cloud.rgb + color * (1.0 - cloud.a);

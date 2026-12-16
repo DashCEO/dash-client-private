@@ -2,6 +2,8 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.Atmosphere.Mode;
+import com.dash.client.client.Atmosphere.Parameter;
 import com.dash.client.client.CombatSuiteSettings.Option;
 import com.dash.client.client.TargetEsp.Settings;
 import com.dash.client.client.core.CombatAttackFilters;
@@ -468,7 +470,7 @@ final class DashModuleSettings {
             case "Tape Mouse" -> text("Повторює дію утримуваної кнопки в одиночній грі", "Повторяет действие удерживаемой кнопки в одиночной игре", "Repeat a held action in an unshared solo world");
             case "Auto Explosion" -> text("Допомагає з кліком по кристалу в одиночній грі", "Помогает с кликом по кристаллу в одиночной игре", "Assist manual crystal use in an unshared solo world");
             case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
-            case "Atmosphere" -> text("Гроза, космос та захід сонця", "Гроза, космос и закат", "Storm, cosmic sky and sunset moods");
+            case "Atmosphere" -> text("Небо, хмари, імла й освітлення", "Небо, облака, дымка и освещение", "Sky, clouds, haze and lighting");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
             case "RadiusVisualizer" -> text("Коло прикладу навколо гравця для предметів у руках; не серверний радіус чи прогноз встановлення.",
                     "Круг примера вокруг игрока для предметов в руках; не серверный радиус или прогноз установки.",
@@ -838,12 +840,44 @@ final class DashModuleSettings {
         return false;
     }
 
-    private static void atmosphere(List<Control> out) {
+    static List<Parameter> atmosphereParameters(Mode mode) {
+        return Arrays.stream(Parameter.values()).filter(p -> p.available(mode)).toList();
+    }
+
+    static String atmosphereLabel(Parameter parameter) {
+        return switch (parameter) {
+            case SKY -> text("Інтенсивність неба", "Интенсивность неба", "Sky Intensity");
+            case CLOUD -> text("Інтенсивність хмар", "Интенсивность облаков", "Cloud Intensity");
+            case FOG -> text("Інтенсивність імли", "Интенсивность дымки", "Fog Intensity");
+            case COLOR -> text("Насиченість кольорів", "Насыщенность цветов", "Color Intensity");
+            case TRANSITION -> text("Час переходу", "Время перехода", "Transition Speed");
+            case STARS -> text("Яскравість зірок", "Яркость звёзд", "Star Intensity");
+            case CLOUD_WARMTH -> text("Теплота хмар", "Теплота облаков", "Cloud Warmth");
+            case LIGHTING_WARMTH -> text("Теплота світла", "Теплота света", "Lighting Warmth");
+        };
+    }
+
+    static void atmosphere(List<Control> out) {
         out.add(choice("atmosphere.mode", text("Атмосфера", "Атмосфера", "Atmosphere mode"), "",
                 () -> Atmosphere.isEnabled() ? Atmosphere.selected().ordinal() + 1 : 0, v -> {
                     Atmosphere.setCommandMode(v);
                     Atmosphere.save(); return true;
-                }, List.of(text("Вимкнено", "Выключено", "Off"), "Lighting", "Cosmic Sky", "Sunset")));
+                }, List.of(text("Вимкнено", "Выключено", "Off"), "Lighting", "Cosmic Sky", "Sunset", "Sunrise", "Midnight")));
+        Mode mode = Atmosphere.selected();
+        if (mode == Mode.SUNRISE || mode == Mode.MIDNIGHT) {
+            if (!Atmosphere.isEnabled()) return;
+            for (Parameter parameter : atmosphereParameters(mode)) {
+                boolean duration = parameter == Parameter.TRANSITION;
+                out.add(slider("atmosphere." + parameter.name().toLowerCase(java.util.Locale.ROOT),
+                        atmosphereLabel(parameter), duration ? text("Тривалість у секундах", "Длительность в секундах", "Duration in seconds") : "",
+                        () -> Atmosphere.value(mode, parameter) * (duration ? 1D : 100D), value -> {
+                            Atmosphere.setValue(mode, parameter, value.floatValue() / (duration ? 1F : 100F));
+                            Atmosphere.save();
+                            return true;
+                        }, duration ? .2 : 0, duration ? 5 : 100, duration ? .1 : 1));
+            }
+            return;
+        }
         out.add(slider("atmosphere.intensity", text("Інтенсивність", "Интенсивность", "Intensity"), "",
                 () -> Atmosphere.intensity(Atmosphere.selected()), v -> { Atmosphere.setIntensity(Atmosphere.selected(), v.floatValue()); Atmosphere.save(); return true; }, 0, 1, .01));
         out.add(slider("atmosphere.detail", text("Деталізація", "Детализация", "Detail"), "",
