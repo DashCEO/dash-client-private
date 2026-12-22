@@ -83,3 +83,4 @@ __pycache__/
 /validation/radius/*.args
 /validation/radius/*result.txt
 /validation/radius/*.log
+/validation/no-render/run/

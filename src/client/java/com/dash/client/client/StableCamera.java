@@ -38,6 +38,6 @@ public final class StableCamera {
 
     /** Suppress only the nausea contribution to the rendered distortion, not its gameplay state. */
     public static boolean suppressEffectBlend(Minecraft client, LocalPlayer player, Holder<MobEffect> effect) {
-        return player == client.player && effect.equals(MobEffects.NAUSEA) && isLocalView(client);
+        return player == client.player && effect.equals(MobEffects.NAUSEA) && NoRender.hides(effect);
     }
 }

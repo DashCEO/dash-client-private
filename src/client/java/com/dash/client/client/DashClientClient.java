@@ -64,6 +64,7 @@ import org.lwjgl.glfw.GLFW;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -293,7 +294,7 @@ public class DashClientClient implements ClientModInitializer {
                         case COMBAT -> "Combat";
                         case MOVEMENT -> "Movement";
                         case VISUALS -> switch (id) {
-                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur" -> "Render";
+                            case "Auto Chunk Reload", "Ore Highlight", "XRay", "Night Vision", "Background Blur", "No Render" -> "Render";
                             default -> "Visual";
                         };
                         case UTILITY -> switch (id) {
@@ -418,6 +419,7 @@ public class DashClientClient implements ClientModInitializer {
         DashRenderManager.register();
         DashConfigSession.capture();
         HudSettings.load();
+        NoRender.initialize();
         Atmosphere.initialize();
         Atmosphere.registerCommands();
         Dance.load();
@@ -453,8 +455,10 @@ public class DashClientClient implements ClientModInitializer {
             TriggerBot.cleanupIfInactive(client, !aimOwnsAttacksThisTick);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(DashCombat::reset);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> NoRender.finishSaving());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> DashCombat.reset(client));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            NoRender.clearView();
             dashSprintOwner = null;
             AIM_ASSIST.reset();
             AimCritTiming.markTick(null);
@@ -698,7 +702,8 @@ public class DashClientClient implements ClientModInitializer {
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
         LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
-        int infoOffset = client.player.getActiveEffects().isEmpty() ? 0 : 46;
+        var displayedEffects = NoRender.visibleEffects(client.player.getActiveEffects());
+        int infoOffset = displayedEffects.isEmpty() ? 0 : 46;
         float scale = Math.min(HudSettings.scale(), Math.min(
                 graphics.guiHeight() / 224.0F, graphics.guiWidth() / (information ? 236.0F : 120.0F)));
         if (information) {
@@ -758,9 +763,9 @@ public class DashClientClient implements ClientModInitializer {
                 finally { DashHudLayout.end(graphics); }
                 if (y != before) y += gap - 2;
             }
-            int potionRows = Math.max(1, Math.min(5, client.player.getActiveEffects().size()));
+            int potionRows = Math.max(1, Math.min(5, displayedEffects.size()));
             if (potionHudEnabled && DashHudLayout.begin(graphics, Widget.POTIONS, x, y, 104, potionRows * 15 - 2, scale)) {
-                try { drawPotionHud(graphics, client, x, y); }
+                try { drawPotionHud(graphics, client, displayedEffects, x, y); }
                 finally { DashHudLayout.end(graphics); }
             }
             if (information) {
@@ -1377,13 +1382,11 @@ public class DashClientClient implements ClientModInitializer {
     private static void drawPotionHud(
             GuiGraphics graphics,
             Minecraft client,
+            Collection<MobEffectInstance> displayedEffects,
             int x,
             int y
     ) {
-        Player player = client.player;
-
-        if (player == null) return;
-        if (player.getActiveEffects().isEmpty()) {
+        if (displayedEffects.isEmpty()) {
             if (!HudSettings.hideEmpty()) {
                 DashHud.drawMetric(graphics, client.font, x, y, text("ЗІЛЛЯ", "ЗЕЛЬЯ", "POTIONS"),
                         text("НЕМАЄ", "НЕТ", "NONE"), DashHud.MUTED);
@@ -1393,7 +1396,7 @@ public class DashClientClient implements ClientModInitializer {
 
         Font font = DashTypography.font(client.font);
         int count = 0;
-        for (MobEffectInstance effect : player.getActiveEffects()) {
+        for (MobEffectInstance effect : displayedEffects) {
             if (count >= 5) break;
 
             String name = effect.getEffect().value()
@@ -2288,6 +2291,8 @@ public class DashClientClient implements ClientModInitializer {
                     }),
                     new Module("Cosmic Sky", "Космічне небо", "Космическое небо", CosmicSky::isEnabled, CosmicSky::toggle),
                     new Module("No Fire", "Приховати вогонь", "Скрыть огонь", () -> noFireEnabled, () -> noFireEnabled = !noFireEnabled),
+                    new Module("No Render", "No Render", "No Render", NoRender::isEnabled,
+                            () -> NoRender.setEnabled(!NoRender.isEnabled())),
                     new Module("Target ESP", "Контур цілі", "Контур цели", TargetEsp::isEnabled, TargetEsp::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new TargetEspScreen(client.screen));

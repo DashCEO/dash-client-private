@@ -90,6 +90,7 @@ final class DashModuleSettings {
             case "Aim Assist" -> aim(result);
             case "Jump Circles" -> jumpCircles(result);
             case "RadiusVisualizer" -> radiusVisualizer(result);
+            case "No Render" -> noRender(result);
             case "Motion Blur" -> motionBlur(result);
             case "TNT Timer" -> result.add(slider("tnt.scale", text("Масштаб плашки", "Масштаб плашки", "Label scale"), "",
                     TntTimer::scale, v -> TntTimer.setScale(v.doubleValue()), .1, 1, .1));
@@ -205,6 +206,22 @@ final class DashModuleSettings {
             default -> { }
         }
         return List.copyOf(result);
+    }
+
+    private static void noRender(List<Control> result) {
+        for (var effect : NoRender.Effect.values()) {
+            String label = switch (effect) {
+                case DARKNESS -> text("Темрява", "Тьма", "Darkness");
+                case SLOWNESS -> text("Сповільнення", "Замедление", "Slowness");
+                case NAUSEA -> text("Нудота", "Тошнота", "Nausea");
+                case BLINDNESS -> text("Сліпота", "Слепота", "Blindness");
+                case MINING_FATIGUE -> text("Втомлення", "Утомление", "Mining Fatigue");
+                case WEAKNESS -> text("Слабкість", "Слабость", "Weakness");
+                case WITHER -> text("Іссушення", "Иссушение", "Wither");
+            };
+            result.add(toggle("noRender." + effect.name().toLowerCase(java.util.Locale.ROOT), label, "",
+                    () -> NoRender.selected(effect), enabled -> NoRender.setSelected(effect, enabled)));
+        }
     }
 
     private static void radiusVisualizer(List<Control> result) {
@@ -471,6 +488,9 @@ final class DashModuleSettings {
             case "Auto Explosion" -> text("Допомагає з кліком по кристалу в одиночній грі", "Помогает с кликом по кристаллу в одиночной игре", "Assist manual crystal use in an unshared solo world");
             case "Velocity" -> text("Керування отриманим відкиданням", "Управление полученным отбрасыванием", "Adjust received knockback");
             case "Atmosphere" -> text("Небо, хмари, імла й освітлення", "Небо, облака, дымка и освещение", "Sky, clouds, haze and lighting");
+            case "No Render" -> text("Приховує лише візуальні ознаки вибраних ефектів.",
+                    "Скрывает только визуальные признаки выбранных эффектов.",
+                    "Hide selected visuals while status effects stay active.");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
             case "RadiusVisualizer" -> text("Коло прикладу навколо гравця для предметів у руках; не серверний радіус чи прогноз встановлення.",
                     "Круг примера вокруг игрока для предметов в руках; не серверный радиус или прогноз установки.",

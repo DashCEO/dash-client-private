@@ -321,13 +321,18 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         int settingsY = pickerY + (small ? 37 : 72);
         settingClip = new Rect(x, settingsY, right - x,
                 Math.max(1, (small ? r.bottom() - 9 : footer - 6) - settingsY));
-        int total = controlsHeight + (small ? 100 : 0);
+        int groupHeight = selected.module.id().equals("No Render") ? 24 : 0;
+        int total = controlsHeight + groupHeight + (small ? 100 : 0);
         settingScroll = Mth.clamp(settingScroll, 0, Math.max(0, total - settingClip.height));
         scissor(g, settingClip);
         int y = settingClip.y - settingScroll;
         if (small) {
             wrap(g, DashModuleSettings.description(selected.module), x, y + 2, right - x, MUTED, 2);
             y += 30;
+        }
+        if (groupHeight > 0) {
+            heading(g, text("Ефекти", "Эффекты", "Effects"), x, y + 3, MUTED, right - x);
+            y += groupHeight;
         }
         if (controls.isEmpty()) {
             wrap(g, selected.module.configure() != null

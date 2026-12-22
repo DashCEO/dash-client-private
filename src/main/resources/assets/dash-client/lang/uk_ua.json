@@ -24,6 +24,7 @@
   "key.dash-client.module.tnt_timer": "Таймер TNT",
   "key.dash-client.module.jump_circles": "Кола стрибка",
   "key.dash-client.module.motion_blur": "Розмиття руху",
+  "key.dash-client.module.no_render": "No Render — ефекти",
   "key.dash-client.module.shield_breaker": "Руйнування щита",
   "key.dash-client.module.no_jump_delay": "Без затримки стрибка"
 }

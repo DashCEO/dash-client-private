@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "com.dash.client.client.testprobe",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["GuiProbe", "FogProbe", "GuardianProbe", "NauseaProbe"],
+  "injectors": { "defaultRequire": 1 }
+}
