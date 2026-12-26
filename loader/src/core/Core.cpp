@@ -486,7 +486,11 @@ Response requestOnce(const std::string& initialUrl, const std::wstring& extraHea
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if (!WinHttpSetOption(out.request->value, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy)))
             winError("Cannot constrain HTTPS redirects");
-        std::wstring headers = L"Accept: application/octet-stream\r\nX-GitHub-Api-Version: 2022-11-28\r\n" + extraHeaders;
+        // GitHub release metadata is JSON. Use octet-stream only for asset hosts.
+        std::wstring headers = _wcsicmp(url.host.c_str(), L"api.github.com") == 0
+            ? L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+            : L"Accept: application/octet-stream\r\n";
+        headers += extraHeaders;
         if (!WinHttpSendRequest(out.request->value, headers.c_str(), static_cast<DWORD>(headers.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
             || !WinHttpReceiveResponse(out.request->value, nullptr)) throw HttpTransportError(GetLastError());
         DWORD size = sizeof(out.status);
