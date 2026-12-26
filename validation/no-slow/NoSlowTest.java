@@ -79,6 +79,21 @@ public final class NoSlowTest {
         }
         require(decode(1), "explicit allowance");
         require(!decode(0) && !decode(2) && !decode() && !decode(1, 0), "revocation and malformed payloads");
+        require(!NoSlowPermission.access(null).allowed(), "outside a world");
+        require(NoSlowPermission.localAccess(false, true, 1).allowed(), "private integrated world");
+        require(NoSlowPermission.localAccess(true, true, 1).allowed(), "solo LAN host");
+        require(!NoSlowPermission.localAccess(true, false, 1).allowed(), "not world owner");
+        require(!NoSlowPermission.localAccess(true, true, 0).allowed(), "host not joined");
+        require(!NoSlowPermission.localAccess(true, true, 2).allowed(), "LAN guest present");
+        for (var state : NoSlowPermission.Access.values()) {
+            boolean permitted = state == NoSlowPermission.Access.PRIVATE_WORLD
+                    || state == NoSlowPermission.Access.SOLO_HOST
+                    || state == NoSlowPermission.Access.REMOTE_GRANTED;
+            require(state.allowed() == permitted, "session gate " + state);
+            var active = new NoSlow.Settings(true, true, true, true);
+            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed())
+                    == (permitted ? 1.0F : 0.2F), "session multiplier " + state);
+        }
         checkItem(Items.GOLDEN_APPLE, 1);
         checkItem(Items.ENCHANTED_GOLDEN_APPLE, 1);
         checkItem(Items.POTION, 2);

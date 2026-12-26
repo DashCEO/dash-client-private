@@ -19,6 +19,8 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+enum class Edition { Client, Visuals };
+
 struct AppPaths {
     fs::path root;
     fs::path downloads;
@@ -28,7 +30,11 @@ struct AppPaths {
     fs::path logs;
     fs::path manifests;
 
-    static AppPaths under(const fs::path& root);
+    Edition edition = Edition::Client;
+    fs::path pin() const {
+        return root / (edition == Edition::Visuals ? L"trusted-visuals-state.json" : L"trusted-release-state.json");
+    }
+    static AppPaths under(const fs::path& root, Edition edition = Edition::Client);
 };
 
 struct OperationProgress {
@@ -74,6 +80,8 @@ struct Release {
     std::string signatureBytes;
     std::string manifestSha256;
 
+    Edition edition = Edition::Client;
+
     // Schema 1 ties the download name and update check to the Loader tag.
     // The original Fabric runtime retains its own version and byte identity.
     bool isRecovery() const;
@@ -97,6 +105,7 @@ struct InstalledRuntime {
     bool present = false;
     bool verified = false;
     bool canRollback = false;
+    Edition edition = Edition::Client;
     std::string message;
 };
 

@@ -32,7 +32,7 @@
 namespace dash {
 
 bool Release::isRecovery() const {
-    return version == "1.0.42" && sequence == 43 && runtime.size == 52372300
+    return edition == Edition::Client && version == "1.0.42" && sequence == 43 && runtime.size == 52372300
         && runtime.sha256 == "59982878600f87d3eaa65207f2f6333350ea95256ae58d0f7df6eac651af10ed";
 }
 
@@ -592,7 +592,15 @@ void verifySignature(const std::string& body, const std::string& envelope, const
     if (status < 0) throw CoreError("Release signature verification failed.");
 }
 
-Artifact parseArtifact(const Json& value, const std::string& version) {
+std::string tagPrefix(Edition edition) {
+    return edition == Edition::Visuals ? "visuals-v" : "v";
+}
+
+std::string assetBase(Edition edition, const std::string& version) {
+    return "https://github.com/" + std::string(Repository) + "/releases/download/" + tagPrefix(edition) + version + "/";
+}
+
+Artifact parseArtifact(const Json& value, const std::string& version, Edition edition) {
     fields(value, {"role", "file", "url", "sha256", "size", "optional"});
     Artifact artifact;
     artifact.role = textField(value, "role", 24);
@@ -613,8 +621,8 @@ Artifact parseArtifact(const Json& value, const std::string& version) {
         || std::regex_match(stem, std::regex(R"((COM|LPT)[1-9])"))) throw CoreError("Invalid artifact filename.");
     parseUrl(artifact.url);
     if (artifact.role == "runtime") {
-        auto file = "dash-client-" + version + ".jar";
-        auto url = "https://github.com/" + std::string(Repository) + "/releases/download/v" + version + "/" + file;
+        auto file = (edition == Edition::Visuals ? "dash-visuals-" : "dash-client-") + version + ".jar";
+        auto url = assetBase(edition, version) + file;
         if (artifact.file != file || artifact.url != url || artifact.optional) throw CoreError("Runtime identity does not match its release.");
     } else if (artifact.role != "fabric-api" && artifact.role != "sodium") {
         throw CoreError("Unknown dependency role.");
@@ -628,7 +636,7 @@ std::string roleModId(const std::string& role) {
 }
 
 std::uint64_t pinnedSequence(const AppPaths& paths) {
-    auto saved = readOrEmpty(paths.root / L"trusted-release-state.json");
+    auto saved = readOrEmpty(paths.pin());
     if (saved.empty()) return 0;
     fields(saved, {"schema", "sequence", "version", "manifestSha256"});
     if (integerField(saved, "schema", 1) != 1 || !validHash(textField(saved, "manifestSha256", 64)))
@@ -686,11 +694,15 @@ bool availableExclusive(const fs::path& path) {
 
 } // namespace
 
-AppPaths AppPaths::under(const fs::path& path) {
+AppPaths AppPaths::under(const fs::path& path, Edition edition) {
     auto root = winpath::absolute(path);
     if (root == root.root_path()) throw CoreError("DashClient data directory cannot be a drive root.");
     noReparse(root);
-    return {root, root / L"downloads", root / L"cache", root / L"staging", root / L"backups", root / L"logs", root / L"manifests"};
+    // Both executables manage the same installation journal, lock, instance selection
+    // and rollback files. Release pins, downloads and immutable caches are independent.
+    auto channel = edition == Edition::Visuals ? root / L"visuals" : root;
+    return {root, channel / L"downloads", channel / L"cache", channel / L"staging", root / L"backups",
+            channel / L"logs", channel / L"manifests", edition};
 }
 
 Core::Core(AppPaths paths, TrustStore trustedKeys, ProgressCallback progress, Cancellation cancellation)
@@ -772,16 +784,23 @@ void Core::saveSettings(const Settings& settings) {
 }
 
 Release Core::verifyRelease(const std::string& manifestBytes, const std::string& signatureBytes) const {
-    return verifyReleaseImpl(manifestBytes, signatureBytes, false);
+    auto release = verifyReleaseImpl(manifestBytes, signatureBytes, false);
+    // Only the journal reader may validate the opposite edition, never the update path.
+    if (release.edition != paths_.edition) throw CoreError("Signed release belongs to the other Dash edition.");
+    return release;
 }
 
 Release Core::verifyReleaseImpl(const std::string& manifestBytes, const std::string& signatureBytes, bool allowExpired) const {
     if (manifestBytes.size() > MetadataLimit) throw CoreError("Manifest exceeds its size limit.");
     verifySignature(manifestBytes, signatureBytes, trustedKeys_);
     auto manifest = parseJson(manifestBytes);
-    fields(manifest, {"schema", "version", "releaseSequence", "publishedAt", "expiresAt", "sourceCommit", "requirements", "runtime", "dependencies"});
+    fields(manifest, {"schema", "version", "releaseSequence", "publishedAt", "expiresAt", "sourceCommit", "requirements", "runtime", "dependencies", "edition"});
     if (integerField(manifest, "schema", 1) != 1) throw CoreError("Unsupported release manifest.");
     Release release;
+    if (manifest.contains("edition")) {
+        if (textField(manifest, "edition", 16) != "visuals") throw CoreError("Invalid signed edition.");
+        release.edition = Edition::Visuals;
+    }
     release.version = textField(manifest, "version", 32);
     versionParts(release.version);
     release.sequence = integerField(manifest, "releaseSequence", UINT64_MAX);
@@ -798,13 +817,13 @@ Release Core::verifyReleaseImpl(const std::string& manifestBytes, const std::str
         textField(requirements, "architecture", 8)};
     if (release.requirements.javaMin < 8 || release.requirements.javaMax < release.requirements.javaMin
         || release.requirements.architecture != "x64") throw CoreError("Invalid Java compatibility requirements.");
-    release.runtime = parseArtifact(manifest.at("runtime"), release.version);
+    release.runtime = parseArtifact(manifest.at("runtime"), release.version, release.edition);
     if (release.runtime.role != "runtime") throw CoreError("Missing runtime artifact.");
     std::set<std::string> roles{"runtime"}, filenames{release.runtime.file};
     if (manifest.contains("dependencies")) {
         if (!manifest["dependencies"].is_array() || manifest["dependencies"].size() > 8) throw CoreError("Invalid dependency list.");
         for (const auto& item : manifest["dependencies"]) {
-            auto artifact = parseArtifact(item, release.version);
+            auto artifact = parseArtifact(item, release.version, release.edition);
             if (!roles.insert(artifact.role).second || !filenames.insert(artifact.file).second) throw CoreError("Duplicate release artifact.");
             release.dependencies.push_back(std::move(artifact));
         }
@@ -826,22 +845,22 @@ Artifact Core::verifyLoaderManifest(const Release& input, const std::string& bod
     const auto manifest = parseJson(body, 16384);
     fields(manifest, {"schema", "product", "version", "releaseSequence", "runtimeManifestSha256",
                       "architecture", "file", "size", "sha256"});
+    std::string product = release.edition == Edition::Visuals ? "DashVisualsLoader" : "DashClientLoader";
     if (integerField(manifest, "schema", 1) != 1 ||
-        textField(manifest, "product", 64) != "DashClientLoader" ||
+        textField(manifest, "product", 64) != product ||
         textField(manifest, "version", 32) != release.version ||
         integerField(manifest, "releaseSequence", UINT64_MAX) != release.sequence ||
         textField(manifest, "runtimeManifestSha256", 64) != release.manifestSha256 ||
         textField(manifest, "architecture", 8) != "x64" ||
-        textField(manifest, "file", 64) != "DashClientLoader.exe")
+        textField(manifest, "file", 64) != product + ".exe")
         throw CoreError("The signed Loader does not match this Runtime release.");
     Artifact artifact;
     artifact.role = "loader";
-    artifact.file = "DashClientLoader.exe";
+    artifact.file = product + ".exe";
     artifact.size = integerField(manifest, "size", 64ULL * 1024 * 1024);
     artifact.sha256 = textField(manifest, "sha256", 64);
     if (!artifact.size || !validHash(artifact.sha256)) throw CoreError("Invalid signed Loader artifact.");
-    artifact.url = "https://github.com/" + std::string(Repository) + "/releases/download/v"
-        + release.version + "/" + artifact.file;
+    artifact.url = assetBase(release.edition, release.version) + artifact.file;
     return artifact;
 }
 
@@ -851,13 +870,13 @@ std::optional<LoaderUpdate> Core::fetchLoaderUpdate(const Release& input, const 
     if (versionParts(release.version) <= versionParts(runningVersion)) return std::nullopt;
     // discoverLatest pinned the authenticated Runtime first. Refuse to mix two
     // releases if another Loader has advanced the local update state meanwhile.
-    auto pin = readOrEmpty(paths_.root / L"trusted-release-state.json");
+    auto pin = readOrEmpty(paths_.pin());
     if (release.sequence != pinnedSequence(paths_) ||
         textField(pin, "manifestSha256", 64) != release.manifestSha256)
         throw CoreError("The active release changed. Please check again.");
     checkCancelled();
     report("loader", "Перевіряю підпис DashClient Loader " + release.version + ".");
-    const auto base = "https://github.com/" + std::string(Repository) + "/releases/download/v" + release.version + "/";
+    const auto base = assetBase(release.edition, release.version);
     auto body = getBytes(base + "dash-loader.json", 16384);
     checkCancelled();
     auto signature = getBytes(base + "dash-loader.sig.json", 8192);
@@ -875,7 +894,26 @@ Release Core::discoverLatest() {
     report("checking", "Checking the latest signed DashClient release.");
     Json metadata;
     std::string tag;
-    try {
+    if (paths_.edition == Edition::Visuals) {
+        // Visuals releases are never Latest. Only consider stable visuals-v* tags.
+        constexpr std::size_t pageLimit = 2 * 1024 * 1024;
+        for (unsigned page = 1; page <= 10 && tag.empty(); ++page) {
+            checkCancelled();
+            auto list = parseJson(getBytes("https://api.github.com/repos/" + std::string(Repository)
+                + "/releases?per_page=10&page=" + std::to_string(page), pageLimit), pageLimit);
+            if (!list.is_array()) throw CoreError("Invalid GitHub release list.");
+            for (const auto& item : list) {
+                if (!item.is_object() || item.value("draft", true) || item.value("prerelease", true)) continue;
+                const auto name = item.value("tag_name", "");
+                if (!name.starts_with(tagPrefix(Edition::Visuals))) continue;
+                tag = name;
+                metadata = item;
+                break;
+            }
+            if (list.size() < 10) break;
+        }
+        if (tag.empty()) throw CoreError("No stable DashVisuals release is available.");
+    } else try {
         metadata = parseJson(getBytes(ReleaseApi, MetadataLimit));
         if (!metadata.is_object() || metadata.value("draft", true) || metadata.value("prerelease", true))
             throw CoreError("No stable DashClient release is available.");
@@ -890,8 +928,9 @@ Release Core::discoverLatest() {
         tag = page.finalUrl.substr(prefix.size());
         metadata = nullptr;
     }
-    if (tag.size() < 2 || tag.front() != 'v') throw CoreError("Invalid GitHub release tag.");
-    std::string version = tag.substr(1);
+    const auto prefix = tagPrefix(paths_.edition);
+    if (!tag.starts_with(prefix)) throw CoreError("Invalid GitHub release tag.");
+    std::string version = tag.substr(prefix.size());
     versionParts(version);
     std::string base = "https://github.com/" + std::string(Repository) + "/releases/download/" + tag + "/";
     Json assets = metadata.is_null() ? Json::array() : metadata.at("assets");
@@ -940,14 +979,14 @@ Release Core::readSignedBundle(const fs::path& directory, const std::string& loa
 }
 
 void Core::rememberRelease(const Release& release) {
-    auto previous = readOrEmpty(paths_.root / L"trusted-release-state.json");
+    auto previous = readOrEmpty(paths_.pin());
     if (release.sequence < pinnedSequence(paths_)) throw CoreError("Rejected an older release manifest.");
     if (!previous.empty() && release.sequence == previous.at("sequence").get<std::uint64_t>()
         && release.manifestSha256 != previous.at("manifestSha256").get<std::string>())
         throw CoreError("A release sequence was reused with different metadata.");
     writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".json"), release.manifestBytes);
     writeAtomic(paths_.manifests / (wide(release.manifestSha256) + L".sig.json"), release.signatureBytes);
-    writeAtomic(paths_.root / L"trusted-release-state.json", Json{{"schema", 1}, {"sequence", release.sequence},
+    writeAtomic(paths_.pin(), Json{{"schema", 1}, {"sequence", release.sequence},
         {"version", release.version}, {"manifestSha256", release.manifestSha256}}.dump(2));
     log(paths_, "verified signed release " + release.version);
 }
@@ -1030,6 +1069,13 @@ std::string Core::inspectJar(const fs::path& path, const std::string& expectedMo
         if (textField(metadata, "id", 100) != expectedModId) throw CoreError("JAR module ID does not match the signed artifact.");
         std::string version = textField(metadata, "version", 100);
         if (!expectedVersion.empty() && version != expectedVersion) throw CoreError("JAR version does not match the signed release.");
+        if (release && expectedModId == "dash-client") {
+            const bool visuals = metadata.contains("custom") && metadata["custom"].is_object()
+                && metadata["custom"].contains("dash:edition");
+            if ((visuals && metadata["custom"]["dash:edition"] != "visuals") ||
+                visuals != (release->edition == Edition::Visuals))
+                throw CoreError("Fabric edition does not match the signed manifest.");
+        }
         if (release) validateDependencies(metadata, expectedModId, *release);
         mz_zip_reader_end(&archive);
         fclose(input);
@@ -1440,6 +1486,7 @@ std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& s
     auto record = loadInstallation(paths_, instance);
     requireAvailable(record, instance);
     auto release = verifyReleaseImpl(input.manifestBytes, input.signatureBytes, true);
+    if (release.edition != paths_.edition) throw CoreError("Cannot launch a different edition.");
     validateStoredShape(record.at("current"), release);
     const auto& control = record.at("control");
     validateGrant(control.at("grant"), release);
@@ -1644,6 +1691,7 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
             throw CoreError("Duplicate Fabric mod " + roleModId(a.role) + " in the selected instance. Keep only one copy.");
         }
     }
+    result.edition = release.edition;
     result.version = release.runtimeVersion();
     result.sha256 = release.runtime.sha256;
     result.verified = true;
@@ -1662,7 +1710,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
     auto release = verifyRelease(input.manifestBytes, input.signatureBytes);
     if (release.manifestSha256 != input.manifestSha256 || release.sequence < pinnedSequence(paths_))
         throw CoreError("A stale or modified release was rejected.");
-    auto trustedState = readOrEmpty(paths_.root / L"trusted-release-state.json");
+    auto trustedState = readOrEmpty(paths_.pin());
     if (!trustedState.empty() && release.sequence == trustedState.at("sequence").get<std::uint64_t>()
         && release.manifestSha256 != trustedState.at("manifestSha256").get<std::string>())
         throw CoreError("A release sequence was reused with different metadata.");
@@ -1728,6 +1776,18 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             validateStoredShape(old, previousRelease);
             try { validateStoredFiles(instance, old, previousRelease); oldUsable = true; }
             catch (const CoreError&) { oldUsable = false; }
+            if (previousRelease.edition != release.edition) {
+                if (!oldUsable) throw CoreError("Cannot switch editions. Verify the current installation first: "
+                    + utf8((instance / L"mods" / L"dash-client.jar").native()));
+                if (record.contains("control")) {
+                    const auto path = ownedPath(instance / L"mods", L"dash-client.jar");
+                    WinHandle active(CreateFileW(winpath::io(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                    if (active.value == INVALID_HANDLE_VALUE ||
+                        fileIdentity(active.value, path) != record.at("control").at("identity"))
+                        throw CoreError("Cannot switch editions. Runtime identity changed: " + utf8(path.native()));
+                }
+            }
             InstalledRuntime source;
             source.verified = oldUsable;
             source.version = previousRelease.runtimeVersion();

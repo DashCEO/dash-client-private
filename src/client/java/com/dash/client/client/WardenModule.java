@@ -21,23 +21,22 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.HitResult;
 import org.slf4j.Logger;
 
 /** Manually started, tick-driven container workflow. World access always stays on the client thread. */
 public final class WardenModule {
-    public enum State { Idle, Searching, Moving, Looting, Completed, Error }
+    public enum State { Idle, Searching, Exploring, Moving, Looting, WaitingSpawn, Completed, Error }
 
     public static final int SEARCH_RADIUS = 128;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final long SEARCH_GRACE_NANOS = 8_000_000_000L;
     private static final long RESCAN_INTERVAL_NANOS = 500_000_000L;
     private static final long OPEN_ALIGNMENT_TIMEOUT_NANOS = 5_000_000_000L;
-    private static final double SAFE_CHEST_REACH = 3.5;
+    private static final long SPAWN_DELAY_NANOS = 31_000_000_000L;
+    static final double SAFE_CHEST_REACH = 3.5;
     private static volatile State state = State.Idle;
     private static volatile String detail = "Ready for a manual start";
     private static boolean registered;
@@ -47,6 +46,12 @@ public final class WardenModule {
     private static WardenNavigator navigator;
     private static WardenContainerOps containers;
     private static WardenChestScanner scanner;
+    private static WardenPatrol patrol;
+    private static int rounds;
+    // Failed approaches may become reachable on a later tour. Empty containers cannot
+    // be inferred from a failed route, a missing chunk or an unconfirmed transaction.
+    private static final Set<BlockPos> deferred = new HashSet<>();
+    private static final Set<BlockPos> emptiedHalves = new HashSet<>();
     private static final Set<BlockPos> processed = new HashSet<>();
     private static final Set<BlockPos> discovered = new HashSet<>();
     private record Candidate(BlockPos key, BlockPos other) {
@@ -66,6 +71,7 @@ public final class WardenModule {
     private static int skipped;
     private static int looted;
     private static BlockPos target;
+    private static Vec3 aimPoint;
     private static boolean opening;
     private static boolean preparingOpen;
     private static long openAlignmentDeadline;
@@ -75,7 +81,9 @@ public final class WardenModule {
     private static List<BlockPos> requested = List.of();
     private static BlockPos targetKey;
     private static boolean retriedApproach;
-    private static int processedAtScan;
+    private static long lastOpenNanos;
+    private static String spawnReason;
+    private static int remainingSeconds;
 
     private WardenModule() {}
 
@@ -97,10 +105,11 @@ public final class WardenModule {
     public static int processedCount() { return processed.size(); }
     public static int skippedCount() { return skipped; }
     public static int lootedCount() { return looted; }
+    public static int completedRounds() { return rounds; }
     public static int foundCount() { return seen.size(); }
     public static boolean isRunning() {
         return switch (state) {
-            case Searching, Moving, Looting -> true;
+            case Searching, Exploring, Moving, Looting, WaitingSpawn -> true;
             default -> false;
         };
     }
@@ -119,7 +128,12 @@ public final class WardenModule {
     }
 
     public static void start(Minecraft client) {
-        if (!client.isSameThread()) { client.execute(() -> start(client)); return; }
+        start(client, SEARCH_RADIUS);
+    }
+
+    static void start(Minecraft client, int explorationRadius) {
+        if (explorationRadius < 4 || explorationRadius > SEARCH_RADIUS) throw new IllegalArgumentException("Invalid patrol radius");
+        if (!client.isSameThread()) { client.execute(() -> start(client, explorationRadius)); return; }
         if (isRunning()) return;
         if (SaveMode.isPaused() || client.player == null || client.level == null || client.gameMode == null
                 || client.getConnection() == null || !client.player.isAlive() || client.player.isSpectator()) {
@@ -138,7 +152,7 @@ public final class WardenModule {
         discovered.clear();
         candidates.clear();
         seen.clear();
-        skipped = looted = 0;
+        skipped = looted = rounds = 0;
         loadedChunks = unavailableChunks = scanPasses = 0;
         runLevel = client.level;
         runPlayer = client.player;
@@ -150,6 +164,7 @@ public final class WardenModule {
         preparingOpen = opening = transferring = false;
         runSettings = WardenSettings.current();
         requested = runSettings.targets();
+        if (requested.isEmpty()) patrol = new WardenPatrol(origin, explorationRadius);
         DashClientClient.cancelAimInput();
         beginSearch(client);
         LOGGER.info("Warden started at {} in {} with radius {}", origin, runLevel.dimension().identifier(), SEARCH_RADIUS);
@@ -184,12 +199,17 @@ public final class WardenModule {
                 stop(client);
                 return;
             }
+            if (state == State.WaitingSpawn) {
+                tickSpawn(client);
+                return;
+            }
             if (state != State.Looting && !WardenContainerOps.hasFreeSlot(client.player)) {
                 returnToSpawn(client, "Inventory full");
                 return;
             }
             switch (state) {
                 case Searching -> tickSearch(client);
+                case Exploring -> tickExploring(client);
                 case Moving -> tickMoving(client);
                 case Looting -> tickLooting(client);
                 default -> { }
@@ -205,7 +225,6 @@ public final class WardenModule {
         discovered.clear();
         nextScanAt = 0;
         scanResultsConsumed = false;
-        processedAtScan = processed.size();
         searchDeadline = System.nanoTime() + SEARCH_GRACE_NANOS;
         if (requested.isEmpty()) scanner.begin(client, origin, SEARCH_RADIUS);
         transition(State.Searching, "Scanning chest blocks within 128 blocks");
@@ -222,26 +241,61 @@ public final class WardenModule {
             chooseNext(client);
             return;
         }
-        boolean complete = !requested.isEmpty() || scanner.tick(client);
-        loadedChunks = scanner.loadedChunkCount();
-        unavailableChunks = scanner.pendingChunkCount();
-        if (!complete) {
+        if (!collectCandidates(client)) {
             detail = "Scanning chest blocks: " + scanner.discoveredCount() + " found, "
                     + loadedChunks + " loaded chunks";
             return;
         }
+        chooseNext(client);
+    }
+
+    private static boolean collectCandidates(Minecraft client) {
+        boolean complete = !requested.isEmpty() || scanner.tick(client);
+        loadedChunks = scanner.loadedChunkCount();
+        unavailableChunks = scanner.pendingChunkCount();
+        if (!complete) return false;
         for (BlockPos pos : requested.isEmpty() ? scanner.positions() : requested) {
             if (pos.distToCenterSqr(origin) > SEARCH_RADIUS * SEARCH_RADIUS || client.level.isOutsideBuildHeight(pos)
                     || !client.level.hasChunkAt(pos) || !(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)) continue;
             BlockPos key = chestKey(client, pos);
             seen.add(key);
-            if (!processed.contains(key) && discovered.add(key)) candidates.add(new Candidate(key, pairedHalf(client, key)));
+            BlockPos other = pairedHalf(client, key);
+            if (!processed.contains(key) && !emptiedHalves.contains(key) && !emptiedHalves.contains(other)
+                    && !deferred.contains(key) && discovered.add(key)) candidates.add(new Candidate(key, other));
         }
         scanPasses++;
         scanResultsConsumed = true;
-        LOGGER.info("Warden scan pass {}: {} chest(s), {} loaded chunks, {} unavailable chunks",
-                scanPasses, seen.size(), loadedChunks, unavailableChunks);
-        chooseNext(client);
+        if (scanPasses == 1 || !candidates.isEmpty()) {
+            LOGGER.info("Warden scan pass {}: {} new target(s), {} loaded chunks, {} unavailable chunks",
+                    scanPasses, candidates.size(), loadedChunks, unavailableChunks);
+        }
+        return true;
+    }
+
+    private static void tickExploring(Minecraft client) {
+        // Reuse the same scanner across ticks, including while a walking route is in progress.
+        if (scanResultsConsumed && System.nanoTime() >= nextScanAt) {
+            discovered.clear();
+            scanner.begin(client, origin, SEARCH_RADIUS);
+            scanResultsConsumed = false;
+        }
+        if (!scanResultsConsumed && collectCandidates(client)) {
+            nextScanAt = System.nanoTime() + RESCAN_INTERVAL_NANOS;
+            if (!candidates.isEmpty()) {
+                navigator.stop(client);
+                patrol.interrupt();
+                chooseNext(client);
+                return;
+            }
+        }
+        if (patrol.tick(client, navigator)) {
+            rounds++;
+            deferred.clear();
+            nextScanAt = 0;
+        }
+        detail = "Patrol " + (rounds + 1) + " · " + looted
+                + (runSettings.mode() == WardenSettings.Mode.COUNT ? "/" + runSettings.limit() : "")
+                + " emptied · " + loadedChunks + " chunks loaded · " + unavailableChunks + " unavailable";
     }
 
     private static void chooseNext(Minecraft client) {
@@ -259,9 +313,11 @@ public final class WardenModule {
             BlockPos pos = candidates.get(nearest).key();
             Candidate last = candidates.removeLast();
             if (nearest < candidates.size()) candidates.set(nearest, last);
-            if (!client.level.hasChunkAt(pos) || !(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)
-                    || processed.contains(chestKey(client, pos))) continue;
-            targetKey = target = pos;
+            if (!client.level.hasChunkAt(pos) || !(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)) continue;
+            BlockPos key = chestKey(client, pos);
+            if (processed.contains(key) || deferred.contains(key) || emptiedHalves.contains(key)
+                    || emptiedHalves.contains(pairedHalf(client, key))) continue;
+            targetKey = target = key;
             retriedApproach = false;
             approaches.clear();
             if (ChestBlock.isChestBlockedAt(client.level, pos) || ChestBlock.isChestBlockedAt(client.level, pairedHalf(client, pos))) {
@@ -279,10 +335,11 @@ public final class WardenModule {
             transition(State.Searching, "Checking the next loaded chests");
             return;
         }
-        if (processed.size() > processedAtScan) {
-            // A route can load more chunks. Take another pass, excluding all visited containers.
-            beginSearch(client);
-        } else if (looted > 0 || processed.size() > skipped) {
+        if (patrol != null) {
+            targetKey = target = null;
+            nextScanAt = System.nanoTime() + RESCAN_INTERVAL_NANOS;
+            transition(State.Exploring, "Searching the starting area for new chests");
+        } else if (!processed.isEmpty()) {
             finish(client, "No more reachable chests · emptied " + looted + " · skipped " + skipped);
         } else if (!seen.isEmpty()) {
             fail(client, "Found " + seen.size() + " chest(s), but none could be opened/reached; skipped "
@@ -306,7 +363,7 @@ public final class WardenModule {
             double standingY = WardenNavigator.standingY(client, pos);
             if (!Double.isFinite(standingY)) continue;
             Vec3 eye = new Vec3(pos.getX() + .5, standingY + client.player.getEyeHeight(), pos.getZ() + .5);
-            if (canOpenFrom(client, eye, chest)) approaches.add(pos);
+            if (WardenContainerOps.visibleHit(client, eye, chest) != null) approaches.add(pos);
         }
     }
 
@@ -318,7 +375,7 @@ public final class WardenModule {
         if (approaches.isEmpty()) return false;
         var goals = new ArrayList<>(approaches);
         goals.sort(Comparator.comparingDouble(pos -> pos.distToCenterSqr(client.player.position())));
-        navigator.startAny(client, goals);
+        navigator.startAny(client, goals, origin, SEARCH_RADIUS);
         approaches.clear();
         transition(State.Moving, "Moving to chest " + coordinates(target));
         return true;
@@ -326,18 +383,15 @@ public final class WardenModule {
 
     private static boolean selectVisibleHalf(Minecraft client) {
         Vec3 eye = client.player.getEyePosition();
-        if (canOpenFrom(client, eye, targetKey)) { target = targetKey; return true; }
-        BlockPos other = pairedHalf(client, targetKey);
-        if (!targetKey.equals(other) && canOpenFrom(client, eye, other)) { target = other; return true; }
-        return false;
-    }
-
-    private static boolean canOpenFrom(Minecraft client, Vec3 eye, BlockPos chest) {
-        double reach = Math.min(SAFE_CHEST_REACH, client.player.blockInteractionRange());
-        if (eye.distanceToSqr(Vec3.atCenterOf(chest)) > reach * reach) return false;
-        var hit = client.level.clip(new ClipContext(eye, Vec3.atCenterOf(chest), ClipContext.Block.OUTLINE,
-                ClipContext.Fluid.NONE, client.player));
-        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(chest);
+        var hit = WardenContainerOps.visibleHit(client, eye, targetKey);
+        if (hit == null) {
+            BlockPos other = pairedHalf(client, targetKey);
+            if (!targetKey.equals(other)) hit = WardenContainerOps.visibleHit(client, eye, other);
+        }
+        if (hit == null) return false;
+        target = hit.getBlockPos();
+        aimPoint = hit.getLocation();
+        return true;
     }
 
     private static void tickMoving(Minecraft client) {
@@ -388,7 +442,7 @@ public final class WardenModule {
             } else retriedApproach = true;
             return;
         }
-        Vec3 direction = Vec3.atCenterOf(target).subtract(client.player.getEyePosition());
+        Vec3 direction = aimPoint.subtract(client.player.getEyePosition());
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
         float desiredPitch = (float) -Math.toDegrees(Math.atan2(direction.y,
                 Math.sqrt(direction.x * direction.x + direction.z * direction.z)));
@@ -420,12 +474,16 @@ public final class WardenModule {
             skip(client, containers.error());
             chooseNext(client);
         } else if (opening && result == WardenContainerOps.Result.OPENED) {
+            // Use the actual menu opening, even if its contents arrived several ticks later.
+            lastOpenNanos = containers.openedAtNanos();
             opening = false;
             transferring = containers.beginTransfer(client, WardenContainerOps.Direction.TAKE);
             if (!transferring) { skip(client, containers.error()); chooseNext(client); }
             else transition(State.Looting, "Taking items from " + coordinates(target));
         } else if (transferring && result == WardenContainerOps.Result.EMPTY) {
             processed.add(targetKey);
+            emptiedHalves.add(targetKey);
+            emptiedHalves.add(pairedHalf(client, targetKey));
             if (containers.tookItems()) looted++;
             containers.close(client);
             opening = transferring = false;
@@ -439,7 +497,7 @@ public final class WardenModule {
     }
 
     private static void skip(Minecraft client, String reason) {
-        if (targetKey != null) processed.add(targetKey);
+        if (targetKey != null) deferred.add(targetKey);
         skipped++;
         preparingOpen = opening = transferring = false;
         if (navigator != null) navigator.stop(client);
@@ -467,9 +525,31 @@ public final class WardenModule {
     }
 
     private static void returnToSpawn(Minecraft client, String reason) {
-        if (!isRunning()) return;
+        if (!isRunning() || state == State.WaitingSpawn) return;
+        // Stop collecting immediately. Keep the session identity so a disconnect, world
+        // change, Pause or manual stop cancels the pending command on the client thread.
+        releaseCollection(client);
+        spawnReason = reason;
+        tickSpawn(client);
+    }
+
+    private static void tickSpawn(Minecraft client) {
+        long remaining = lastOpenNanos == 0 ? 0 : SPAWN_DELAY_NANOS - (System.nanoTime() - lastOpenNanos);
+        if (remaining > 0) {
+            int seconds = (int) ((remaining + 999_999_999L) / 1_000_000_000L);
+            if (seconds != remainingSeconds) {
+                remainingSeconds = seconds;
+                String status = spawnReason + " · /spawn in " + seconds + " s";
+                if (state != State.WaitingSpawn) {
+                    transition(State.WaitingSpawn, status);
+                    message(client, status);
+                } else detail = status;
+            }
+            return;
+        }
+        String reason = spawnReason;
         var connection = client.getConnection();
-        // Release the menu, movement keys and all tick ownership before dispatch.
+        // Clear the pending action before dispatch, including if sendCommand fails.
         cleanup(client);
         if (connection == null || connection != client.getConnection() || !connection.getConnection().isConnected()) {
             reject(client, "Disconnected before /spawn");
@@ -498,15 +578,26 @@ public final class WardenModule {
     }
 
     private static void cleanup(Minecraft client) {
+        releaseCollection(client);
+        runPlayer = null;
+        runLevel = null;
+        lastOpenNanos = 0;
+        spawnReason = null;
+        remainingSeconds = 0;
+    }
+
+    private static void releaseCollection(Minecraft client) {
         if (navigator != null) { navigator.stop(client); navigator.close(); navigator = null; }
         if (containers != null) { containers.reset(client); containers = null; }
         if (scanner != null) { scanner.reset(); scanner = null; }
-        runPlayer = null;
-        runLevel = null;
+        patrol = null;
+        deferred.clear();
+        emptiedHalves.clear();
         runSettings = null;
         origin = null;
         requested = List.of();
         targetKey = target = null;
+        aimPoint = null;
         candidates.clear();
         discovered.clear();
         preparingOpen = opening = transferring = false;

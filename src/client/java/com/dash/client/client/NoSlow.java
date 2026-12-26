@@ -1,5 +1,7 @@
 package com.dash.client.client;
 
+import static com.dash.client.client.DashLanguage.text;
+
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -55,6 +57,9 @@ public final class NoSlow {
 
     private static Settings settings = new Settings(false, true, true, true);
     private static boolean registered;
+    private enum Feedback { READY, APPLIED, CROUCH, FILTERED, HAND_CHANGED, NO_PENALTY }
+    private static Feedback last = Feedback.READY;
+    private static int lastTick;
     private static CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
 
     private NoSlow() {}
@@ -111,6 +116,7 @@ public final class NoSlow {
         next.writeOptions(values, "");
         var path = config();
         settings = next;
+        resetFeedback();
         writes = writes.thenRunAsync(() -> {
             try {
                 InventoryBindSupport.save(path, values, "Dash Client No Slow");
@@ -125,17 +131,54 @@ public final class NoSlow {
     }
 
     public static boolean allowed(Minecraft client) {
-        return client != null && !SaveMode.isPaused() && NoSlowPermission.allowed(client);
+        return !SaveMode.isPaused() && NoSlowPermission.access(client).allowed();
+    }
+
+    static void resetFeedback() { last = Feedback.READY; }
+
+    /** The switch stores the preference. Explain the effective state separately, in the module panel only. */
+    static String description() {
+        if (!settings.enabled()) return text("Вимкнено. Зберігає швидкість ходьби під час використання предметів.",
+                "Выключено. Сохраняет скорость ходьбы при использовании предметов.",
+                "Off. Maintains walking speed while using items.");
+        if (SaveMode.isPaused()) return text("Dash на паузі", "Dash на паузе", "Dash is paused");
+        Minecraft client = Minecraft.getInstance();
+        var access = NoSlowPermission.access(client);
+        if (access == NoSlowPermission.Access.NO_WORLD) return text("Поза грою", "Вне игры", "Not in a world");
+        if (access == NoSlowPermission.Access.LAN) return text("LAN. Активно лише для власника без гостей.",
+                "LAN. Работает только у хозяина без гостей.", "LAN. Only active for a host playing alone.");
+        if (access == NoSlowPermission.Access.REMOTE_DENIED) return text("Неактивно. Немає дозволу сервера.",
+                "Неактивно. Нет разрешения сервера.", "Inactive. Server permission not received.");
+        if (!settings.eating() && !settings.drinking() && !settings.usingItems()) {
+            return text("Вибери тип предмета", "Выбери тип предмета", "Select an item type");
+        }
+        int age = client.player.tickCount - lastTick;
+        return switch (age >= 0 && age < 200 ? last : Feedback.READY) {
+            case READY -> text("Готово до використання", "Готово к использованию", "Ready for item use");
+            case APPLIED -> text("Уповільнення від предмета знято", "Замедление от предмета снято", "Item slowdown removed");
+            case CROUCH -> text("Предмет не гальмує. Діє присідання або повзання.",
+                    "Предмет не замедляет. Активно приседание или ползание.", "Item slowdown removed. Crouching or crawling.");
+            case FILTERED -> text("Цей тип предметів вимкнено", "Этот тип предметов выключен", "This item type is disabled");
+            case HAND_CHANGED -> text("Предмет у руці змінився", "Предмет в руке изменился", "Held item changed");
+            case NO_PENALTY -> text("Предмет не сповільнює рух", "Предмет не замедляет движение", "Item has no slowdown");
+        };
     }
 
     public static float itemUseFactor(LocalPlayer player, float original) {
         if (!settings.enabled() || player == null || !player.isUsingItem() || player.isPassenger()
                 || !player.isAlive() || player.isSpectator()) return original;
         Minecraft client = Minecraft.getInstance();
-        if (client == null || client.player != player || player.level() != client.level) return original;
+        if (client == null || client.player != player || player.level() != client.level || !allowed(client)) return original;
+        lastTick = player.tickCount;
         var active = player.getUseItem();
         if (active.isEmpty() || !ItemStack.isSameItemSameComponents(active,
-                player.getItemInHand(player.getUsedItemHand()))) return original;
-        return settings.multiplier(active.getUseAnimation(), active.has(DataComponents.FOOD), original, allowed(client));
+                player.getItemInHand(player.getUsedItemHand()))) {
+            last = Feedback.HAND_CHANGED;
+            return original;
+        }
+        float applied = settings.multiplier(active.getUseAnimation(), active.has(DataComponents.FOOD), original, true);
+        if (applied != original) last = player.isMovingSlowly() ? Feedback.CROUCH : Feedback.APPLIED;
+        else last = original >= 1F ? Feedback.NO_PENALTY : Feedback.FILTERED;
+        return applied;
     }
 }

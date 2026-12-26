@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.loader.api.FabricLoader;
@@ -14,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -40,12 +42,27 @@ import net.minecraft.world.phys.Vec3;
 public final class WardenUseSmoke implements ClientModInitializer {
     private static final String ID = "WARDEN_USE ";
     private final UseMovementChecks movement = new UseMovementChecks();
-    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+    private final UseWalkingChecks walking = new UseWalkingChecks();
+    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(11);
+    // Independent observations of the menu opening on the client and command receipt on the server.
+    private static final long EXPECTED_DELAY = TimeUnit.SECONDS.toNanos(31);
+    private long openedAt;
+    private volatile long receivedAt;
+    private boolean sawWaiting;
     private volatile int commands;
     private final List<BlockPos> opens = new java.util.concurrent.CopyOnWriteArrayList<>();
     private boolean requested, done;
-    private int phase, ticks;
+    private int phase = Boolean.getBoolean("dash.cancelOnly") ? 24 : -1, ticks;
+    private int previousCommands;
     private BlockPos origin, empty, near, far, spare;
+    private final WardenChestScanner boundaryScan = new WardenChestScanner();
+    private BlockPos scanCenter;
+    private static final List<Integer> DISTANCES = List.of(12, 34, 127, 128, 129);
+    private static final int PATROL_RADIUS = 12;
+    private Vec3 stoppedAt, forward;
+    private List<BlockPos> early, late;
+    private BlockPos dry;
+    private int rounds, visitedSectors;
 
     @Override public void onInitializeClient() {
         check(System.getProperty("dash.wardenUse.test") != null, "Isolated directory required");
@@ -54,8 +71,15 @@ public final class WardenUseSmoke implements ClientModInitializer {
                 opens.add(hit.getBlockPos());
             return InteractionResult.PASS;
         });
+        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof ContainerScreen) openedAt = System.nanoTime();
+        });
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
-                dispatcher.register(Commands.literal("spawn").executes(context -> { commands++; return 1; })));
+                dispatcher.register(Commands.literal("spawn").executes(context -> {
+                    receivedAt = System.nanoTime();
+                    commands++;
+                    return 1;
+                })));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -87,10 +111,20 @@ public final class WardenUseSmoke implements ClientModInitializer {
             ticks++;
             if (ticks % 100 == 0) System.out.println(ID + phase + " " + ticks + " " + client.player.blockPosition()
                     + " " + WardenModule.state() + " " + WardenModule.detail() + " opens=" + opens + " commands=" + commands);
-            check(ticks < 1000, "Stuck job");
+            check(ticks < (phase == 18 ? 4500 : 1800), "Stuck job");
             switch (phase) {
-                case 0 -> {
+                case -1 -> {
                     if (ticks < 35 || client.screen != null || !movement.tick(client)) return;
+                    advance();
+                }
+                case 0 -> {
+                    if (!walking.tick(client)) return;
+                    if (Boolean.getBoolean("dash.walkOnly")) {
+                        System.out.println("NO_SLOW WALK_ONLY SUCCESS");
+                        done = true;
+                        client.execute(client::stop);
+                        return;
+                    }
                     testSettings();
                     server(client, () -> setup(client));
                     advance();
@@ -105,7 +139,7 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     advance();
                 }
                 case 2 -> {
-                    if (!finished(1)) return;
+                    if (!finishedAfterWait(client, 1, 2)) return;
                     check(WardenModule.lootedCount() == 2 && WardenModule.skippedCount() == 1
                             && opens.size() == 3 && opens.get(0).equals(empty)
                             && (opens.get(1).equals(near) || opens.get(1).equals(near.east()))
@@ -144,7 +178,7 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     advance();
                 }
                 case 5 -> {
-                    if (!finished(2)) return;
+                    if (!finishedAfterWait(client, 2, 0)) return;
                     check(WardenModule.lootedCount() == 0 && opens.size() == 4 && opens.getLast().equals(spare),
                             "Partial chest counted or wrong target");
                     server(client, () -> {
@@ -200,6 +234,216 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     check(WardenModule.lootedCount() == 0 && opens.size() == 5 && client.screen == null,
                             "Started a new chest when already full");
                     pass("full before start overrides quota, exactly one /spawn, no automatic retry");
+                    // Shift the scan anchor so even the 129-block negative control is in a
+                    // nearby, loaded chunk. Chest centres are exactly aligned on all axes.
+                    scanCenter = origin.west(68).above(20);
+                    server(client, () -> {
+                        var p = player(client);
+                        for (var pos : List.of(empty, near, near.east(), far, spare, origin.north(2))) {
+                            chest(p, pos).clearContent();
+                            p.level().setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
+                        }
+                        for (int d : DISTANCES) {
+                            p.level().setBlock(scanCenter.east(d), Blocks.CHEST.defaultBlockState(), 3);
+                        }
+                    });
+                    advance();
+                }
+                case 12 -> {
+                    for (int d : DISTANCES) {
+                        BlockPos pos = scanCenter.east(d);
+                        if (!client.level.hasChunkAt(pos) || !client.level.getBlockState(pos).is(Blocks.CHEST)) return;
+                    }
+                    boundaryScan.begin(client, Vec3.atCenterOf(scanCenter), WardenModule.SEARCH_RADIUS);
+                    advance();
+                }
+                case 13 -> {
+                    if (!boundaryScan.tick(client)) return;
+                    var found = boundaryScan.positions();
+                    for (int d : DISTANCES) {
+                        check(found.contains(scanCenter.east(d)) == (d <= 128), "Wrong result at " + d + " blocks");
+                    }
+                    boundaryScan.reset();
+                    pass("loaded chest centres at 12, 34, 127 and 128 blocks included, 129 excluded");
+                    check(WardenSettings.setCoordinates("") && WardenSettings.setLimit(5)
+                            && WardenSettings.current().reached(5) && !WardenSettings.current().reached(4),
+                            "Automatic patrol quota");
+                    origin = origin.above(20);
+                    dry = origin.north(2);
+                    early = List.of(origin.offset(3,0,-2), origin.offset(-4,0,3), origin.offset(2,0,5));
+                    // Only the patrol is shortened. Both late chests must still be
+                    // discovered and looted outside the test's 12-block waypoint range.
+                    late = List.of(origin.offset(-14,0,-4), origin.offset(14,0,4));
+                    server(client, () -> {
+                        var p = player(client);
+                        for (int d : DISTANCES) {
+                            p.level().setBlock(scanCenter.east(d), Blocks.AIR.defaultBlockState(), 3);
+                        }
+                        for (int x=-16; x<=16; x++) for (int z=-16; z<=16; z++)
+                            p.level().setBlock(origin.offset(x,-1,z), Blocks.STONE.defaultBlockState(), 3);
+                        p.getInventory().clearContent();
+                        p.inventoryMenu.broadcastFullState();
+                        teleport(p);
+                    });
+                    advance();
+                }
+                case 14 -> {
+                    if (ticks < 20 || !client.player.onGround()) return;
+                    for (int d : DISTANCES) if (!client.level.isEmptyBlock(scanCenter.east(d))) return;
+                    check(client.player.position().distanceToSqr(Vec3.atBottomCenterOf(origin)) < .01, "Wrong patrol anchor");
+                    WardenModule.start(client);
+                    advance();
+                }
+                case 15 -> {
+                    check(WardenModule.isRunning() && commands == 3 && opens.size() == 5, "Stopped on empty search");
+                    if (WardenModule.state() != WardenModule.State.Exploring || !client.options.keyUp.isDown()
+                            || client.player.position().distanceToSqr(Vec3.atBottomCenterOf(origin)) < 2.25) return;
+                    WardenModule.stop(client);
+                    check(!WardenModule.isRunning() && !client.options.keyUp.isDown() && !client.options.keyJump.isDown(),
+                            "Stopping patrol left navigation active");
+                    stoppedAt = client.player.position();
+                    forward = client.player.getLookAngle();
+                    client.options.keyDown.setDown(true);
+                    advance();
+                }
+                case 16 -> {
+                    check(!WardenModule.isRunning() && commands == 3 && opens.size() == 5 && client.options.keyDown.isDown(),
+                            "Patrol took control after manual stop");
+                    if (ticks < 12) return;
+                    client.options.keyDown.setDown(false);
+                    check(client.player.position().subtract(stoppedAt).dot(forward) < -.4, "Manual backward movement failed");
+                    pass("empty search at radius 128 starts exploration, stop releases input, manual movement works");
+                    opens.clear();
+                    server(client, () -> {
+                        var p = player(client);
+                        p.level().setBlock(dry, Blocks.CHEST.defaultBlockState(), 3);
+                        placeLoot(p, early);
+                        teleport(p);
+                    });
+                    advance();
+                }
+                case 17 -> {
+                    if (ticks < 20 || !client.player.onGround()) return;
+                    check(client.level.getBlockState(dry).is(Blocks.CHEST)
+                            && early.stream().allMatch(pos -> client.level.getBlockState(pos).is(Blocks.CHEST)),
+                            "Initial chests did not reach client");
+                    WardenModule.start(client, PATROL_RADIUS);
+                    advance();
+                }
+                case 18 -> {
+                    check(WardenModule.isRunning() && commands == 3, "Stopped or sent /spawn below quota");
+                    check(opens.size() <= 4, "Reopened chest during patrol " + opens);
+                    if (WardenModule.state() == WardenModule.State.Exploring) {
+                        double dx = client.player.getX() - origin.getX() - .5;
+                        double dz = client.player.getZ() - origin.getZ() - .5;
+                        if (dx <= -6) visitedSectors |= 1;
+                        if (dx >= 6) visitedSectors |= 2;
+                        if (dz <= -6) visitedSectors |= 4;
+                        if (dz >= 6) visitedSectors |= 8;
+                    }
+                    if (WardenModule.completedRounds() == rounds) return;
+                    check(WardenModule.completedRounds() == rounds + 1 && Integer.bitCount(visitedSectors) >= 3,
+                            "Round did not visit distinct areas, mask=" + visitedSectors);
+                    check(WardenModule.lootedCount() == 3 && opens.size() == 4 && opens.contains(dry)
+                            && opens.containsAll(early), "Patrol lost progress or reopened a chest " + opens);
+                    visitedSectors = 0;
+                    pass("patrol round " + (++rounds) + " at 3/5 with no repeat or /spawn");
+                    if (rounds < 3) return;
+                    server(client, () -> placeLoot(player(client), late));
+                    advance();
+                }
+                case 19 -> {
+                    if (!finishedAfterWait(client, 4, 5)) return;
+                    check(WardenModule.lootedCount() == 5 && opens.size() == 6 && opens.containsAll(late),
+                            "Late chest missed or opened more than once " + opens);
+                    server(client, () -> {
+                        var p = player(client);
+                        for (var pos : opens) check(chest(p, pos).isEmpty(), "Patrol loot left behind");
+                        check(count(p, Items.DIAMOND) == 5, "Missing patrol loot");
+                    });
+                    advance();
+                }
+                case 20 -> {
+                    if (ticks < 25) return;
+                    check(commands == 4 && !WardenModule.isRunning() && opens.size() == 6
+                            && client.screen == null && !client.options.keyUp.isDown() && !client.options.keyJump.isDown(),
+                            "Repeated patrol or /spawn after quota");
+                    pass("late chests after three rounds, exactly 5/5, one /spawn, no restart");
+                    server(client, () -> {
+                        var p = player(client);
+                        chest(p, dry).setItem(0, new ItemStack(Items.EMERALD));
+                        teleport(p);
+                    });
+                    check(WardenSettings.setCoordinates(dry.toShortString()) && WardenSettings.setLimit(1),
+                            "Configure cancellation check");
+                    advance();
+                }
+                case 21 -> {
+                    if (ticks < 20 || !client.player.onGround()) return;
+                    openedAt = 0;
+                    WardenModule.start(client);
+                    advance();
+                }
+                case 22 -> {
+                    check(WardenModule.isRunning() && commands == 4, "Did not wait before cancellation");
+                    if (WardenModule.state() != WardenModule.State.WaitingSpawn) return;
+                    check(openedAt != 0 && client.screen == null && WardenModule.lootedCount() == 1
+                            && opens.size() == 7 && opens.getLast().equals(dry), "Unexpected cancellation target");
+                    if (System.nanoTime() - openedAt < TimeUnit.SECONDS.toNanos(1)) return;
+                    WardenModule.stop(client);
+                    advance();
+                }
+                case 23 -> {
+                    check(!WardenModule.isRunning() && WardenModule.state() == WardenModule.State.Idle
+                            && commands == 4 && opens.size() == 7, "Cancelled /spawn fired or job restarted");
+                    if (System.nanoTime() - openedAt < EXPECTED_DELAY + TimeUnit.SECONDS.toNanos(2)) return;
+                    pass("manual stop during countdown cancels /spawn beyond the original deadline");
+                    advance();
+                }
+                case 24 -> {
+                    if (ticks < 35 || client.screen != null) return;
+                    previousCommands = commands;
+                    opens.clear();
+                    check(WardenSettings.setCoordinates("") && WardenSettings.setMode(1)
+                            && WardenSettings.setLimit(1), "Stop test settings");
+                    WardenModule.start(client);
+                    check(WardenModule.state() == WardenModule.State.Searching, "No scan to cancel");
+                    WardenModule.stop(client);
+                    check(WardenModule.state() == WardenModule.State.Idle && opens.isEmpty(), "Scan was not cancelled");
+                    pass("stop during search before interaction");
+                    server(client, () -> {
+                        setup(client);
+                        var p = player(client);
+                        chest(p, empty).setItem(0, new ItemStack(Items.EMERALD, 13));
+                    });
+                    advance();
+                }
+                case 25 -> {
+                    if (ticks < 22 || !client.player.onGround() || !client.level.getBlockState(empty).is(Blocks.CHEST)) return;
+                    check(WardenSettings.setCoordinates(empty.toShortString()), "Cancellation chest XYZ");
+                    WardenModule.start(client);
+                    advance();
+                }
+                case 26 -> {
+                    check(WardenModule.isRunning() && commands == previousCommands, "Unexpected return during transfer");
+                    if (!(client.screen instanceof ContainerScreen)
+                            || !client.player.getInventory().contains(item -> item.is(Items.EMERALD))) return;
+                    check(WardenModule.state() == WardenModule.State.Looting, "Transfer already finished");
+                    WardenModule.stop(client);
+                    advance();
+                }
+                case 27 -> {
+                    check(WardenModule.state() == WardenModule.State.Idle && client.screen == null
+                            && client.player.containerMenu == client.player.inventoryMenu && opens.size() == 1
+                            && !client.options.keyUp.isDown() && !client.options.keyJump.isDown()
+                            && commands == previousCommands, "Stop during chest transfer");
+                    if (ticks < 35) return;
+                    server(client, () -> {
+                        var p = player(client);
+                        check(count(p, Items.EMERALD) == 13 && chest(p, empty).isEmpty()
+                                && p.getInventory().getItem(0).is(Items.DIAMOND_SWORD), "Items lost or duplicated on stop");
+                    });
+                    pass("stop during transfer, menu closed, movement released and server inventory preserved");
                     System.out.println(ID + "SUCCESS");
                     done = true;
                     client.execute(client::stop);
@@ -212,6 +456,13 @@ public final class WardenUseSmoke implements ClientModInitializer {
             done = true;
             WardenModule.stop(client);
             client.execute(client::stop);
+        }
+    }
+
+    private static void placeLoot(ServerPlayer p, List<BlockPos> positions) {
+        for (BlockPos pos : positions) {
+            p.level().setBlock(pos, Blocks.CHEST.defaultBlockState(), 3);
+            chest(p, pos).setItem(0, new ItemStack(Items.DIAMOND));
         }
     }
 
@@ -267,6 +518,30 @@ public final class WardenUseSmoke implements ClientModInitializer {
         check(WardenSettings.current().reached(2) && !WardenSettings.current().reached(1)
                 && !WardenModule.isRunning(), "Warden config round trip");
         pass("settings, invalid coordinates, profiles, disk reload");
+    }
+
+    private boolean finishedAfterWait(Minecraft client, int expected, int loot) {
+        if (WardenModule.state() == WardenModule.State.WaitingSpawn) {
+            sawWaiting = true;
+            check(openedAt != 0 && WardenModule.isRunning() && commands == expected - 1
+                    && WardenModule.lootedCount() == loot && client.screen == null
+                    && client.player.containerMenu == client.player.inventoryMenu
+                    && !client.options.keyUp.isDown() && !client.options.keyJump.isDown(),
+                    "Countdown invalid: open=" + (openedAt != 0) + ", running=" + WardenModule.isRunning()
+                            + ", commands=" + commands + "/" + (expected - 1) + ", loot=" + WardenModule.lootedCount()
+                            + "/" + loot + ", screen=" + (client.screen == null ? "-" : client.screen.getClass().getSimpleName())
+                            + ", menu=" + client.player.containerMenu.getClass().getSimpleName()
+                            + ", W=" + client.options.keyUp.isDown() + ", jump=" + client.options.keyJump.isDown());
+        }
+        if (!finished(expected)) return false;
+        long elapsed = receivedAt - openedAt;
+        check(sawWaiting && elapsed >= EXPECTED_DELAY && elapsed < EXPECTED_DELAY + TimeUnit.SECONDS.toNanos(2),
+                "Wrong /spawn timing after last chest: " + elapsed + " ns");
+        pass("server received /spawn " + TimeUnit.NANOSECONDS.toMillis(elapsed)
+                + " ms after last menu opened, loot=" + loot);
+        sawWaiting = false;
+        openedAt = 0;
+        return true;
     }
 
     private boolean finished(int count) {

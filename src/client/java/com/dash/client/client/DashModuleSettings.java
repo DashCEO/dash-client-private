@@ -103,7 +103,9 @@ final class DashModuleSettings {
                         () -> NoSlow.settings().usingItems(), NoSlow::setUsingItems));
             }
             case "Auto Warden" -> {
-                result.add(choice("warden.mode", text("Коли на /spawn", "Когда на /spawn", "Return to /spawn"), "",
+                result.add(choice("warden.mode", text("Коли на /spawn", "Когда на /spawn", "Return to /spawn"),
+                        text("Через 31 с від відкриття останньої скрині", "Через 31 с после открытия последнего сундука",
+                                "31 s after opening the last chest"),
                         () -> WardenSettings.current().mode().ordinal(), WardenSettings::setMode,
                         List.of(WardenSettings.Mode.FULL.label(), WardenSettings.Mode.COUNT.label())));
                 if (WardenSettings.current().mode() == WardenSettings.Mode.COUNT) {
@@ -535,12 +537,10 @@ final class DashModuleSettings {
             case "AutoSwap" -> text("Вибір аксесуарів для лівої руки", "Выбор аксессуаров для левой руки", "Choose defensive and offensive offhand accessories");
             case "Swap Bind" -> text("Пари предметів і клавіші заміни", "Пары предметов и клавиши замены", "Item pairs and dedicated swap bindings");
             case "Consumable Bind" -> text("Використання витратників за клавішею", "Использование расходников по клавише", "Use configured consumables with a hotkey");
-            case "Auto Warden" -> text("Шукає скрині в радіусі 128 блоків. Повний інвентар завжди завершує збір.",
-                    "Ищет сундуки в радиусе 128 блоков. Полный инвентарь всегда завершает сбор.",
-                    "Finds chests within 128 blocks. A full inventory always ends collection.");
-            case "No Slow" -> text("Прибирає уповільнення від предметів в одиночній грі або за дозволом сервера.",
-                    "Отключает замедление от предметов в одиночной игре или с разрешения сервера.",
-                    "Removes item use slowdown in singleplayer or with server permission.");
+            case "Auto Warden" -> text("Автопошук повторює обхід у радіусі 128 блоків до ліміту або повного інвентарю.",
+                    "Автопоиск повторяет обход в радиусе 128 блоков до лимита или полного инвентаря.",
+                    "Patrols within 128 blocks until the chest limit or full inventory.");
+            case "No Slow" -> NoSlow.description();
             case "AutoBuy" -> text("Правила купівлі аукціонних лотів", "Правила покупки аукционных лотов", "Auction item rules and price limits");
             case "AutoSell" -> text("Налаштування продажу на аукціоні", "Настройка продажи на аукционе", "Configure auction selling");
             case "Playlist" -> text("Локальна музика та плейлисти", "Локальная музыка и плейлисты", "Local music playback and playlists");

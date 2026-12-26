@@ -204,7 +204,8 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     }
     const auto runtimeVersion = release.runtimeVersion();
     const bool recovery = release.canRecover(outcome.installed);
-    if (!recovery && outcome.installed.verified && outcome.installed.version != runtimeVersion
+    if (!recovery && outcome.installed.verified && outcome.installed.edition == release.edition
+            && outcome.installed.version != runtimeVersion
             && fabricVersionAtLeast(outcome.installed.version, runtimeVersion))
         throw CoreError("У цьому instance встановлено новіший перевірений Runtime. Перевірте канал оновлень перед запуском.");
     if (!outcome.installed.verified || outcome.installed.sha256 != release.runtime.sha256) {

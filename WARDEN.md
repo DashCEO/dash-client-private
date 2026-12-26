@@ -13,31 +13,34 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 
 ## Workflow
 
-1. Search actual chest block states in loaded chunks within a 128-block sphere around the starting position. Block-entity tags are not required. If a pass is empty, retry for up to eight seconds while chunk updates arrive.
-2. Check both halves of a double chest as one container. Search uses coordinates regardless of walls and floors. Find a reachable standing position with a clear interaction line using one multi-goal route search.
+1. Search chest block states in loaded chunks within a fixed 128-block sphere around the starting position. Block-entity tags are optional. The centre stays fixed while the player walks.
+2. Check both halves of a double chest as one container. Walls and floors do not exclude a chest from discovery. Look for a standing position with a clear line of sight to one of several points on the chest.
 3. Follow a background-computed walking route, stop within a conservative interaction distance, and visibly face the chest before opening. No teleporting, breaking or placing blocks.
 4. Open each chest once. Collect a batch of up to 54 stacks using vanilla QUICK_MOVE, then move loot from previously empty hotbar slots to free main inventory slots using SWAP. Existing tools stay in place. If the main inventory is full, extra loot can remain in the hotbar.
 5. Keep the same menu open while checking the final slot contents after a synchronized snapshot or a vanilla statistics round trip. The statistics response orders earlier corrections on a vanilla server. No statistics are read. A server that silently ignores inventory actions without resynchronizing cannot be verified by the client.
-6. Skip inaccessible, failed or already empty chests when counting. Recompute the nearest remaining target after every chest. Check for newly loaded chunks before finishing.
-7. On reaching the selected count or filling the inventory, close the menu, release movement, issue `/spawn` once and stop immediately. No further actions run until a new manual start.
+6. Only count chests whose contents were actually collected in full. Remember both halves of each confirmed empty chest until the next manual start. Recompute the nearest remaining target after every chest.
+7. In automatic mode, walk to accessible sectors when the current list is exhausted. Continue scanning during the walk. New targets take priority. At the end of a tour, retry failed approaches and repeat the tour with the same count and empty-chest history. At 3/5 the job keeps looking for the other two chests until stopped or the inventory fills.
+8. At the selected limit or when the inventory fills, immediately close the menu and release movement. Send `/spawn` once on the first client tick at least **31 seconds after the last confirmed chest opened**. Transfer time counts toward the delay. A full inventory at startup has no chest timer and triggers an immediate return. Stop cancels a pending command. A new job requires a manual start.
 
 Overflow stays in the chest; existing inventory contents are never dropped or overwritten.
-If the available loaded chests are exhausted first, the job stops with the collected items in the inventory.
+With explicit coordinates, the list is finite. If no requested chest appears, the initial scan allows up to eight seconds for chunk updates. Exhausting the list below the count limit ends the run without sending `/spawn` unless the inventory is full.
 
 ## Safety and limitations
 
 - Only chunks already supplied by Minecraft can be inspected; the module does not request hidden or unloaded chests.
-- Discovery reads section palettes incrementally with a 2 ms / 4096-work-step tick budget. The settings screen shows the number found; empty-search errors include chunk counts, and inaccessible-chest errors are reported separately.
+- Discovery reads section palettes incrementally with a 2 ms / 4096-work-step tick budget. Patrol probes up to 96 potential standing locations per tick. Each new scan during exploration starts at least 500 ms after the previous scan finished.
 - Walking supports solid ground, broad slabs, one-block ascents and drops of at most two blocks. Liquids and hazardous footing are rejected.
 - World reads and game interactions remain on the Minecraft thread; bounded terrain capture feeds a cancellable background A* task.
-- Protected/blocked containers, changed routes and unconfirmed transfers are logged and skipped or stopped without repeated clicks.
+- Blocked containers, changed routes and unconfirmed transfers are deferred for the rest of that tour. Only loaded and reachable terrain can be traversed. The patrol cannot guarantee access to sealed rooms.
 - Opening an unrelated screen, losing focus, death, disconnect, manual Stop or Dash Pause stops the job and releases movement input.
 - Other inventory/combat automation yields while Warden owns the operation; its saved preferences are not changed.
 - The server handles `/spawn`. Completion reports dispatch of the command. The module never retries it or assumes a teleport succeeded.
 - The job is not resumed automatically after Pause. Start it manually again.
 
-The job moves between Idle, Searching, Moving, Looting, Completed and Error.
+The job moves between Idle, Searching, Exploring, Moving, Looting, WaitingSpawn, Completed and Error.
 
 Runtime stage/error records use the normal Minecraft logger with the `Warden` prefix.
 
-Run `gradlew.bat -I validation/warden-use/warden-use.init.gradle -PdashGameJava21 runRtxSafeClient` for a fresh integrated-server test with multiplayer disabled. Check the log for both `NO_SLOW PASS` and `WARDEN_USE SUCCESS`. The fixture registers a server-side test command to count invocations of `/spawn` without teleporting.
+The optional test flag `-PdashCancelOnly` runs the search and transfer cancellation scenarios separately.
+
+Run `gradlew.bat -I validation/warden-use/warden-use.init.gradle -PdashGameJava21 noSlowChecks runRtxSafeClient` for a fresh integrated-server test with multiplayer disabled. Check the log for both `NO_SLOW PASS` and `WARDEN_USE SUCCESS`. The fixture measures the interval from menu opening to command receipt on its own server without teleporting. It checks the 128-block boundary at full scale and uses a 12-block walking circuit for the three-tour test. Add `-PdashWalkOnly` for just the No Slow checks.

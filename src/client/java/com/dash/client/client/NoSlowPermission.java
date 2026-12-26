@@ -12,6 +12,13 @@ import net.minecraft.resources.Identifier;
 
 /** Optional play S2C payload dash-client:no_slow_v1. Only a single byte 01 grants permission. */
 record NoSlowPermission(boolean granted) implements CustomPacketPayload {
+    enum Access {
+        NO_WORLD, PRIVATE_WORLD, SOLO_HOST, LAN, REMOTE_DENIED, REMOTE_GRANTED;
+
+        boolean allowed() {
+            return this == PRIVATE_WORLD || this == SOLO_HOST || this == REMOTE_GRANTED;
+        }
+    }
     static final Type<NoSlowPermission> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath("dash-client", "no_slow_v1"));
     static final StreamCodec<RegistryFriendlyByteBuf, NoSlowPermission> CODEC =
@@ -36,20 +43,36 @@ record NoSlowPermission(boolean granted) implements CustomPacketPayload {
             if (listener != null && client.player != null && client.player == context.player()
                     && listener == client.player.connection) {
                 permittedSession = permission.granted() ? listener : null;
+                NoSlow.resetFeedback();
             }
         });
     }
 
     private static void clear() {
         permittedSession = null;
+        NoSlow.resetFeedback();
     }
 
-    static boolean allowed(Minecraft client) {
+    static Access localAccess(boolean published, boolean owner, int players) {
+        if (!published) return Access.PRIVATE_WORLD;
+        return owner && players == 1 ? Access.SOLO_HOST : Access.LAN;
+    }
+
+    static Access access(Minecraft client) {
+        if (client == null) return Access.NO_WORLD;
         var listener = client.getConnection();
         if (listener == null || client.player == null || client.level == null
-                || listener != client.player.connection || !listener.getConnection().isConnected()) return false;
-        if (!listener.getConnection().isMemoryConnection()) return permittedSession == listener;
+                || listener != client.player.connection || !listener.getConnection().isConnected()) return Access.NO_WORLD;
+        if (!listener.getConnection().isMemoryConnection()) {
+            return permittedSession == listener ? Access.REMOTE_GRANTED : Access.REMOTE_DENIED;
+        }
         var server = client.getSingleplayerServer();
-        return server != null && !server.isPublished();
+        if (server == null) return Access.NO_WORLD;
+        // Opening the owner's world to LAN (often to enable commands) does not
+        // mean a guest has joined. Only the in-process connection reaches here.
+        if (!server.isPublished()) return Access.PRIVATE_WORLD;
+        var host = server.getSingleplayerProfile();
+        boolean owner = host != null && host.id().equals(client.player.getUUID());
+        return localAccess(true, owner, server.getPlayerCount());
     }
 }

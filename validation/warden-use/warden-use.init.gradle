@@ -12,11 +12,18 @@ gradle.beforeProject { project ->
         def sources = project.extensions.getByType(SourceSetContainer)
         def client = sources.getByName('client')
         def tests = sources.create('wardenUseSmoke')
-        tests.java.setSrcDirs([new File(suite, 'src')])
+        tests.java.setSrcDirs([new File(suite, 'src'), project.file('validation/no-slow')])
         tests.resources.setSrcDirs([new File(suite, 'resources')])
         tests.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
         client.runtimeClasspath += tests.output
+        project.tasks.register('noSlowChecks', JavaExec) {
+            dependsOn(project.tasks.named(tests.classesTaskName))
+            mainClass.set('com.dash.client.client.NoSlowTest')
+            classpath = client.runtimeClasspath
+            workingDir = project.layout.buildDirectory.dir('noSlowChecks').get().asFile
+            doFirst { workingDir.mkdirs() }
+        }
         def loom = project.extensions.getByName('loom')
         loom.mods.create('dash-warden-use-test') { sourceSet(tests) }
         loom.runs.named('rtxSafeClient') {
@@ -26,6 +33,8 @@ gradle.beforeProject { project ->
             vmArg('-Ddash.wardenUse.test=' + isolated.absolutePath)
             vmArg '-Ddash.rtxBorderless=false'
             vmArg '-Ddash.skipStartupIntro=true'
+            if (project.hasProperty('dashWalkOnly')) vmArg '-Ddash.walkOnly=true'
+            if (project.hasProperty('dashCancelOnly')) vmArg '-Ddash.cancelOnly=true'
             programArgs('--username', 'DashWardenQA', '--width', '854', '--height', '480', '--disableMultiplayer')
             task { dependsOn(project.tasks.named(tests.classesTaskName)) }
         }

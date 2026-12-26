@@ -35,6 +35,14 @@
 #include <thread>
 #include <vector>
 
+#if defined(DASH_VISUALS)
+#define DASH_PRODUCT L"DashVisuals"
+constexpr dash::Edition LoaderEdition = dash::Edition::Visuals;
+#else
+#define DASH_PRODUCT L"DashClient"
+constexpr dash::Edition LoaderEdition = dash::Edition::Client;
+#endif
+
 namespace {
 using namespace dash;
 namespace fs = std::filesystem;
@@ -395,7 +403,7 @@ struct SettingsDialog : DialogSizing {
                 try {
                 auto selected = inspectMinecraftInstance(windowText(self->instancePath));
                 if (!selected.recognized) {
-                    MessageBoxW(hwnd, L"Вибрана директорія не схожа на Minecraft instance. Виберіть папку з versions, mods або options.txt.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hwnd, L"Вибрана директорія не схожа на Minecraft instance. Виберіть папку з versions, mods або options.txt.", DASH_PRODUCT, MB_OK | MB_ICONWARNING);
                     return 0;
                 }
                 auto launcher = fs::path(windowText(self->launcherPath));
@@ -404,21 +412,21 @@ struct SettingsDialog : DialogSizing {
                 if ((!manual && launcher.empty())
                     || (!launcher.empty() && (!launcher.is_absolute() || !winpath::is_regular_file(launcher, error)
                         || _wcsicmp(launcher.extension().c_str(), L".exe") != 0 || isKnownLauncherInstaller(launcher)))) {
-                    MessageBoxW(hwnd, L"Виберіть встановлений EXE лаунчера або ввімкніть ручний запуск і залиште поле порожнім.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hwnd, L"Виберіть встановлений EXE лаунчера або ввімкніть ручний запуск і залиште поле порожнім.", DASH_PRODUCT, MB_OK | MB_ICONWARNING);
                     return 0;
                 }
                 auto game = fs::path(windowText(self->gamePath));
                 if (game.empty()) game = selected.directory;
                 if (!winpath::is_directory(game)) {
-                    MessageBoxW(hwnd, L"Виберіть наявну фактичну директорію гри.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                    MessageBoxW(hwnd, L"Виберіть наявну фактичну директорію гри.", DASH_PRODUCT, MB_OK | MB_ICONWARNING); return 0;
                 }
                 const auto java = fs::path(windowText(self->javaPath));
                 if (!java.empty() && (!java.is_absolute() || !winpath::is_regular_file(java))) {
-                    MessageBoxW(hwnd, L"Виберіть наявний java.exe або залиште поле порожнім для автоматичного пошуку.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                    MessageBoxW(hwnd, L"Виберіть наявний java.exe або залиште поле порожнім для автоматичного пошуку.", DASH_PRODUCT, MB_OK | MB_ICONWARNING); return 0;
                 }
                 const auto ram = windowText(self->memory);
                 if (ram.empty() || ram.size() > 7 || ram.find_first_not_of(L"0123456789") != std::wstring::npos || std::stoull(ram) > 1048576) {
-                    MessageBoxW(hwnd, L"Вкажіть RAM у MiB або 0 для автоматичного бюджету.", L"DashClient", MB_OK | MB_ICONWARNING); return 0;
+                    MessageBoxW(hwnd, L"Вкажіть RAM у MiB або 0 для автоматичного бюджету.", DASH_PRODUCT, MB_OK | MB_ICONWARNING); return 0;
                 }
                 self->settings.instanceDir = winpath::canonical(game);
                 self->settings.metadataRoot = selected.directory;
@@ -427,7 +435,7 @@ struct SettingsDialog : DialogSizing {
                 if (index >= 0 && static_cast<std::size_t>(index) < self->catalog.size()) self->settings.versionId = self->catalog[index].instance.versionId;
                 const auto exact = configuredProfile(self->settings);
                 if (!supportsCurrentRuntime(exact)) {
-                    MessageBoxW(hwnd, L"Оберіть Fabric 0.19.5 або новіший для Minecraft 1.21.11.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hwnd, L"Оберіть Fabric 0.19.5 або новіший для Minecraft 1.21.11.", DASH_PRODUCT, MB_OK | MB_ICONWARNING);
                     return 0;
                 }
                 self->settings.versionId = exact.versionId;
@@ -439,7 +447,7 @@ struct SettingsDialog : DialogSizing {
                 self->accepted = true;
                 DestroyWindow(hwnd);
                 } catch (const std::exception&) {
-                    MessageBoxW(hwnd, L"Перевірте папки гри й оберіть точний Fabric-профіль у списку.", L"DashClient", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hwnd, L"Перевірте папки гри й оберіть точний Fabric-профіль у списку.", DASH_PRODUCT, MB_OK | MB_ICONWARNING);
                 }
             } else if (LOWORD(wparam) == ID_SETTINGS_CANCEL || LOWORD(wparam) == IDCANCEL) {
                 DestroyWindow(hwnd);
@@ -462,7 +470,7 @@ struct SettingsDialog : DialogSizing {
         WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = procedure;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"DashClientSettings";
+        wc.lpszClassName = DASH_PRODUCT L"Settings";
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         RegisterClassExW(&wc);
         SettingsDialog dialog;
@@ -472,7 +480,7 @@ struct SettingsDialog : DialogSizing {
         auto fit = placeWindow(610, 588, windowDpi(parent), parent, nullptr, true);
         dialog.layoutDpi = fit.dpi;
         HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName,
-            L"Налаштування DashClient",
+            L"Налаштування " DASH_PRODUCT,
             WS_POPUP | WS_CAPTION | WS_SYSMENU, fit.bounds.left, fit.bounds.top,
             fit.bounds.right - fit.bounds.left, fit.bounds.bottom - fit.bounds.top,
             parent, nullptr, wc.hInstance, &dialog);
@@ -516,7 +524,7 @@ struct CleanupDialog : DialogSizing {
             remember(handle, x, y, w, h);
             return handle;
         };
-        child(L"STATIC", L"Тимчасові файли DashClient", 0, 20, 15, 790, 26, 0);
+        child(L"STATIC", L"Тимчасові файли " DASH_PRODUCT, 0, 20, 15, 790, 26, 0);
         list = child(WC_LISTVIEWW, L"", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL, 20, 53, 790, 303, 1);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
         ListView_SetBkColor(list, RGB(18, 23, 21));
@@ -614,7 +622,7 @@ struct CleanupDialog : DialogSizing {
         GetWindowRect(parent, &parentRect);
         auto fit = placeWindow(834, 478, windowDpi(parent), parent, nullptr, true);
         dialog.layoutDpi = fit.dpi;
-        HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Очистка DashClient",
+        HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"Очистка " DASH_PRODUCT,
             WS_POPUP | WS_CAPTION | WS_SYSMENU, fit.bounds.left, fit.bounds.top,
             fit.bounds.right - fit.bounds.left, fit.bounds.bottom - fit.bounds.top,
             parent, nullptr, wc.hInstance, &dialog);
@@ -664,7 +672,7 @@ struct ProfilePicker {
             config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
             config.pszWindowTitle = title;
             config.pszMainInstruction = count ? L"Який профіль використати?" : L"Сумісний профіль не знайдено";
-            config.pszContent = count ? L"DashClient буде встановлено в папку mods вибраної гри."
+            config.pszContent = count ? DASH_PRODUCT L" буде встановлено в папку mods вибраної гри."
                 : L"Потрібні Minecraft 1.21.11 і Fabric Loader 0.19.5 або новіший. Виберіть директорію гри з папкою versions.";
             config.cButtons = static_cast<UINT>(buttons.size());
             config.pButtons = buttons.data();
@@ -694,12 +702,12 @@ struct ProfilePicker {
 class Application {
     friend struct LaunchUiProbe;
 public:
-    explicit Application(HINSTANCE instance, fs::path dataRoot) : instance_(instance), paths_(AppPaths::under(dataRoot)) {
+    explicit Application(HINSTANCE instance, fs::path dataRoot) : instance_(instance), paths_(AppPaths::under(dataRoot, LoaderEdition)) {
         std::wstring executable(32768, L'\0');
         auto length = GetModuleFileNameW(instance, executable.data(), static_cast<DWORD>(executable.size()));
         if (!length || length >= executable.size()) throw CoreError("Не вдалося визначити каталог Loader.");
         executable.resize(length);
-        auto bundle = winpath::normal(executable).parent_path() / L"SignedRuntime";
+        auto bundle = winpath::normal(executable).parent_path() / (LoaderEdition == Edition::Visuals ? L"SignedVisuals" : L"SignedRuntime");
         if (winpath::is_directory(bundle)) bundle_ = bundle;
     }
     ~Application() { cancelled_.store(true); if (worker_.joinable()) worker_.join(); if (buttonFont_) DeleteObject(buttonFont_); }
@@ -712,12 +720,12 @@ public:
         wc.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(1));
         if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
         wc.hIconSm = wc.hIcon;
-        wc.lpszClassName = L"DashClientLoaderWindow";
+        wc.lpszClassName = DASH_PRODUCT L"LoaderWindow";
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
         auto placement = placeWindow(820, 588, systemDpi(), nullptr);
         dpi_ = placement.dpi;
         const auto& bounds = placement.bounds;
-        window_ = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"DashClient Loader",
+        window_ = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, DASH_PRODUCT L" Loader",
             WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
             nullptr, nullptr, instance_, this);
         return window_ != nullptr;
@@ -788,7 +796,7 @@ private:
             return self->dispatch(message, wparam, lparam);
         } catch (const std::exception& error) {
             auto detail = fromUtf8(error.what());
-            MessageBoxW(window, detail.c_str(), L"DashClient Loader", MB_OK | MB_ICONERROR);
+            MessageBoxW(window, detail.c_str(), DASH_PRODUCT L" Loader", MB_OK | MB_ICONERROR);
             return 0;
         }
     }
@@ -867,20 +875,20 @@ private:
         case State::FabricChecking: return L"Пошук Fabric";
         case State::FabricFound: return L"Fabric 1.21.11 знайдено";
         case State::JavaChecking: return L"Перевірка Java";
-        case State::RuntimeChecking: return L"Перевірка DashClient";
+        case State::RuntimeChecking: return L"Перевірка " DASH_PRODUCT;
         case State::Downloading: return L"Завантаження Runtime";
-        case State::UpdatingLoader: return L"Оновлення DashClient Loader";
-        case State::Installing: return L"Встановлення DashClient";
+        case State::UpdatingLoader: return L"Оновлення " DASH_PRODUCT L" Loader";
+        case State::Installing: return L"Встановлення " DASH_PRODUCT;
         case State::Starting: return L"Запуск Minecraft";
         case State::Waiting: return L"Очікування ініціалізації";
-        case State::Success: return L"DashClient успішно запущено";
-        case State::Paused: return L"DashClient призупинено";
+        case State::Success: return DASH_PRODUCT L" успішно запущено";
+        case State::Paused: return DASH_PRODUCT L" призупинено";
         case State::Removing: return L"Очікування видалення";
-        case State::Removed: return L"DashClient видалено";
+        case State::Removed: return DASH_PRODUCT L" видалено";
         case State::Rejected: return L"Запит відхилено";
         case State::Error: return L"Помилка запуску";
         }
-        return L"Перевірка DashClient";
+        return L"Перевірка " DASH_PRODUCT;
     }
 
     void paint() {
@@ -895,10 +903,10 @@ private:
             target_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - .5f, h - .5f), 14, 14), brush_.get());
             brush_->SetColor(D2D1::ColorF(0x242c30));
             target_->DrawLine(D2D1::Point2F(22, 68), D2D1::Point2F(w - 22, 68), brush_.get());
-            text(L"DashClient", normal_.get(), D2D1::RectF(54, 24, 270, 48), D2D1::ColorF(.90f, .95f, .92f));
-            brush_->SetColor(D2D1::ColorF(0x172b24));
-            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(143, 22, 250, 46), 6, 6), brush_.get());
-            text(L"LOADER " + fromUtf8(DASH_LOADER_VERSION), small_.get(), D2D1::RectF(143, 26, 250, 46), D2D1::ColorF(0x88ceb0), true);
+            text(DASH_PRODUCT, normal_.get(), D2D1::RectF(54, 24, 270, 48), D2D1::ColorF(.90f, .95f, .92f));
+            brush_->SetColor(D2D1::ColorF(LoaderEdition == Edition::Visuals ? 0x262445 : 0x172b24));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(157, 22, 264, 46), 6, 6), brush_.get());
+            text(L"LOADER " + fromUtf8(DASH_LOADER_VERSION), small_.get(), D2D1::RectF(157, 26, 264, 46), D2D1::ColorF(LoaderEdition == Edition::Visuals ? 0xc2bafa : 0x88ceb0), true);
             brush_->SetColor(D2D1::ColorF(.36f, .80f, .58f));
             target_->DrawLine(D2D1::Point2F(28, 28), D2D1::Point2F(43, 28), brush_.get(), 3);
             target_->DrawLine(D2D1::Point2F(43, 28), D2D1::Point2F(43, 41), brush_.get(), 3);
@@ -1004,14 +1012,14 @@ private:
                 case State::UpdatingLoader: return L"Оновлення Loader…";
                 case State::Installing: return L"Встановлення…";
                 case State::Starting: return L"Minecraft запускається…";
-                case State::Waiting: return L"Очікуємо DashClient…";
+                case State::Waiting: return L"Очікуємо " DASH_PRODUCT L"…";
                 default: return L"Перевірка…";
             }
         }
-        if (state_ == State::Success) return L"DashClient запущено";
-        if (state_ == State::Paused) return L"DashClient призупинено";
+        if (state_ == State::Success) return DASH_PRODUCT L" запущено";
+        if (state_ == State::Paused) return DASH_PRODUCT L" призупинено";
         if (!processes_.empty()) return L"Minecraft уже запущено";
-        return removed_ ? L"Встановити DashClient знову" : L"Запустити DashClient";
+        return removed_ ? L"Встановити " DASH_PRODUCT L" знову" : L"Запустити " DASH_PRODUCT;
     }
 
     void controls() {
@@ -1192,7 +1200,7 @@ private:
             } catch (const std::exception& error) {
                 result->error = fromUtf8(error.what());
             } catch (...) {
-                result->error = L"Непередбачена помилка. Перевірте журнал DashClient.";
+                result->error = L"Непередбачена помилка. Перевірте журнал " DASH_PRODUCT L".";
             }
             if (PostMessageW(window_, WM_RESULT, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
         });
@@ -1207,8 +1215,8 @@ private:
         config.cbSize = sizeof(config);
         config.hwndParent = window_;
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_POSITION_RELATIVE_TO_WINDOW;
-        config.pszWindowTitle = L"Очистка DashClient";
-        config.pszMainInstruction = L"Очистити тимчасові файли DashClient?";
+        config.pszWindowTitle = L"Очистка " DASH_PRODUCT;
+        config.pszMainInstruction = L"Очистити тимчасові файли " DASH_PRODUCT L"?";
         config.pszContent = message.c_str();
         config.cButtons = 2;
         config.pButtons = buttons;
@@ -1274,7 +1282,7 @@ private:
         if (result->otherNotice != lastOtherNotice_) {
             lastOtherNotice_ = result->otherNotice;
             if (!lastOtherNotice_.empty())
-                MessageBoxW(window_, lastOtherNotice_.c_str(), L"DashClient · Інший профіль", MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(window_, lastOtherNotice_.c_str(), DASH_PRODUCT L" · Інший профіль", MB_OK | MB_ICONINFORMATION);
         }
         if (result->job == Job::Poll) {
             if (!result->error.empty()) {
@@ -1310,14 +1318,14 @@ private:
         if (!result->cachedJar.empty()) cachedJar_ = result->cachedJar;
         if (result->installed) installed_ = result->installed;
         refreshState();
-        if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити DashClient».";
+        if (result->job == Job::Download) detail_ = L"Runtime перевірено. Натисніть «Встановити " DASH_PRODUCT L"».";
         if (result->job == Job::Check && result->release && !result->holdInstance())
             detail_ = L"Доступна версія " + fromUtf8(release_->runtimeVersion()) + L". Маніфест релізу перевірено.";
         if (result->offlineBundle && result->release && state_ == State::Found && processes_.empty())
             detail_ = L"Використано перевірений локальний комплект " + fromUtf8(release_->runtimeVersion()) + L".";
-        if (result->recovered) detail_ = L"DashClient 1.0.39 відновлено автоматично. Можна запускати гру.";
+        if (result->recovered) detail_ = DASH_PRODUCT L" 1.0.39 відновлено автоматично. Можна запускати гру.";
         if (result->job == Job::Reinstall && result->installed && result->installed->verified)
-            detail_ = L"DashClient встановлено повторно. Перевірку JAR пройдено. Тепер можна запустити гру.";
+            detail_ = DASH_PRODUCT L" встановлено повторно. Перевірку JAR пройдено. Тепер можна запустити гру.";
         if (!result->updateWarning.empty() && !result->launched) {
             if (result->job == Job::Reinstall) detail_ += L"\n" + result->updateWarning;
             else detail_ = L"Локальний Runtime перевірено. Перевірка нової версії зараз недоступна.";
@@ -1369,19 +1377,19 @@ private:
         }
         if (!processes_.empty()) {
             state_ = State::Found;
-            detail_ = L"Minecraft уже працює. Для підготовки DashClient закрийте гру та запустіть вибраний Fabric-профіль цією кнопкою.";
+            detail_ = L"Minecraft уже працює. Для підготовки " DASH_PRODUCT L" закрийте гру та запустіть вибраний Fabric-профіль цією кнопкою.";
         } else if (!selected_.recognized) {
             const bool ambiguous = std::any_of(profiles_.begin(), profiles_.end(),
                 [](const auto& p) { return supportsCurrentRuntime(p.instance); });
             state_ = ambiguous ? State::Found : State::Missing;
             detail_ = ambiguous ? L"Знайдено кілька сумісних профілів. Виберіть один під час запуску."
-                : L"Натисніть «Запустити DashClient», щоб вибрати профіль і папку гри.";
+                : L"Натисніть «Запустити " DASH_PRODUCT L"», щоб вибрати профіль і папку гри.";
         } else if (!selected_.hasFabric || selected_.versionId.empty()) {
             state_ = State::Found;
             detail_ = L"Виберіть точний профіль Fabric для Minecraft 1.21.11 під час запуску.";
         } else if (!supportsCurrentRuntime(selected_)) {
             state_ = State::Found;
-            detail_ = L"Для DashClient потрібні Minecraft 1.21.11, Fabric 0.19.5 або новіший і Java 21–25 x64.";
+            detail_ = L"Для " DASH_PRODUCT L" потрібні Minecraft 1.21.11, Fabric 0.19.5 або новіший і Java 21–25 x64.";
         } else {
             state_ = State::Found;
             detail_ = (settings_.manualLaunch ? L"Ручний запуск" : settings_.launcherPath.filename().wstring())
@@ -1420,7 +1428,7 @@ private:
     void launchSelected() {
         const bool fallback = !settings_.manualLaunch && !canAutoLaunch(settings_.launcherPath, selected_);
         if (fallback) {
-            auto prompt = L"Автозапуск цього профілю недоступний. Підготувати DashClient і відкрити "
+            auto prompt = L"Автозапуск цього профілю недоступний. Підготувати " DASH_PRODUCT L" і відкрити "
                 + settings_.launcherPath.filename().wstring() + L"?\n\nЗапустіть профіль вручну у вказаній папці. "
                 L"Loader чекатиме підтвердження від мода.\n\n" + fromUtf8(selected_.versionId)
                 + L"\n" + selected_.directory.wstring();
@@ -1470,7 +1478,7 @@ private:
         const auto report = diagnostics_->report(DASH_LOADER_VERSION);
         auto preview = fromUtf8(report) + L"\nЗберегти цей звіт локально? Дані автоматично не надсилаються.";
         if (MessageBoxW(window_, preview.c_str(), L"Діагностика запуску", MB_YESNO | MB_ICONINFORMATION) != IDYES) return;
-        wchar_t file[32768] = L"DashClient-Launch.txt";
+        wchar_t file[32768] = DASH_PRODUCT L"-Launch.txt";
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = window_;
@@ -1482,13 +1490,13 @@ private:
         if (!GetSaveFileNameW(&dialog)) return;
         HANDLE output = CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (output == INVALID_HANDLE_VALUE) {
-            MessageBoxW(window_, L"Виберіть нове ім’я файлу та папку з доступом для запису.", L"DashClient", MB_OK | MB_ICONWARNING);
+            MessageBoxW(window_, L"Виберіть нове ім’я файлу та папку з доступом для запису.", DASH_PRODUCT, MB_OK | MB_ICONWARNING);
             return;
         }
         DWORD count = 0;
         const bool saved = WriteFile(output, report.data(), static_cast<DWORD>(report.size()), &count, nullptr) && count == report.size();
         CloseHandle(output);
-        MessageBoxW(window_, saved ? L"Звіт збережено." : L"Не вдалося записати звіт повністю.", L"DashClient",
+        MessageBoxW(window_, saved ? L"Звіт збережено." : L"Не вдалося записати звіт повністю.", DASH_PRODUCT,
             MB_OK | (saved ? MB_ICONINFORMATION : MB_ICONWARNING));
     }
 
@@ -1556,7 +1564,7 @@ private:
             case ID_CLOSE: SendMessageW(window_, WM_CLOSE, 0, 0); break;
             case ID_VERIFY: start(Job::Check); break;
             case ID_ROLLBACK:
-                if (MessageBoxW(window_, L"Повернути попередню перевірену версію DashClient?", L"Відкат Runtime", MB_OKCANCEL | MB_ICONQUESTION) == IDOK)
+                if (MessageBoxW(window_, L"Повернути попередню перевірену версію " DASH_PRODUCT L"?", L"Відкат Runtime", MB_OKCANCEL | MB_ICONQUESTION) == IDOK)
                     start(Job::Rollback);
                 break;
             case ID_LOGS: showFolder(paths_.logs); break;
@@ -1569,7 +1577,7 @@ private:
             if (update->stage == "fabric") state_ = State::FabricChecking;
             else if (update->stage == "fabric-found") state_ = State::FabricFound;
             else if (update->stage == "java") state_ = State::JavaChecking;
-            else if (update->stage == "loader" || (update->stage == "downloading" && update->message == "DashClientLoader.exe"))
+            else if (update->stage == "loader" || (update->stage == "downloading" && update->message == (LoaderEdition == Edition::Visuals ? "DashVisualsLoader.exe" : "DashClientLoader.exe")))
                 state_ = State::UpdatingLoader;
             else if (update->stage == "downloading") state_ = State::Downloading;
             else if (update->stage == "installing") state_ = State::Installing;
@@ -1580,7 +1588,7 @@ private:
                 detail_ = fromUtf8(update->message) + L"\n" + formatBytes(update->completed) + L" / "
                     + formatBytes(update->total) + L"   ·   " + std::to_wstring(update->completed * 100 / update->total) + L"%";
             } else if (update->stage == "checking" && update->message.starts_with("Checking"))
-                detail_ = L"Перевіряємо підписаний реліз DashClient.";
+                detail_ = L"Перевіряємо підписаний реліз " DASH_PRODUCT L".";
             else if (update->stage == "checking" && update->message.starts_with("GitHub API"))
                 detail_ = L"Перевіряємо резервне посилання на останній реліз.";
             else if (update->stage == "verifying") detail_ = L"Перевіряємо підпис і SHA-256 клієнта.";
@@ -1640,7 +1648,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         result = application.run(show);
     } catch (const std::exception& error) {
         auto message = dash::fromUtf8(error.what());
-        MessageBoxW(nullptr, message.c_str(), L"DashClient Loader", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message.c_str(), DASH_PRODUCT L" Loader", MB_OK | MB_ICONERROR);
     }
     if (SUCCEEDED(initialized)) CoUninitialize();
     return result;

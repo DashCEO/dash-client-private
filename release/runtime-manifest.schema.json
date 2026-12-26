@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "properties": {
     "schema": {"const": 1},
+    "edition": {"const": "visuals"},
     "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "sourceCommit": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
     "releaseSequence": {"type": "integer", "minimum": 1},

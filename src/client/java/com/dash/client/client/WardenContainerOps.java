@@ -53,6 +53,7 @@ public final class WardenContainerOps {
     private String error = "";
     private long deadline;
     private int openContainerId = -1;
+    private long openedAtNanos;
     private boolean contentsReceived;
     private boolean reserved;
     private boolean awaitingCorrections;
@@ -231,16 +232,34 @@ public final class WardenContainerOps {
         return true;
     }
 
+    private static final Vec3[] AIM_POINTS = {
+            new Vec3(.5, .5, .5), new Vec3(.5, .81, .5),
+            new Vec3(.15, .74, .15), new Vec3(.85, .74, .15),
+            new Vec3(.15, .74, .85), new Vec3(.85, .74, .85),
+            new Vec3(.5, .16, .5)
+    };
+
+    /** Use the same unobstructed point for path selection, the camera and the actual click. */
+    static BlockHitResult visibleHit(Minecraft client, Vec3 eye, BlockPos chest) {
+        double reach = Math.min(WardenModule.SAFE_CHEST_REACH, client.player.blockInteractionRange());
+        if (chest.distToCenterSqr(eye) > reach * reach || !client.level.hasChunkAt(chest)
+                || !(client.level.getBlockState(chest).getBlock() instanceof ChestBlock)) return null;
+        for (Vec3 offset : AIM_POINTS) {
+            Vec3 point = offset.add(chest.getX(), chest.getY(), chest.getZ());
+            BlockHitResult hit = client.level.clip(new ClipContext(eye, point,
+                    ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
+            if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(chest)
+                    && eye.distanceToSqr(hit.getLocation()) <= reach * reach) return hit;
+        }
+        return null;
+    }
+
     private boolean interactChest(Minecraft client) {
         if (!ready(client) || owner != client.player || position == null || !client.level.hasChunkAt(position)
                 || !(client.level.getBlockState(position).getBlock() instanceof ChestBlock)
                 || ChestBlock.isChestBlockedAt(client.level, position)) return fail("The chest is unavailable or blocked");
-        Vec3 eye = owner.getEyePosition();
-        BlockHitResult hit = client.level.clip(new ClipContext(eye, Vec3.atCenterOf(position),
-                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, owner));
-        double reach = owner.blockInteractionRange();
-        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(position)
-                || eye.distanceToSqr(hit.getLocation()) > reach * reach) return fail("The chest is out of reach or obstructed");
+        BlockHitResult hit = visibleHit(client, owner.getEyePosition(), position);
+        if (hit == null) return fail("The chest is out of reach or obstructed");
         try {
             InteractionResult interaction = client.gameMode.useItemOn(owner, InteractionHand.MAIN_HAND, hit);
             if (interaction instanceof InteractionResult.Success success
@@ -301,6 +320,7 @@ public final class WardenContainerOps {
     }
 
     public String error() { return error; }
+    long openedAtNanos() { return openedAtNanos; }
     public BlockPos containerPos() { return position; }
     public boolean busy() { return operation != Operation.NONE; }
     public boolean tookItems() {
@@ -334,6 +354,7 @@ public final class WardenContainerOps {
         operation = Operation.NONE;
         result = Result.IDLE;
         openContainerId = -1;
+        openedAtNanos = 0;
         contentsReceived = false;
     }
 
@@ -400,6 +421,7 @@ public final class WardenContainerOps {
                 && (chest.getRowCount() == 3 || chest.getRowCount() == 6)) {
             current.menu = chest;
             current.openContainerId = packet.getContainerId();
+            current.openedAtNanos = System.nanoTime();
         } else {
             current.fail("The server opened a different kind of container");
         }

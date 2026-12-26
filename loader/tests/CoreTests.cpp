@@ -113,11 +113,16 @@ private:
     BCRYPT_KEY_HANDLE key_ = nullptr;
 };
 
-void jar(const fs::path& file, const std::string& version, const std::string& mod = "dash-client") {
+void jar(const fs::path& file, const std::string& version, const std::string& mod = "dash-client", bool visuals = false) {
     mz_zip_archive archive{};
     require(mz_zip_writer_init_heap(&archive, 0, 0) != 0, "cannot create test jar");
     std::string metadata = Json{{"schemaVersion", 1}, {"id", mod}, {"version", version},
         {"depends", {{"minecraft", "1.21.11"}, {"fabricloader", ">=0.19.5"}, {"java", ">=21"}}}}.dump();
+    if (visuals) {
+        auto info = Json::parse(metadata);
+        info["custom"]["dash:edition"] = "visuals";
+        metadata = info.dump();
+    }
     bool added = mz_zip_writer_add_mem(&archive, "fabric.mod.json", metadata.data(), metadata.size(), MZ_BEST_SPEED) != 0;
     void* data = nullptr;
     size_t size = 0;
@@ -140,6 +145,46 @@ Json manifest(const fs::path& jarPath, const std::string& version, int sequence)
             {"size", wp::file_size(jarPath)}, {"sha256", dash::Core::sha256File(jarPath)}}},
         {"dependencies", Json::array()}
     };
+}
+
+void editionSwitchTests(const fs::path& root, Signer& signer, const fs::path& clientJar) {
+    const auto shared = root / "editions";
+    const auto game = shared / "instance";
+    const auto active = game / "mods" / "dash-client.jar";
+    const auto other = game / "mods" / "independent.jar";
+    const auto visualJar = shared / "dash-visuals-1.0.33.jar";
+    dash::Core full(dash::AppPaths::under(shared / "data"), signer.trust);
+    dash::Core visual(dash::AppPaths::under(shared / "data", dash::Edition::Visuals), signer.trust);
+    require(full.paths().pin() != visual.paths().pin() && full.paths().cache != visual.paths().cache,
+            "edition update state must be separate");
+    jar(visualJar, "1.0.33", "dash-client", true);
+    jar(other, "1.0.33", "independent");
+    const auto original = dash::Core::sha256File(other);
+    auto f = manifest(clientJar, "1.0.33", 1033).dump();
+    auto v = manifest(visualJar, "1.0.33", 1);
+    v["edition"] = "visuals";
+    v["runtime"]["file"] = "dash-visuals-1.0.33.jar";
+    v["runtime"]["url"] = "https://github.com/DashCEO/dash-client-private/releases/download/visuals-v1.0.33/dash-visuals-1.0.33.jar";
+    const auto a = full.verifyRelease(f, signer.signature(f));
+    const auto b = visual.verifyRelease(v.dump(), signer.signature(v.dump()));
+    rejects([&]{ full.verifyRelease(b.manifestBytes, b.signatureBytes); }, "client accepted visuals");
+    rejects([&]{ visual.verifyRelease(a.manifestBytes, a.signatureBytes); }, "visuals accepted client");
+    rejects([&]{ dash::Core::inspectJar(clientJar, "dash-client", a.version, &b); }, "missing visual marker accepted");
+    rejects([&]{ dash::Core::inspectJar(visualJar, "dash-client", b.version, &a); }, "wrong visual marker accepted");
+    require(full.installRuntime(a, clientJar, game, false).verified, "initial client install");
+    rejects([&]{ visual.installRuntime(b, visualJar, game, true); }, "switched during game");
+    require(dash::Core::sha256File(active) == a.runtime.sha256, "active client changed");
+    require(visual.installRuntime(b, visualJar, game, false).verified, "switch to visuals");
+    require(full.verifyInstalled(game).edition == dash::Edition::Visuals &&
+            dash::Core::sha256File(active) == b.runtime.sha256, "wrong installed edition");
+    require(full.installRuntime(a, clientJar, game, false).verified, "switch back to client");
+    require(dash::Core::sha256File(active) == a.runtime.sha256 &&
+            dash::Core::sha256File(other) == original, "switch clobbered unrelated mod");
+    require(std::distance(fs::directory_iterator(game / "mods"), fs::directory_iterator{}) == 2, "duplicate JAR");
+    write(active, "externally changed");
+    rejects([&]{ visual.installRuntime(b, visualJar, game, false); }, "switch replaced unknown bytes");
+    require(dash::Core::sha256File(active) == dash::Core::sha256Bytes("externally changed"), "unowned file overwritten");
+    std::cout << "PASS editions: signed channels, marker, closed game, two-way switch, changed file, unrelated mods\n";
 }
 
 void shortPathCleanupRegression(const fs::path& temporary) {
@@ -564,6 +609,7 @@ int run() {
     auto release = core.verifyRelease(first.dump(), signer.signature(first.dump()));
     require(release.version == "1.0.33", "signed release was not read");
     loaderManifestTests(core, signer, release);
+    editionSwitchTests(temporary, signer, one);
     require(dash::Core::sha256Bytes("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA256 vector failed");
     auto invalidSignature = signer.signature(first.dump());
     rejects([&] { core.verifyRelease(first.dump() + " ", invalidSignature); }, "modified manifest accepted");
