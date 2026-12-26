@@ -19,6 +19,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Expected transient overlap with the other edition's installation.
+class InstallationBusy final : public CoreError {
+public:
+    using CoreError::CoreError;
+};
+
 enum class Edition { Client, Visuals };
 
 struct AppPaths {

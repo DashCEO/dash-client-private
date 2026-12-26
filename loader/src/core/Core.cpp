@@ -291,9 +291,13 @@ public:
         if (!mutex_) winError("Cannot create installation lock");
         DWORD wait = WaitForSingleObject(mutex_, 0);
         if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+            const auto error = GetLastError();
             CloseHandle(mutex_);
             mutex_ = nullptr;
-            throw CoreError("Another DashClient operation is active. Try again when it finishes.");
+            if (wait == WAIT_TIMEOUT)
+                throw InstallationBusy("Інший лоадер працює з інсталяцією. Повторіть дію після завершення.");
+            SetLastError(error);
+            winError("Cannot acquire installation lock");
         }
     }
     ~Lock() { if (mutex_) { ReleaseMutex(mutex_); CloseHandle(mutex_); } }
