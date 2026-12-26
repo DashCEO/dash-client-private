@@ -167,7 +167,7 @@ public final class AutoChunkReload {
 
     private static boolean active(Minecraft client) {
         return HudSettings.autoChunkReload() && client.level != null && client.player != null
-                && !SaveMode.isPaused() && !XRay.isRendering() && !client.player.isSpectator();
+                && !SaveMode.isPaused() && !client.player.isSpectator();
     }
 
     private static LevelChunk litChunk(ClientLevel world, int x, int z) {

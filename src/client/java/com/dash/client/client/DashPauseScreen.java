@@ -20,7 +20,7 @@ final class DashPauseScreen extends Screen {
     private int checkInTicks;
 
     DashPauseScreen() {
-        super(Component.literal(text("DashClient призупинено", "DashClient приостановлен", "DashClient paused")));
+        super(Component.literal(text("DashVisuals призупинено", "DashVisuals приостановлен", "DashVisuals paused")));
     }
 
     private Component description() {
@@ -53,7 +53,7 @@ final class DashPauseScreen extends Screen {
         addRenderableWidget(Button.builder(Component.literal(text("Готово", "Готово", "Done")), button -> onClose())
                 .bounds(width / 2 - (canRemove ? w + 3 : w / 2), y, w, 20).build());
         if (canRemove) {
-            addRenderableWidget(Button.builder(Component.literal("Remove DashClient"), button -> confirmRemoval())
+            addRenderableWidget(Button.builder(Component.literal("Remove DashVisuals"), button -> confirmRemoval())
                     .bounds(width / 2 + 3, y, w, 20).build());
         }
     }
@@ -70,7 +70,7 @@ final class DashPauseScreen extends Screen {
                 if (client.screen == this) rebuildWidgets();
                 else client.gui.getChat().addMessage(Component.literal("[Dash] ").append(description()));
             }));
-        }, Component.literal(text("Видалити DashClient із Minecraft?", "Удалить DashClient из Minecraft?", "Remove DashClient from Minecraft?")),
+        }, Component.literal(text("Видалити DashVisuals із Minecraft?", "Удалить DashVisuals из Minecraft?", "Remove DashVisuals from Minecraft?")),
                 Component.literal(text("Loader видалить лише mods/dash-client.jar, щойно файл звільниться. Не видаляйте спільну папку config під час гри.",
                         "Loader удалит только mods/dash-client.jar, когда файл освободится. Не удаляйте общую папку config во время игры.",
                         "Loader will remove only mods/dash-client.jar when it is free. Keep the shared config folder in place while playing.")),
@@ -109,3 +109,4 @@ final class DashPauseScreen extends Screen {
     @Override public Component getNarrationMessage() { return title.copy().append(". ").append(description()); }
     @Override public boolean isPauseScreen() { return false; }
 }
+

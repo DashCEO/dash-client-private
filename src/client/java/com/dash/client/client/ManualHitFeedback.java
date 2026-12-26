@@ -13,6 +13,7 @@ import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.EntityHitResult;
 import org.slf4j.Logger;
 
@@ -27,14 +28,24 @@ public final class ManualHitFeedback {
 
     public static void record(Minecraft client) {
         if (client.hitResult instanceof EntityHitResult selection) {
-            record(client, selection, DashClientClient.manualAttackSource());
+            record(client, selection, "manual");
         }
     }
 
-    static void recordTriggerBot(Minecraft client, EntityHitResult selection) {
-        record(client, selection, "trigger_bot");
+    static boolean isReady(Player player) {
+        return !player.onGround() && player.fallDistance > 0.0 && permitsCritical(player) && charged(player, 0);
     }
 
+    private static boolean permitsCritical(Player player) {
+        // Player.canCriticalAttack in Minecraft 1.21.11, for a living target.
+        return !player.onClimbable() && !player.isInWater() && !player.isMobilityRestricted()
+                && !player.isPassenger() && !player.isSprinting();
+    }
+
+    private static boolean charged(Player player, int ticksAhead) {
+        return player.getAttackStrengthScale(0.5F + ticksAhead) > 0.9F
+                && !player.cannotAttackWithItem(player.getMainHandItem(), ticksAhead);
+    }
     private static void record(Minecraft client, EntityHitResult selection, String source) {
         LocalPlayer player = client.player;
         if (!HudSettings.hitFeedback() || SaveMode.isPaused() || player == null
@@ -49,7 +60,7 @@ public final class ManualHitFeedback {
                 && now - hit.startedAt <= RESPONSE_NANOS && !hit.confirmed();
         logOnce(hit);
         hit = new Hit(player, target, selection.getLocation().distanceTo(player.getEyePosition()), source,
-                now, AimCritTiming.isReady(player), overlap || DashClientClient.hasUntrackedAttacks());
+                now, isReady(player), overlap);
     }
 
     public static void onDamage(Minecraft client, ClientboundDamageEventPacket packet) {
@@ -60,7 +71,7 @@ public final class ManualHitFeedback {
         boolean localMelee = packet.sourceCauseId() == playerId && packet.sourceDirectId() == playerId
                 && (packet.sourceType().is(DamageTypes.PLAYER_ATTACK) || packet.sourceType().is(DamageTypes.MACE_SMASH));
         // A second damage event can make the health update ambiguous.
-        current.ambiguous |= !localMelee || current.localDamage || DashClientClient.hasUntrackedAttacks();
+        current.ambiguous |= !localMelee || current.localDamage;
         if (localMelee && !current.localDamage) current.localDamageAt = System.nanoTime();
         current.localDamage |= localMelee;
     }

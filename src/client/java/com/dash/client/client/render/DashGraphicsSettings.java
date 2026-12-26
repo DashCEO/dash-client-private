@@ -5,7 +5,6 @@ import com.dash.client.client.DashConfigSession;
 import com.dash.client.client.SaveMode;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -252,7 +251,7 @@ public final class DashGraphicsSettings {
 
     public static void load() {
         try {
-            Path file = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+            Path file = com.dash.client.client.DashConfigSession.root().resolve(FILE_NAME);
             if (!Files.isRegularFile(file)) {
                 return;
             }

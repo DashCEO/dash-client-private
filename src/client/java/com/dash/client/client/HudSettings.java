@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import org.slf4j.Logger;
@@ -82,7 +81,7 @@ final class HudSettings {
         try {
             temporary = Files.createTempFile(file.getParent(), "dash-hud-", ".tmp");
             try (var output = Files.newBufferedWriter(temporary)) {
-                properties.store(output, "Dash Client HUD");
+                properties.store(output, "DashVisuals HUD");
             }
             DashConfigSession.checkWrite();
             try {
@@ -106,7 +105,7 @@ final class HudSettings {
 
     private static final String FILE_NAME = "dash-hud.properties";
     private static Path file() {
-        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+        return com.dash.client.client.DashConfigSession.root().resolve(FILE_NAME);
     }
 
     private static float readFloat(Properties properties, String key, float fallback, float min, float max) {

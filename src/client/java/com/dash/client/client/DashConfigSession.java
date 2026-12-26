@@ -23,9 +23,20 @@ public final class DashConfigSession {
 
     private DashConfigSession() {}
 
+    public static Path root() {
+        Path root = FabricLoader.getInstance().getConfigDir().resolve("dash-visuals");
+        try {
+            Files.createDirectories(root);
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unsafe visuals folder");
+            return root;
+        } catch (IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+    }
+
     static void capture() {
         try {
-            capture(FabricLoader.getInstance().getConfigDir());
+            capture(root());
         } catch (RuntimeException unavailable) {
             original = null;
             LogUtils.getLogger().warn("Config root unavailable during startup", unavailable);
@@ -54,7 +65,7 @@ public final class DashConfigSession {
 
     /** Null means a paused session no longer owns a usable directory. */
     public static Path fileForSave(String name) {
-        if (!SaveMode.isPaused()) return FabricLoader.getInstance().getConfigDir().resolve(name);
+        if (!SaveMode.isPaused()) return root().resolve(name);
         return canSave() ? original.path().resolve(name) : null;
     }
 

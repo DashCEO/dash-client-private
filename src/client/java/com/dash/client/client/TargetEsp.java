@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.Mth;
@@ -216,7 +215,7 @@ final class TargetEsp {
     static void load() {
         Path file = config();
         try {
-            Properties values = InventoryBindSupport.load(file);
+            Properties values = VisualBindings.load(file);
             enabled = Boolean.parseBoolean(values.getProperty("enabled", "false"));
             settings = Settings.read(values, Files.isRegularFile(file));
             dirty = false;
@@ -233,7 +232,7 @@ final class TargetEsp {
         try {
             Path target = DashConfigSession.fileForSave(FILE_NAME);
             if (target == null) return;
-            InventoryBindSupport.save(target, values, "Dash Client Target ESP");
+            VisualBindings.save(target, values, "DashVisuals Target ESP");
             dirty = false;
         } catch (IOException error) {
             LOGGER.warn("Could not save Dash Target ESP settings", error);
@@ -242,7 +241,7 @@ final class TargetEsp {
 
     private static final String FILE_NAME = "dash-target-esp.properties";
     private static Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+        return com.dash.client.client.DashConfigSession.root().resolve(FILE_NAME);
     }
 
     static void recordAttack(LivingEntity target) {

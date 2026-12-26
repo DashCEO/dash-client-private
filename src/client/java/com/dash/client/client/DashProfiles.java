@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Pattern;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -67,7 +66,7 @@ final class DashProfiles {
     }
 
     static String manage(Minecraft client, String action, String name) {
-        if (SaveMode.isPaused()) return "Dash Client зараз на паузі.";
+        if (SaveMode.isPaused()) return "DashVisuals зараз на паузі.";
         if (!PROFILE_NAME.matcher(name).matches()) {
             return NAME_HINT;
         }
@@ -109,7 +108,7 @@ final class DashProfiles {
     }
 
     private static Path profileDirectory() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-client").resolve("profiles");
+        return com.dash.client.client.DashConfigSession.root().resolve("profiles");
     }
 
     private static Path profileFile(String name) {
@@ -195,27 +194,10 @@ final class DashProfiles {
     private static Properties capture(Minecraft client) {
         Properties profile = new Properties();
         profile.setProperty("format", VERSION);
-        AimAssist.Settings aim = DashClientClient.profileAimSettings();
-        profile.setProperty("aim.speed", Float.toString(aim.strength()));
-        profile.setProperty("aim.smoothness", Float.toString(aim.smoothness()));
-        profile.setProperty("aim.radius", Float.toString(aim.radius()));
-        profile.setProperty("aim.durationMs", Integer.toString(aim.durationMs()));
-        profile.setProperty("aim.mode", aim.mode().name());
-        profile.setProperty("aim.auraTurnSpeed", Integer.toString(aim.auraTurnSpeed()));
-        profile.setProperty("aim.auraPriority", aim.auraPriority().name());
-        profile.setProperty("aim.auraCritTiming", Boolean.toString(aim.auraCritTiming()));
-        DashClientClient.captureAimOptions(profile);
         JumpCircles.capture(profile);
-        RadiusVisualizer.capture(profile);
         NoRender.capture(profile);
-        NoSlow.capture(profile);
-        WardenSettings.capture(profile);
         MotionBlur.capture(profile);
         TargetEsp.capture(profile);
-        TntTimer.capture(profile);
-        ShieldBreaker.capture(profile);
-        profile.setProperty("helper.config", com.dash.client.client.helper.HelperConfig.encoded());
-        profile.setProperty("velocity.force", Float.toString(Velocity.force()));
         HudSettings.Profile hud = HudSettings.profile();
         profile.setProperty("hud.scale", Float.toString(hud.scale()));
         profile.setProperty("hud.opacity", Float.toString(hud.opacity()));
@@ -241,33 +223,6 @@ final class DashProfiles {
         if (!VERSION.equals(profile.getProperty("format"))) {
             throw new IllegalArgumentException("Unsupported profile format");
         }
-        var helper = profile.containsKey("helper.config")
-                ? com.dash.client.client.helper.HelperConfig.decode(profile.getProperty("helper.config")) : null;
-        float speed = readFloat(profile, "aim.speed", 0.0F, 1.0F);
-        float smoothness = readFloat(profile, "aim.smoothness", 0.0F, 1.0F);
-        float aimRadius = profile.containsKey("aim.radius")
-                ? readFloat(profile, "aim.radius", AimAssist.MIN_RADIUS, AimAssist.MAX_RADIUS)
-                : AimAssist.DEFAULT_RADIUS;
-        int aimDuration = Integer.parseInt(profile.getProperty("aim.durationMs",
-                Integer.toString(AimAssist.DEFAULT_DURATION_MS)));
-        String storedMode = profile.getProperty("aim.mode");
-        AimAssist.Mode aimMode = storedMode == null ? AimAssist.Mode.SMART : AimAssist.Mode.valueOf(storedMode);
-        if (storedMode == null && aimDuration > AimAssist.MAX_DURATION_MS) aimDuration = AimAssist.DEFAULT_DURATION_MS;
-        if (aimDuration < AimAssist.MIN_DURATION_MS || aimDuration > AimAssist.MAX_DURATION_MS) {
-            throw new IllegalArgumentException("Aim Assist duration out of range");
-        }
-        int auraTurnSpeed = Integer.parseInt(profile.getProperty("aim.auraTurnSpeed",
-                Integer.toString(AimAssist.DEFAULT_AURA_TURN_SPEED)));
-        if (auraTurnSpeed < AimAssist.MIN_AURA_TURN_SPEED || auraTurnSpeed > AimAssist.MAX_AURA_TURN_SPEED) {
-            throw new IllegalArgumentException("Aura turn speed out of range");
-        }
-        var auraPriority = AimAssist.Priority.valueOf(profile.getProperty("aim.auraPriority",
-                AimAssist.DEFAULT_AURA_PRIORITY.name()));
-        boolean auraCritTiming = profile.containsKey("aim.auraCritTiming")
-                ? readBoolean(profile, "aim.auraCritTiming") : AimAssist.DEFAULT_AURA_CRIT_TIMING;
-        var aim = new AimAssist.Settings(speed, smoothness, aimRadius, aimDuration, aimMode, auraTurnSpeed,
-                auraPriority, auraCritTiming);
-        float force = readFloat(profile, "velocity.force", 0.0F, 1.0F);
         HudSettings.Profile hud = new HudSettings.Profile(
                 Float.parseFloat(profile.getProperty("hud.scale", "")),
                 Float.parseFloat(profile.getProperty("hud.opacity", "")),
@@ -280,9 +235,6 @@ final class DashProfiles {
         for (String label : DashClientClient.profileModules().keySet()) {
             if (label.equals("Atmosphere") && profile.containsKey("atmosphere.mode")) continue;
             String key = "module." + label;
-            if (label.equals("FTHelper") && !profile.containsKey(key) && profile.containsKey("module.Trap Preview")) {
-                key = "module.Trap Preview";
-            }
             if (profile.containsKey(key)) modules.put(label, readBoolean(profile, key));
         }
         Map<KeyMapping, InputConstants.Key> bindings = new LinkedHashMap<>();
@@ -295,19 +247,15 @@ final class DashProfiles {
             }
         }
 
-        DashClientClient.applyProfileAim(aim);
-        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !RadiusVisualizer.apply(profile) || !MotionBlur.apply(profile)
-                || !NoRender.apply(profile) || !NoSlow.apply(profile) || !WardenSettings.apply(profile)
-                || !TargetEsp.apply(profile) || !TntTimer.apply(profile) || !ShieldBreaker.apply(profile)) {
+        if (!JumpCircles.apply(profile) || !MotionBlur.apply(profile)
+                || !NoRender.apply(profile) || !TargetEsp.apply(profile)) {
             throw new IllegalArgumentException("Could not apply ported module settings");
         }
         HudSettings.applyProfile(hud);
-        Velocity.setForce(force);
         DashClientClient.applyProfileModules(modules);
         Atmosphere.applyProfile(profile);
         DashAppearance.applyProfile(profile);
         DashHudLayout.apply(profile);
-        if (helper != null) com.dash.client.client.helper.HelperConfig.apply(helper);
         if (!bindings.isEmpty()) {
             bindings.forEach((mapping, key) -> {
                 mapping.setDown(false);
@@ -322,7 +270,7 @@ final class DashProfiles {
     }
 
     private static boolean isDashBinding(KeyMapping mapping) {
-        return mapping.getName().startsWith("key.dash-client.");
+        return mapping.getName().startsWith("key.dash-visuals.");
     }
 
     private static InputConstants.Key readBinding(String value) {
@@ -351,20 +299,12 @@ final class DashProfiles {
         };
     }
 
-    private static float readFloat(Properties profile, String key, float min, float max) {
-        float value = Float.parseFloat(profile.getProperty(key, ""));
-        if (!Float.isFinite(value) || value < min || value > max) {
-            throw new IllegalArgumentException("Invalid value for " + key);
-        }
-        return value;
-    }
-
     private static void write(Path file, Properties profile) throws IOException {
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), "dash-profile-", ".tmp");
         try {
             try (var writer = Files.newBufferedWriter(temporary)) {
-                profile.store(writer, "Dash Client profile");
+                profile.store(writer, "DashVisuals profile");
             }
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

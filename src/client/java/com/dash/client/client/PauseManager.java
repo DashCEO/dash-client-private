@@ -48,7 +48,7 @@ final class PauseManager {
                 DashBindInput.reset();
             });
             step("Dash menu", () -> {
-                if (client.screen instanceof DashDashboardScreen || client.screen instanceof DashClientClient.DashClickGui) {
+                if (client.screen instanceof DashDashboardScreen) {
                     client.setScreen(null);
                 }
             });

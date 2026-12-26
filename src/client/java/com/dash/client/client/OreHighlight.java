@@ -175,7 +175,7 @@ final class OreHighlight {
     }
 
     private static boolean canShow(Minecraft client, Camera camera) {
-        return enabled && !XRay.isRendering() && !SaveMode.isPaused() && !client.options.hideGui && client.level != null
+        return enabled && !SaveMode.isPaused() && !client.options.hideGui && client.level != null
                 && client.player != null && !client.player.isSpectator()
                 && camera.isInitialized() && camera.entity() == client.player;
     }

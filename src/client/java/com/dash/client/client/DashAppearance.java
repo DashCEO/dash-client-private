@@ -7,6 +7,8 @@ import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -15,7 +17,6 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
@@ -454,7 +455,7 @@ final class DashAppearance {
         try {
             Path target = DashConfigSession.fileForSave(FILE_NAME);
             if (target == null) return false;
-            DashWaypoints.writeJson(target, GSON.toJson(new Store(snapshot(), themes, favorites)));
+            writeJson(target, GSON.toJson(new Store(snapshot(), themes, favorites)));
             dirty = false;
             return true;
         } catch (IOException problem) {
@@ -483,7 +484,23 @@ final class DashAppearance {
 
     private static boolean validFavorite(String id) { return id != null && !id.isBlank() && id.length() <= 160; }
     private static final String FILE_NAME = "dash-appearance.json";
-    private static Path file() { return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME); }
+    private static void writeJson(Path target, String json) throws IOException {
+        DashConfigSession.checkWrite();
+        Path temporary = Files.createTempFile(target.getParent(), "visuals-theme-", ".tmp");
+        try {
+            Files.writeString(temporary, json);
+            DashConfigSession.checkWrite();
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            DashConfigSession.discardTemporary(temporary);
+        }
+    }
+
+    private static Path file() { return DashConfigSession.root().resolve(FILE_NAME); }
     private static int alpha(int rgb, int alpha) { return (alpha << 24) | (rgb & 0xFFFFFF); }
 
     private static float[] defaultMetrics() {

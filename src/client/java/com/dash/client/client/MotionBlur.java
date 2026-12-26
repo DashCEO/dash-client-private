@@ -4,7 +4,6 @@ import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 
 public final class MotionBlur {
@@ -24,7 +23,7 @@ public final class MotionBlur {
 
     public static void register() {
         try {
-            var p = InventoryBindSupport.load(config());
+            var p = VisualBindings.load(config());
             enabled = Boolean.parseBoolean(p.getProperty("enabled", "false"));
             settings = new Settings(Double.parseDouble(p.getProperty("strength", "1")),
                     Integer.parseInt(p.getProperty("samples", "32")), Boolean.parseBoolean(p.getProperty("depth", "true")),
@@ -66,7 +65,7 @@ public final class MotionBlur {
         p.setProperty("thirdPerson", Boolean.toString(next.thirdPerson()));
         p.setProperty("refreshCompensation", Boolean.toString(next.refreshCompensation()));
         try {
-            InventoryBindSupport.save(config(), p, "Dash Client Motion Blur");
+            VisualBindings.save(config(), p, "DashVisuals Motion Blur");
             return true;
         } catch (IOException error) {
             LogUtils.getLogger().warn("Could not save Dash Motion Blur settings", error);
@@ -75,7 +74,7 @@ public final class MotionBlur {
     }
 
     private static java.nio.file.Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-motion-blur.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-motion-blur.properties");
     }
 
     static boolean requested() {

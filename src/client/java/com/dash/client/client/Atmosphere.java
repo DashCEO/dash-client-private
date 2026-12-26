@@ -9,7 +9,6 @@ import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.fog.FogData;
@@ -567,6 +566,6 @@ public final class Atmosphere {
     }
 
     private static Path configFile() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-atmosphere.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-atmosphere.properties");
     }
 }

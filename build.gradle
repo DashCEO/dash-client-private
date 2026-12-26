@@ -60,23 +60,9 @@ dependencies {
     clientRuntimeOnly('org.lwjgl:lwjgl-yoga:3.3.3') { transitive = false }
     clientRuntimeOnly('org.lwjgl:lwjgl-yoga:3.3.3:natives-windows') { transitive = false }
 
-    implementation "org.jcodec:jcodec:0.2.5"
-    implementation "org.jcodec:jcodec-javase:0.2.5"
-
-    include "org.jcodec:jcodec:0.2.5"
-    include "org.jcodec:jcodec-javase:0.2.5"
-
-    for (String module : ['netty-handler-proxy', 'netty-codec-socks']) {
-        implementation("io.netty:$module:4.2.7.Final") { transitive = false }
-        include("io.netty:$module:4.2.7.Final") { transitive = false }
-    }
 }
 
 processResources {
-    from('Animations') {
-        include 'Intro.mp4', 'Startup.mp4'
-        into 'com/dash/client/client'
-    }
     inputs.property "version", project.version
 
     filesMatching("fabric.mod.json") {
@@ -86,23 +72,6 @@ processResources {
 
 tasks.withType(JavaCompile).configureEach {
     it.options.release = 21
-}
-
-def nicknameFile = providers.environmentVariable('DASH_NICKNAME_FILE')
-def nicknameSetup = providers.environmentVariable('DASH_NICKNAME_SETUP')
-def skipStartupIntro = providers.environmentVariable('DASH_SKIP_STARTUP')
-tasks.withType(JavaExec).configureEach {
-    if (name in ['runClient', 'runRtxClient', 'runRtxSafeClient']) {
-        if (nicknameFile.isPresent()) {
-            systemProperty 'dash.launcherNicknameFile', nicknameFile.get()
-            if (nicknameSetup.getOrElse('0') == '1') {
-                systemProperty 'dash.launcherNicknameSetup', 'true'
-            }
-        }
-        if (skipStartupIntro.getOrElse('0') == '1') {
-            systemProperty 'dash.skipStartupIntro', 'true'
-        }
-    }
 }
 
 java {
@@ -134,7 +103,7 @@ tasks.withType(JavaCompile).configureEach {
 publishing {
     publications {
         create("mavenJava", MavenPublication) {
-            artifactId = "dash-client"
+            artifactId = "dash-visuals"
             from components.java
         }
     }
@@ -142,3 +111,55 @@ publishing {
     repositories {
     }
 }
+
+// Verify the remapped distributable, including references from otherwise permitted classes.
+def visualsJar = tasks.named('remapJar').flatMap { it.archiveFile }
+tasks.register('verifyVisualsJar') {
+    dependsOn tasks.named('remapJar')
+    inputs.file(visualsJar)
+    def expectedVersion = project.version.toString()
+    doLast {
+        new java.util.zip.ZipFile(visualsJar.get().asFile).withCloseable { archive ->
+            def json = { String path ->
+                def entry = archive.getEntry(path)
+                if (entry == null) throw new GradleException("Missing " + path)
+                archive.getInputStream(entry).withCloseable { new groovy.json.JsonSlurper().parse(it) }
+            }
+            def mod = json('fabric.mod.json')
+            if (mod.id != 'dash-client' || mod.version != expectedVersion ||
+                mod.custom['dash:edition'] != 'visuals' || mod.environment != 'client' ||
+                mod.mixins*.config != ['dash-client.mixins.json']) {
+                throw new GradleException('Incorrect DashVisuals identity or entrypoints')
+            }
+            def mixins = json('dash-client.mixins.json')
+            def registered = mixins.client.collect { mixins.package.replace('.', '/') + '/' + it + '.class' }
+            def names = archive.entries().collect { it.name }
+            def present = names.findAll { it.contains('/mixin/') && it.endsWith('.class') && !it.contains('$') }
+            if (registered.sort() != present.sort()) throw new GradleException('Visual mixin list differs from JAR')
+            if (names.findAll { it.endsWith('.jar') } != ['META-INF/jars/glintwein-fabric-0.1.2+mc1.21.11.jar']) {
+                throw new GradleException('Unexpected embedded dependency')
+            }
+            def forbidden = ['XRay', 'DashCombat', 'AimAssist', 'TriggerBot', 'KillAura', 'WardenModule',
+                    'WardenNavigator', 'AutoBuy', 'AutoSell', 'AutoTotem', 'AutoSwap', 'NoSlow',
+                    'FTHelper', 'DashRotationController', 'VisualsSmoke', 'MinecraftAttackInvoker']
+            def classes = names.findAll { it.endsWith('.class') }
+            classes.each { name ->
+                String data = archive.getInputStream(archive.getEntry(name)).withCloseable {
+                    new String(it.bytes, java.nio.charset.StandardCharsets.ISO_8859_1)
+                }
+                if (forbidden.any { name.contains(it) || data.contains(it) } ||
+                    name.startsWith('com/dash/client/client/core/') || name.startsWith('com/dash/client/client/helper/')) {
+                    throw new GradleException('Non-visual code in ' + name)
+                }
+            }
+            ['uk_ua', 'ru_ru', 'en_us'].each { language ->
+                def strings = json('assets/dash-client/lang/' + language + '.json')
+                if (strings.keySet().count { it.startsWith('key.dash-visuals.module.') } != 24)
+                    throw new GradleException('Incorrect shortcut translation count in ' + language)
+            }
+            logger.lifecycle("Visuals JAR passed: " + classes.size() + " classes, " +
+                    registered.size() + " mixins, 24 shortcuts per locale")
+        }
+    }
+}
+tasks.named('check') { dependsOn tasks.named('verifyVisualsJar') }

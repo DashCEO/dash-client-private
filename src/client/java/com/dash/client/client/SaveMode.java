@@ -10,6 +10,6 @@ public final class SaveMode {
     }
 
     static boolean isManagedBinding(KeyMapping binding) {
-        return binding.getName().startsWith("key.dash-client.");
+        return binding.getName().startsWith("key.dash-visuals.");
     }
 }

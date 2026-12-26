@@ -2,18 +2,14 @@
   "schemaVersion": 1,
   "id": "dash-client",
   "version": "${version}",
-  "name": "Dash Client",
-  "description": "Dash Client",
+  "name": "DashVisuals",
+  "description": "Visual effects, rendering, cosmetics and HUD for Fabric 1.21.11",
   "authors": [
-    "Me!"
+    "DashClient"
   ],
-  "contact": {
-    "homepage": "https://fabricmc.net/",
-    "sources": "https://github.com/fabricmc/fabric-example-mod"
-  },
   "license": "CC0-1.0",
   "icon": "assets/dash-client/icon.png",
-  "environment": "*",
+  "environment": "client",
   "entrypoints": {
     "main": [
       "com.dash.client.DashClient"
@@ -26,10 +22,6 @@
     {
       "config": "dash-client.mixins.json",
       "environment": "client"
-    },
-    {
-      "config": "dash-ip-config.mixins.json",
-      "environment": "client"
     }
   ],
   "depends": {
@@ -37,5 +29,8 @@
     "minecraft": "~1.21.11",
     "java": ">=21",
     "fabric-api": "*"
+  },
+  "custom": {
+    "dash:edition": "visuals"
   }
 }

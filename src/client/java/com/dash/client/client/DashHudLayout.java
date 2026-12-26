@@ -5,13 +5,10 @@ import static com.dash.client.client.DashLanguage.text;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import org.slf4j.Logger;
 
@@ -23,33 +20,9 @@ public final class DashHudLayout {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String KEY = "hudLayout.";
     private static final int MARGIN = 5;
-    private static final int METRIC_WIDTH = 104;
-    private static final int METRIC_HEIGHT = 13;
-    private static final long CLICK_WINDOW = 1_000_000_000L;
-    private static final long NOTICE_DURATION = 3_500_000_000L;
     private static final Widget[] WIDGETS = Widget.values();
     private static final Entry[] ENTRIES = new Entry[WIDGETS.length];
     private static final RuntimeBounds[] BOUNDS = new RuntimeBounds[WIDGETS.length];
-    private static final long[] CLICKS = new long[128];
-    private static final Notice[] NOTICES = new Notice[4];
-    private static final String[] ACTIVE_NAMES = new String[8];
-    private static List<DashClientClient.DashboardModule> moduleList = List.of();
-    private static boolean[] moduleStates = {};
-    private static int clickHead;
-    private static int clickCount;
-    private static int sampledClicks = -1;
-    private static int activeCount;
-    private static int visibleActiveCount;
-    private static int noticeCount;
-    private static int lastX;
-    private static int lastY;
-    private static int lastZ;
-    private static String coordinates = "";
-    private static String rate = "0";
-    private static String activeOverflow = "";
-    private static String waypoint;
-    private static Object world;
-    private static boolean worldReady;
     private static boolean dirty;
     private static float widgetOpacity = 1;
     private static int widgetAccent;
@@ -64,24 +37,12 @@ public final class DashHudLayout {
     enum Widget {
         WATERMARK("Водяний знак", "Водяной знак", "Watermark", 200, 25, .50F, .00F),
         FPS("FPS", "FPS", "FPS", 104, 13, .00F, .08F),
-        PING("Пінг", "Пинг", "Ping", 104, 13, 1.00F, .00F),
-        COORDINATES("Координати", "Координаты", "Coordinates", 166, 13, .00F, .91F),
-        CPS("Кліки/с", "Клики/с", "CPS", 104, 13, .00F, .97F),
         KEYSTROKES("Клавіші руху", "Клавиши движения", "Keystrokes", 104, 13, .00F, .14F),
         ARMOR("Броня", "Броня", "Armor", 104, 40, .00F, .26F),
         POTIONS("Ефекти зілля", "Эффекты зелий", "Potions", 104, 28, .00F, .48F),
-        NOTIFICATIONS("Повідомлення", "Уведомления", "Notifications", 164, 24, .50F, .00F),
         TARGET("Панель цілі", "Панель цели", "Target HUD", 150, 34, .55F, .63F),
-        ACTIVE_MODULES("Активні модулі", "Активные модули", "Active modules", 104, 45, 1.00F, .45F),
-        WAYPOINTS("Мітки маршруту", "Точки маршрута", "Waypoints", 104, 13, .00F, .85F),
-        STAFF("Модератори", "Модераторы", "StaffList", 104, 24, 1.00F, .36F),
-        KEYBINDS("Гарячі клавіші", "Горячие клавиши", "Keybinds", 104, 24, 1.00F, .23F),
-        RADAR("Радар", "Радар", "Radar", 104, 31, 1.00F, .14F),
-        SERVER_TPS("TPS сервера", "TPS сервера", "Server TPS", 104, 13, 1.00F, .07F),
-        COOLDOWNS("Перезарядка", "Перезарядки", "Cooldowns", 104, 13, 1.00F, .30F),
         TOTEMS("Тотеми", "Тотемы", "Totems", 104, 13, .00F, .58F),
-        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F),
-        HELPER("FT Helper", "FT Helper", "FT Helper", 180, 55, .00F, .76F);
+        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F);
 
         final String uk;
         final String ru;
@@ -105,12 +66,6 @@ public final class DashHudLayout {
 
         String label() { return text(uk, ru, en); }
 
-        boolean usesLegacyFeature() {
-            return switch (this) {
-                case ACTIVE_MODULES, CPS, COORDINATES, NOTIFICATIONS -> false;
-                default -> true;
-            };
-        }
     }
 
     private static final class Entry {
@@ -130,14 +85,10 @@ public final class DashHudLayout {
         private float y = Float.NaN;
     }
 
-    private record Notice(String title, String detail, long started) {}
-
     private DashHudLayout() {}
 
     static boolean enabled(Widget widget) {
-        if (widget.usesLegacyFeature()) return DashClientClient.hudWidgetFeatureEnabled(widget);
-        int visibility = entry(widget).visibility;
-        return visibility >= 0 ? visibility == 1 : widget == Widget.COORDINATES;
+        return DashClientClient.hudWidgetFeatureEnabled(widget);
     }
 
     static void toggle(Widget widget) {
@@ -298,11 +249,11 @@ public final class DashHudLayout {
     private static Entry entry(Widget widget) { return ENTRIES[widget.ordinal()]; }
     private static RuntimeBounds bounds(Widget widget) { return BOUNDS[widget.ordinal()]; }
     private static final String FILE_NAME = "dash-hud-layout.properties";
-    private static Path file() { return InventoryBindSupport.configFile(FILE_NAME); }
+    private static Path file() { return VisualBindings.configFile(FILE_NAME); }
 
     static void load() {
         try {
-            read(InventoryBindSupport.load(file()));
+            read(VisualBindings.load(file()));
         } catch (IOException | IllegalArgumentException exception) {
             LOGGER.warn("Could not read the Dash HUD layout", exception);
         }
@@ -315,7 +266,7 @@ public final class DashHudLayout {
         try {
             Path target = DashConfigSession.fileForSave(FILE_NAME);
             if (target == null) return;
-            InventoryBindSupport.save(target, properties, "Dash HUD layout");
+            VisualBindings.save(target, properties, "Dash HUD layout");
             dirty = false;
         } catch (IOException exception) {
             LOGGER.warn("Could not save the Dash HUD layout", exception);
@@ -331,7 +282,7 @@ public final class DashHudLayout {
             properties.setProperty(widget.prefix + "size", Float.toString(entry.size));
             properties.setProperty(widget.prefix + "opacity", Float.toString(entry.opacity));
             properties.setProperty(widget.prefix + "accent", Integer.toUnsignedString(entry.accent));
-            if (entry.visibility >= 0) properties.setProperty(widget.prefix + "visible", Boolean.toString(enabled(widget)));
+            properties.setProperty(widget.prefix + "visible", Boolean.toString(enabled(widget)));
         }
     }
 
@@ -381,219 +332,4 @@ public final class DashHudLayout {
         }
     }
 
-    public static void recordLeftClick(Minecraft client) {
-        if (client.screen != null || client.level == null || SaveMode.isPaused() || !enabled(Widget.CPS)) return;
-        long now = System.nanoTime();
-        expireClicks(now);
-        if (clickCount == CLICKS.length) {
-            clickHead = (clickHead + 1) % CLICKS.length;
-            clickCount--;
-        }
-        CLICKS[(clickHead + clickCount) % CLICKS.length] = now;
-        clickCount++;
-    }
-
-    private static void expireClicks(long now) {
-        while (clickCount > 0 && now - CLICKS[clickHead] >= CLICK_WINDOW) {
-            clickHead = (clickHead + 1) % CLICKS.length;
-            clickCount--;
-        }
-    }
-
-    static void notify(String title, String detail) {
-        if (!enabled(Widget.NOTIFICATIONS) || SaveMode.isPaused()) return;
-        if (noticeCount == NOTICES.length) {
-            System.arraycopy(NOTICES, 1, NOTICES, 0, --noticeCount);
-        }
-        NOTICES[noticeCount++] = new Notice(title, detail, System.nanoTime());
-    }
-
-    static void tick(Minecraft client) {
-        if (SaveMode.isPaused()) return;
-        if (client.level == null || client.player == null) {
-            if (worldReady) clearTransient();
-            return;
-        }
-        boolean changedWorld = world != client.level;
-        if (changedWorld) {
-            world = client.level;
-            clickCount = 0;
-            clearNotices();
-        }
-        long now = System.nanoTime();
-        expireClicks(now);
-        if (enabled(Widget.CPS) && sampledClicks != clickCount) {
-            sampledClicks = clickCount;
-            rate = Integer.toString(clickCount);
-        }
-        if (enabled(Widget.COORDINATES)) {
-            var pos = client.player.blockPosition();
-            if (coordinates.isEmpty() || lastX != pos.getX() || lastY != pos.getY() || lastZ != pos.getZ()) {
-                lastX = pos.getX();
-                lastY = pos.getY();
-                lastZ = pos.getZ();
-                coordinates = lastX + " / " + lastY + " / " + lastZ;
-            }
-        }
-        waypoint = enabled(Widget.WAYPOINTS) ? DashWaypoints.hudSummary(client) : null;
-        int expired = 0;
-        while (expired < noticeCount && now - NOTICES[expired].started() >= NOTICE_DURATION) expired++;
-        if (expired > 0) {
-            int oldCount = noticeCount;
-            noticeCount -= expired;
-            System.arraycopy(NOTICES, expired, NOTICES, 0, noticeCount);
-            Arrays.fill(NOTICES, noticeCount, oldCount, null);
-        }
-        updateModuleStates(changedWorld || !worldReady);
-        worldReady = true;
-    }
-
-    static void clearTransient() {
-        clickHead = 0;
-        clickCount = 0;
-        sampledClicks = -1;
-        rate = "0";
-        Arrays.fill(ACTIVE_NAMES, null);
-        activeCount = 0;
-        visibleActiveCount = 0;
-        activeOverflow = "";
-        clearNotices();
-        coordinates = "";
-        waypoint = null;
-        world = null;
-        worldReady = false;
-    }
-
-    private static void clearNotices() {
-        Arrays.fill(NOTICES, 0, noticeCount, null);
-        noticeCount = 0;
-    }
-
-    private static void updateModuleStates(boolean initial) {
-        if (!enabled(Widget.ACTIVE_MODULES) && !enabled(Widget.NOTIFICATIONS)) return;
-        if (moduleList.isEmpty()) moduleList = DashClientClient.dashboardModules();
-        if (moduleStates.length != moduleList.size()) {
-            moduleStates = new boolean[moduleList.size()];
-            initial = true;
-        }
-        int oldOverflow = activeCount - visibleActiveCount;
-        activeCount = 0;
-        visibleActiveCount = 0;
-        for (int i = 0; i < moduleStates.length; i++) {
-            var module = moduleList.get(i);
-            if (module.category().equals("Client")) continue;
-            boolean on = module.enabled().getAsBoolean();
-            if (on) {
-                activeCount++;
-                if (visibleActiveCount < ACTIVE_NAMES.length) ACTIVE_NAMES[visibleActiveCount++] = module.label().get();
-            }
-            if (!initial && on != moduleStates[i]) {
-                notify(module.label().get(), on ? text("Увімкнено", "Включено", "Enabled")
-                        : text("Вимкнено", "Выключено", "Disabled"));
-            }
-            moduleStates[i] = on;
-        }
-        int overflow = activeCount - visibleActiveCount;
-        if (overflow != oldOverflow) activeOverflow = overflow > 0 ? "+" + overflow : "";
-    }
-
-    static void drawExtras(GuiGraphics graphics, Minecraft client) {
-        if (SaveMode.isPaused() || client.level == null || client.player == null) return;
-        int height = graphics.guiHeight();
-        int width = graphics.guiWidth();
-        metric(graphics, client, Widget.COORDINATES, 8, height - 51, Widget.COORDINATES.width, "XYZ", coordinates);
-        metric(graphics, client, Widget.CPS, 8, height - 35, METRIC_WIDTH, "CPS", rate);
-        if (waypoint != null) metric(graphics, client, Widget.WAYPOINTS, 8, height - 67, METRIC_WIDTH,
-                text("Мітка", "Метка", "Mark"), waypoint);
-        drawActive(graphics, client, width - METRIC_WIDTH - 8, height / 2);
-        drawNotifications(graphics, client);
-    }
-
-    private static void metric(GuiGraphics graphics, Minecraft client, Widget widget,
-                               int x, int y, int width, String label, String value) {
-        if (!beginProjected(graphics, widget, x, y, width, METRIC_HEIGHT, HudSettings.scale())) return;
-        try {
-            if (width == METRIC_WIDTH) {
-                DashHud.drawMetric(graphics, client.font, 0, 0, label, value, HudSettings.accent());
-            } else {
-                var font = DashTypography.font(client.font);
-                DashHud.panel(graphics, 0, 0, width, METRIC_HEIGHT);
-                DashUIRenderer.drawString(graphics, font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
-                String amount = DashHud.fit(font, value, width - 30);
-                DashUIRenderer.drawString(graphics, font, amount, width - DashUIRenderer.width(font, amount) - 6, 3,
-                        HudSettings.textColor(DashHud.textColor()), false);
-            }
-        } finally {
-            end(graphics);
-        }
-    }
-
-    private static void drawActive(GuiGraphics graphics, Minecraft client, int x, int y) {
-        if (activeCount == 0) return;
-        int spacing = 12 + DashAppearance.hudSpacing();
-        int overflow = activeCount - visibleActiveCount;
-        int height = (visibleActiveCount + (overflow > 0 ? 1 : 0)) * spacing + 3;
-        if (!beginProjected(graphics, Widget.ACTIVE_MODULES, x, y, METRIC_WIDTH, height, HudSettings.scale())) return;
-        try {
-            var font = DashTypography.font(client.font);
-            DashHud.panel(graphics, 0, 0, METRIC_WIDTH, height);
-            for (int i = 0; i < visibleActiveCount; i++) {
-                int top = 3 + i * spacing;
-                DashShape.fill(graphics, 5, top + 1, 7, top + 8, 1, HudSettings.color(HudSettings.accent()));
-                DashUIRenderer.drawString(graphics, font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
-                        top, HudSettings.textColor(DashHud.textColor()), false);
-            }
-            if (overflow > 0) {
-                DashUIRenderer.drawString(graphics, font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
-                        HudSettings.textColor(DashHud.mutedColor()), false);
-            }
-        } finally {
-            end(graphics);
-        }
-    }
-
-    private static void drawNotifications(GuiGraphics graphics, Minecraft client) {
-        if (noticeCount == 0) return;
-        int width = 164;
-        int height = noticeCount * 24;
-        float defaultScale = Math.min(HudSettings.scale(), graphics.guiWidth() / 408.0F);
-        float x = (graphics.guiWidth() - width * defaultScale) * .5F;
-        float y = enabled(Widget.WATERMARK)
-                ? positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())
-                    + displayedHeight(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()) + 6
-                : 8;
-        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, y, width, height, defaultScale)) return;
-        try {
-            var font = DashTypography.font(client.font);
-            long now = System.nanoTime();
-            int background = DashAppearance.panel(0xE9121920);
-            for (int i = 0; i < noticeCount; i++) {
-                Notice notice = NOTICES[i];
-                long age = now - notice.started();
-                float fade = Mth.clamp(Math.min(age / 180_000_000F, (NOTICE_DURATION - age) / 240_000_000F), 0, 1);
-                int top = i * 24 + Math.round((1 - fade) * 2);
-                int topShade = faded(ARGB.srgbLerp(.14F, background, HudSettings.accent()), fade);
-                int bottomShade = faded(background, fade);
-                Dash2DRenderer.gradient(graphics, 0, top, width, 22, 5, topShade, bottomShade, bottomShade, bottomShade);
-                Dash2DRenderer.glow(graphics, 3, top + 5, 2, 12, 1, 6, faded(HudSettings.accent(), fade * .45F));
-                DashShape.fill(graphics, 3, top + 5, 5, top + 17, 1, faded(HudSettings.accent(), fade));
-                if (fade > .02F) {
-                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
-                            HudSettings.textColor(withFade(DashHud.textColor(), fade)), false);
-                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
-                            HudSettings.textColor(withFade(DashHud.mutedColor(), fade)), false);
-                }
-            }
-        } finally {
-            end(graphics);
-        }
-    }
-
-    private static int faded(int color, float fade) {
-        return HudSettings.color(withFade(color, fade));
-    }
-
-    private static int withFade(int color, float fade) {
-        return (Math.round((color >>> 24) * fade) << 24) | (color & 0xFFFFFF);
-    }
 }

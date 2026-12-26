@@ -79,7 +79,7 @@ final class DashHud {
         DashShape.fill(graphics, x + 6, y + 4, x + 18, y + 16, 3,
                 HudSettings.color(HudSettings.shade(.22F)));
         DashDashboardIcons.draw(graphics, DashDashboardScreen.Icon.DASH, x + 7, y + 5, accent);
-        DashUIRenderer.drawString(graphics, font, "DASH CLIENT", x + 23, y + 6, text, false);
+        DashUIRenderer.drawString(graphics, font, "DASHVISUALS", x + 23, y + 6, text, false);
         DashShape.fill(graphics, x + 95, y + 8, x + 99, y + 12, 2, secondary);
     }
 
@@ -97,7 +97,7 @@ final class DashHud {
         if (watermarkFade < .005F) return;
 
         Font font = DashTypography.font(client.font);
-        String name = NameProtect.isEnabled() ? "Dash Player" : client.getUser().getName();
+        String name = client.getUser().getName();
         var playerInfo = client.getConnection() == null ? null : client.getConnection().getPlayerInfo(client.player.getUUID());
         int ping = HudSettings.watermarkPing() ? (playerInfo == null ? 0 : Math.max(0, playerInfo.getLatency())) : -1;
         int fps = HudSettings.watermarkFps() ? Math.max(0, client.getFps()) : -1;
@@ -121,13 +121,7 @@ final class DashHud {
                     watermarkColor(0x526D83CB), watermarkColor(0xD3151728));
             graphics.blit(RenderPipelines.GUI_TEXTURED, WATERMARK_LOGO, 8, 4, 0, 0, 18, 18,
                     1254, 1254, 1254, 1254, watermarkColor(0xFFFFFFFF));
-            if (NameProtect.isEnabled()) {
-                DashShape.fill(graphics, 40, 8, 51, 19, 3, watermarkColor(0xFF464B75));
-                DashShape.fill(graphics, 43, 9, 48, 14, 2, watermarkColor(0xFFC7CEEC));
-                DashShape.fill(graphics, 41, 15, 50, 19, 2, watermarkColor(0xFF929DCA));
-            } else {
                 PlayerFaceRenderer.draw(graphics, client.player.getSkin(), 39, 6, 14, watermarkColor(0xFFFFFFFF));
-            }
             DashUIRenderer.drawString(graphics, font, watermarkName, 58, 9, textColor, false);
             int x = sampledWatermarkWidth - 14;
             if (fps >= 0) {
@@ -255,7 +249,7 @@ final class DashHud {
             DashShape.fill(graphics, 0, 0, TARGET_WIDTH, height, 7, background);
         }
 
-        String name = StringDecomposer.getPlainText(NameProtect.mask(target.getName()));
+        String name = StringDecomposer.getPlainText(target.getName());
         if (target instanceof AbstractClientPlayer player) {
             PlayerFaceRenderer.draw(graphics, player.getSkin(), 6, 6, 22, HudSettings.color(0xFFFFFFFF));
         } else {
@@ -288,7 +282,7 @@ final class DashHud {
             drawSmallItem(graphics, target, activity, 7, TARGET_HEIGHT + 2);
             String label = usingItem ? text("Використовує", "Использует", "Using") : text("Щойно", "Недавно", "Recent");
             int nameX = 23 + DashUIRenderer.width(font, label);
-            String itemName = StringDecomposer.getPlainText(NameProtect.mask(activity.getHoverName()));
+            String itemName = StringDecomposer.getPlainText(activity.getHoverName());
             DashUIRenderer.drawString(graphics, font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
             DashUIRenderer.drawString(graphics, font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
                     HudSettings.textColor(textColor()), false);

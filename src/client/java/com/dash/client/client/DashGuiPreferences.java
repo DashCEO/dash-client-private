@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
-import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 
 /** Small GUI-only preferences. Gameplay modules and the HUD configuration are independent. */
@@ -146,6 +145,6 @@ final class DashGuiPreferences {
     }
 
     private static Path file() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-clickgui.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-clickgui.properties");
     }
 }

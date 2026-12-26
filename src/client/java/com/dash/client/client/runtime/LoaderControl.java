@@ -64,7 +64,7 @@ public final class LoaderControl {
         Path cache = originJar.toAbsolutePath().normalize();
         if (!Path.of("").toRealPath().equals(game) || !canonicalDirectory(directory) || !canonicalDirectory(mods)
                 || !canonicalFile(inventory) || !canonicalFile(installed) || !canonicalFile(cache)
-                || !cache.endsWith(Path.of("cache", hash, "dash-client-" + version + ".jar"))
+                || !cache.endsWith(Path.of("visuals", "cache", hash, "dash-visuals-" + version + ".jar"))
                 || !canonicalDirectory(cache.getParent()) || !canonicalDirectory(cache.getParent().getParent())
                 || Files.isSameFile(installed, cache))
             throw new IOException("Invalid cached Runtime location");

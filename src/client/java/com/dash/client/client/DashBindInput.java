@@ -85,7 +85,7 @@ public final class DashBindInput {
         if (!canDispatch(client)) return false;
         for (Binding binding : bindings) {
             if (matches(binding.key(), key)) {
-                return !InventoryBindSupport.conflicts(client, binding.key()) && binding.onPress().test(client);
+                return !VisualBindings.conflicts(client, binding.key()) && binding.onPress().test(client);
             }
         }
         return false;

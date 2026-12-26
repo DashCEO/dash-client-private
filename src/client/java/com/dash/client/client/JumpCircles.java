@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
@@ -46,7 +45,7 @@ public final class JumpCircles {
 
     public static void register() {
         try {
-            var p = InventoryBindSupport.load(config());
+            var p = VisualBindings.load(config());
             enabled = Boolean.parseBoolean(p.getProperty("enabled", "false"));
             var d = Settings.defaults();
             settings = new Settings(Mode.valueOf(p.getProperty("mode", d.mode().name())),
@@ -91,7 +90,7 @@ public final class JumpCircles {
         p.setProperty("distortion", Double.toString(next.distortion()));
         p.setProperty("color", Integer.toString(next.color()));
         try {
-            InventoryBindSupport.save(config(), p, "Dash Client Jump Circles");
+            VisualBindings.save(config(), p, "DashVisuals Jump Circles");
             return true;
         } catch (IOException error) {
             LogUtils.getLogger().warn("Could not save Dash Jump Circles settings", error);
@@ -100,7 +99,7 @@ public final class JumpCircles {
     }
 
     private static java.nio.file.Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-jump-circles.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-jump-circles.properties");
     }
 
     public static void jumped(LivingEntity entity) {

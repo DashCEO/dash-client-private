@@ -3,23 +3,16 @@ package com.dash.client.client;
 import net.minecraft.client.Minecraft;
 
 final class TerrainVisuals {
-    // Chunk workers read this snapshot. Change both flags before invalidating meshes.
-    private static volatile TerrainState state = new TerrainState(false, false);
+    private static volatile boolean grassTint;
 
     private TerrainVisuals() {}
 
     static void refresh(Minecraft client) {
-        boolean xray = client.level != null && !SaveMode.isPaused() && XRay.isEnabled();
-        boolean grassTint = CosmicSky.isActive(client.level);
-        TerrainState previous = state;
-        if (previous.xray() == xray && previous.grassTint() == grassTint) return;
-
-        state = new TerrainState(xray, grassTint);
+        boolean active = CosmicSky.isActive(client.level);
+        if (active == grassTint) return;
+        grassTint = active;
         if (client.level != null) client.levelRenderer.allChanged();
     }
 
-    static boolean isXRayRendering() { return !SaveMode.isPaused() && state.xray(); }
-    static boolean isGrassTintActive() { return !SaveMode.isPaused() && state.grassTint(); }
-
-    private record TerrainState(boolean xray, boolean grassTint) {}
+    static boolean isGrassTintActive() { return !SaveMode.isPaused() && grassTint; }
 }

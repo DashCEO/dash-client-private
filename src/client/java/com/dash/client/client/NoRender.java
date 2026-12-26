@@ -10,7 +10,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ColorParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
@@ -45,7 +44,7 @@ public final class NoRender {
     public static void initialize() {
         finishSaving();
         try {
-            Properties stored = InventoryBindSupport.load(config());
+            Properties stored = VisualBindings.load(config());
             EnumSet<Effect> next = parse(stored, EnumSet.noneOf(Effect.class));
             enabled = Boolean.parseBoolean(stored.getProperty("enabled", "false"));
             selected = next;
@@ -136,7 +135,7 @@ public final class NoRender {
     }
 
     private static Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-no-render.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-no-render.properties");
     }
 
     private static void save() {
@@ -146,7 +145,7 @@ public final class NoRender {
         capture(stored);
         writes = writes.thenRunAsync(() -> {
             try {
-                InventoryBindSupport.save(config(), stored, "Dash Client No Render");
+                VisualBindings.save(config(), stored, "DashVisuals No Render");
             } catch (IOException error) {
                 LogUtils.getLogger().warn("Could not save No Render settings", error);
             }

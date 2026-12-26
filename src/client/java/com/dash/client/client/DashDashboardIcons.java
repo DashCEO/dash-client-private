@@ -20,7 +20,7 @@ final class DashDashboardIcons {
                 box(graphics, x, y + 6, 4, color);
                 box(graphics, x + 6, y + 6, 4, color);
             }
-            case COMBAT -> {
+            case SWORDS -> {
                 diagonal(graphics, x + 1, y + 1, 9, 1, color);
                 diagonal(graphics, x + 9, y + 1, 9, -1, color);
                 bar(graphics, x + 1, y + 7, 3, 1, color);

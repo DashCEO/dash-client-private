@@ -28,18 +28,7 @@ final class DashModuleBindings {
         for (var module : DashClientClient.dashboardModules()) {
             String id = module.id();
             if (BY_MODULE.containsKey(id)) continue;
-            String nativeName = nativeKeyName(id);
-            if (nativeName != null) {
-                // KeyMapping's registry is already populated by its constructor, even before
-                // Minecraft Options exists. Do not register another handler for native keys.
-                KeyMapping nativeKey = KeyMapping.get(nativeName);
-                if (nativeKey != null) BY_MODULE.put(id, nativeKey);
-                else LOGGER.warn("Native Dash key {} was not registered before module shortcuts", nativeName);
-                continue;
-            }
-
-            String persistedId = id.equals("FTHelper") ? "Trap Preview" : id;
-            String name = "key.dash-client.module." + persistedId.toLowerCase(Locale.ROOT)
+            String name = "key.dash-visuals.module." + id.toLowerCase(Locale.ROOT)
                     .replaceAll("[^a-z0-9]+", "_").replaceAll("^_|_$", "");
             KeyMapping key = KeyMapping.get(name);
             if (key == null) {
@@ -65,21 +54,6 @@ final class DashModuleBindings {
     }
 
     static KeyMapping bindingFor(String moduleId) {
-        KeyMapping mapping = BY_MODULE.get(moduleId);
-        if (mapping != null) return mapping;
-        String nativeName = nativeKeyName(moduleId);
-        return nativeName == null ? null : KeyMapping.get(nativeName);
-    }
-
-    private static String nativeKeyName(String id) {
-        if (id == null) return null;
-        return switch (id) {
-            case "Trigger Bot" -> "key.dash-client.trigger_bot";
-            case "Aim Assist" -> "key.dash-client.aim-assist";
-            case "Freelook" -> "key.dash-client.freelook";
-            case "Marks" -> "key.dash-client.marks";
-            case "Zoom" -> "key.dash-client.zoom";
-            default -> null;
-        };
+        return BY_MODULE.get(moduleId);
     }
 }

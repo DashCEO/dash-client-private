@@ -1,0 +1,34 @@
+import org.gradle.api.tasks.SourceSetContainer
+
+// This source set only exists on an explicit, isolated validation run.
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def suite = project.file('validation/visuals').canonicalFile
+        def root = new File(suite, 'run').canonicalFile
+        def isolated = new File(root, System.getProperty('dash.visuals.case', 'local')).canonicalFile
+        if (!isolated.toPath().startsWith(root.toPath()) || isolated == root) throw new GradleException('Invalid test directory')
+        def sources = project.extensions.getByType(SourceSetContainer)
+        def client = sources.getByName('client')
+        def tests = sources.create('visualsSmoke')
+        tests.java.setSrcDirs([new File(suite, 'src')])
+        tests.resources.setSrcDirs([new File(suite, 'resources')])
+        tests.compileClasspath += client.compileClasspath + client.output
+        project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        client.runtimeClasspath += tests.output
+        def loom = project.extensions.getByName('loom')
+        loom.mods.create('dash-visuals-test') { sourceSet(tests) }
+        loom.runs.named('rtxSafeClient') {
+            runDir(isolated.absolutePath)
+            if (getRunDirectory().get().asFile.canonicalFile != isolated) throw new GradleException('Isolated game directory required')
+            ideConfigGenerated(false)
+            vmArg('-Ddash.visuals.test=' + isolated.absolutePath)
+
+            vmArg '-Ddash.rtxBorderless=false'
+
+            programArgs('--username', 'DashVisualsQA', '--width', '1440', '--height', '864', '--disableMultiplayer')
+            task { dependsOn(project.tasks.named(tests.classesTaskName)) }
+        }
+    }
+}
+

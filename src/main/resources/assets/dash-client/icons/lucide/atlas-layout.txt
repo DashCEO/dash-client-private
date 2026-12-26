@@ -1,6 +1,6 @@
 DASH zap
 GRID layout-grid
-COMBAT swords
+SWORDS swords
 MOVE arrow-right
 PLAYER user-round
 RENDER monitor

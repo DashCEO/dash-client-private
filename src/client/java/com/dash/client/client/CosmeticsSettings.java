@@ -1,6 +1,5 @@
 package com.dash.client.client;
 
-import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,7 +53,7 @@ final class CosmeticsSettings {
     }
 
     private static Path file() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-cosmetics.properties");
+        return com.dash.client.client.DashConfigSession.root().resolve("dash-cosmetics.properties");
     }
 
     private static void save() {

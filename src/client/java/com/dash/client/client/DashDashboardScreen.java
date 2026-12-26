@@ -72,7 +72,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     public DashDashboardScreen() { this(null); }
     DashDashboardScreen(Screen parent) {
-        super(Component.literal("Dash Client"));
+        super(Component.literal("DashVisuals"));
         this.parent = parent;
         for (int i = 0; i < hits.length; i++) hits[i] = new Hit();
     }
@@ -100,7 +100,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         layoutWidth = -1;
         layout();
         filter();
-        if (selected != null && (selected.module.id().equals("Atmosphere") || selected.module.id().equals("Auto Warden"))) refreshModuleControls();
+        if (selected != null && selected.module.id().equals("Atmosphere")) refreshModuleControls();
     }
 
     private void filter() {
@@ -220,20 +220,19 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         panel(g, r);
         icon(g, Icon.DASH, r.x + (wide ? 16 : 12), wide ? 32 : 27, wide ? 21 : 16, accent);
         if (wide) {
-            heading(g, "Dash Client", r.x + 43, 36, TEXT, railWidth - 48);
-            label(g, "Client Categories", r.x + 16, 86, MUTED, railWidth - 24);
+            heading(g, "DashVisuals", r.x + 43, 36, TEXT, railWidth - 48);
+            label(g, text("Категорії", "Категории", "Categories"), r.x + 16, 86, MUTED, railWidth - 24);
         }
         int top = wide ? 108 : 61;
         int step = wide ? 32 : 26;
         int visible = wide ? NAV.length : Math.max(1, (panelHeight - 115) / step);
         navOffset = wide ? 0 : Mth.clamp(navOffset, 0, Math.max(0, NAV.length - visible));
         int settingsStart = Nav.CONFIGS.ordinal();
-        int settingsFooter = Nav.SETTINGS.ordinal();
         for (int i = navOffset; i < Math.min(NAV.length, navOffset + visible); i++) {
             int y = wide && i >= settingsStart
-                    ? (i < settingsFooter ? 384 + (i - settingsStart) * step : 548 + (i - settingsFooter) * step)
+                    ? 316 + (i - settingsStart) * step
                     : top + (i - navOffset) * step;
-            if (wide && i == settingsStart) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
+            if (wide && i == settingsStart) label(g, text("Керування", "Управление", "Preferences"), r.x + 16, 295, MUTED, railWidth - 24);
             Nav nav = NAV[i];
             boolean selectedNav = nav == category;
             int rowHeight = wide ? 27 : 25;
@@ -255,7 +254,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         if (inside(lastMouseX, lastMouseY, r.x + 8, footer, r.right() - 8, panelHeight - 21))
             tooltip = text("Інструменти клієнта", "Инструменты клиента", "Client tools");
         if (wide) {
-            heading(g, "Dash Client", r.x + 43, footer + 11, TEXT, railWidth - 53);
+            heading(g, "DashVisuals", r.x + 43, footer + 11, TEXT, railWidth - 53);
             label(g, "v" + VERSION + " · Fabric 1.21.11", r.x + 43, footer + 27, MUTED, railWidth - 53);
         }
     }
@@ -304,7 +303,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private void function(GuiGraphics g) {
         Rect r = functionBounds;
         panel(g, r);
-        sectionHeader(g, r, "Function", Icon.COMBAT, selected == null ? null : selected.module.enabled().getAsBoolean());
+        sectionHeader(g, r, "Function", Icon.VISUAL, selected == null ? null : selected.module.enabled().getAsBoolean());
         int x = r.x + 12, right = r.right() - 12;
         int pickerY = r.y + 39;
         field(g, x, pickerY, right, pickerY + 30);
@@ -469,7 +468,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         fill(g, x, y, right, y + 52, DashAppearance.glass() ? 0x8030343C : 0xFF1C2028, 8);
         int inset = DashGuiPreferences.previewLayout() == 0 ? 8 : 15;
         icon(g, Icon.DASH, x + inset, y + 11, 16, controlAccent());
-        String name = minecraft.player == null ? "Dash Client" : NameProtect.isEnabled() ? "Dash Player" : minecraft.player.getName().getString();
+        String name = minecraft.player == null ? "DashVisuals" : minecraft.player.getName().getString();
         label(g, name, x + inset + 23, y + 10, TEXT, right - x - inset - 33);
         int ping = 0;
         if (minecraft.player != null && minecraft.getConnection() != null) {
@@ -675,7 +674,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (closeAt != 0) return true;
         if (captureKey != null) {
-            if (InventoryBindSupport.assign(minecraft, captureKey, InputConstants.Type.MOUSE.getOrCreate(event.button()))) captureKey = null;
+            if (VisualBindings.assign(minecraft, captureKey, InputConstants.Type.MOUSE.getOrCreate(event.button()))) captureKey = null;
             else notifyStatus(text("Ця кнопка зайнята іншим модулем Dash", "Эта кнопка занята другим модулем Dash", "This button is used by another Dash module"));
             return true;
         }
@@ -805,7 +804,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 var control = controls.get(popupControl);
                 if (!control.setValue(index)) failed();
                 closePopup();
-                if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")) refreshModuleControls();
+                if (control.id().equals("atmosphere.mode")) refreshModuleControls();
             }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
             default -> { }
@@ -815,7 +814,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private void navigate(Nav nav) {
         closePopup();
         switch (nav) {
-            case CONFIGS, FRIENDS, WAYPOINTS -> minecraft.setScreen(new DashLibraryScreen(this, nav.key));
+            case CONFIGS -> minecraft.setScreen(new DashLibraryScreen(this, nav.key));
             case SETTINGS -> minecraft.setScreen(new DashAppearanceScreen(this));
             case SEARCH -> focusSearch();
             default -> { category = nav; search.setValue(""); filter(); }
@@ -865,8 +864,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     @Override public boolean captureDashKey(KeyEvent event) {
         if (captureKey == null) return false;
-        if (event.key() == GLFW.GLFW_KEY_BACKSPACE || event.key() == GLFW.GLFW_KEY_DELETE) InventoryBindSupport.unbind(minecraft, captureKey);
-        else if (event.key() != GLFW.GLFW_KEY_ESCAPE && !InventoryBindSupport.assign(minecraft, captureKey, event)) {
+        if (event.key() == GLFW.GLFW_KEY_BACKSPACE || event.key() == GLFW.GLFW_KEY_DELETE) VisualBindings.unbind(minecraft, captureKey);
+        else if (event.key() != GLFW.GLFW_KEY_ESCAPE && !VisualBindings.assign(minecraft, captureKey, event)) {
             notifyStatus(text("Ця клавіша зайнята іншим модулем Dash", "Эта клавиша занята другим модулем Dash", "This key is used by another Dash module"));
             return true;
         }
@@ -1094,23 +1093,23 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private static Component searchLabel() { return Component.literal(text("Пошук модулів", "Поиск модулей", "Search modules")); }
     private static boolean inside(double x, double y, int left, int top, int right, int bottom) { return x >= left && x < right && y >= top && y < bottom; }
     private static Icon moduleIcon(String category) {
-        return switch (category) { case "Combat" -> Icon.COMBAT; case "Movement" -> Icon.MOVE; case "Player", "Utility" -> Icon.PLAYER;
-            case "Render" -> Icon.RENDER; case "Visual", "Cosmetics" -> Icon.VISUAL; case "FT Helper" -> Icon.PIN;
-            default -> Icon.CLIENT; };
+        return switch (category) {
+            case "Render" -> Icon.RENDER;
+            case "Visuals", "Cosmetics" -> Icon.VISUAL;
+            default -> Icon.ELEMENTS;
+        };
     }
-    enum Icon { DASH, GRID, COMBAT, MOVE, PLAYER, RENDER, VISUAL, CLIENT, CONFIG, FRIEND, PIN, SLIDERS, SEARCH, STAR, LANGUAGE, PALETTE, FULL, PREVIEW, ELEMENTS, PAUSE }
+    enum Icon { DASH, GRID, SWORDS, MOVE, PLAYER, RENDER, VISUAL, CLIENT, CONFIG, FRIEND, PIN, SLIDERS, SEARCH, STAR, LANGUAGE, PALETTE, FULL, PREVIEW, ELEMENTS, PAUSE }
     private enum Nav {
-        ALL("All", "Усе", "Все", Icon.GRID), COMBAT("Combat", "Бій", "Бой", Icon.COMBAT),
-        MOVEMENT("Movement", "Рух", "Движение", Icon.MOVE), PLAYER("Player", "Гравець", "Игрок", Icon.PLAYER),
-        RENDER("Render", "Рендер", "Рендер", Icon.RENDER), VISUAL("Visual", "Візуал", "Визуал", Icon.VISUAL),
-        CLIENT("Client", "Клієнт", "Клиент", Icon.CLIENT), FT_HELPER("FT Helper", "FT Helper", "FT Helper", Icon.PIN),
+        ALL("All", "Усе", "Все", Icon.GRID),
+        VISUAL("Visuals", "Візуали", "Визуалы", Icon.VISUAL), RENDER("Render", "Рендер", "Рендер", Icon.RENDER),
+        COSMETICS("Cosmetics", "Косметика", "Косметика", Icon.PALETTE), HUD("HUD", "HUD", "HUD", Icon.ELEMENTS),
         CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
-        FRIENDS("Friends", "Друзі", "Друзья", Icon.FRIEND), WAYPOINTS("Waypoints", "Мітки", "Метки", Icon.PIN),
         SETTINGS("Settings", "Налаштування", "Настройки", Icon.SLIDERS), SEARCH("Search", "Пошук", "Поиск", Icon.SEARCH);
         final String key, uk, ru; final Icon icon;
         Nav(String key, String uk, String ru, Icon icon) { this.key = key; this.uk = uk; this.ru = ru; this.icon = icon; }
         String label() { return text(uk, ru, key); }
-        boolean matches(String value) { return key.equals(value) || this == PLAYER && value.equals("Utility") || this == VISUAL && value.equals("Cosmetics"); }
+        boolean matches(String value) { return key.equals(value); }
     }
     private enum Popup { NONE, MODULES, CHOICE, MULTI, TEXT, COLOR, LANGUAGE, LAYOUT, THEME, TOOLS }
     private enum Action { NAVIGATE, PAUSE, GRAPHICS, LAB, SEARCH, FAVORITES, LANGUAGE, THEME, TOOLS, FULLSCREEN, COMPACT_PAGE,

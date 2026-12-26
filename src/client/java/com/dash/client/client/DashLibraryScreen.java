@@ -53,7 +53,7 @@ final class DashLibraryScreen extends Screen {
         field = addWidget(new EditBox(ui, left + INSET + 7, top + 38,
                 panelWidth - INSET * 2 - 14, 16, Component.literal(page.hint())));
         field.setBordered(false);
-        field.setMaxLength(page == Page.FRIENDS ? 16 : 48);
+        field.setMaxLength(48);
         field.setValue(input);
         field.setHint(Component.literal(page.hint()));
         field.setResponder(value -> input = value);
@@ -65,9 +65,6 @@ final class DashLibraryScreen extends Screen {
         try {
             entries = switch (page) {
                 case CONFIGS -> DashProfiles.names().stream().map(name -> new Entry(name, "")).toList();
-                case FRIENDS -> Friends.names().stream().map(name -> new Entry(name, "")).toList();
-                case WAYPOINTS -> DashWaypoints.current(minecraft).stream()
-                        .map(marker -> new Entry(marker.name(), marker.x() + " / " + marker.y() + " / " + marker.z())).toList();
             };
         } catch (IOException | UncheckedIOException exception) {
             entries = List.of();
@@ -94,9 +91,7 @@ final class DashLibraryScreen extends Screen {
                 text("Назад", "Назад", "Back"), mouseX, mouseY);
         DashShape.frame(graphics, left + INSET, top + 32, right - INSET, top + 53, 5, 0xFF3D4654, 0xFF171C24);
         if (entries.isEmpty()) {
-            String empty = page == Page.WAYPOINTS && minecraft.level == null
-                    ? text("Відкрий світ, щоб керувати мітками.", "Открой мир, чтобы управлять метками.", "Open a world to manage waypoints.")
-                    : text("Список порожній", "Список пуст", "No entries");
+            String empty = text("Список порожній", "Список пуст", "No entries");
             DashUIRenderer.drawString(graphics, ui, DashHud.fit(ui, empty, right - left - INSET * 2), left + INSET, top + 65, MUTED, false);
         }
         for (int row = 0; row < capacity() && scroll + row < entries.size(); row++) {
@@ -187,8 +182,6 @@ final class DashLibraryScreen extends Screen {
     private void apply(Action action, String value) {
         status = switch (page) {
             case CONFIGS -> DashProfiles.manage(minecraft, action == Action.REMOVE ? "delete" : action.verb, value);
-            case FRIENDS -> Friends.manage(action.verb, value);
-            case WAYPOINTS -> DashWaypoints.manage(minecraft, action.verb, value);
         };
         refresh();
     }
@@ -206,9 +199,7 @@ final class DashLibraryScreen extends Screen {
     private record Entry(String name, String detail) {}
 
     private enum Page {
-        CONFIGS("Профілі", "Профили", "Configs", Action.SAVE, Action.LOAD, Action.REMOVE),
-        FRIENDS("Друзі", "Друзья", "Friends", Action.ADD, Action.REMOVE),
-        WAYPOINTS("Точки маршруту", "Точки маршрута", "Waypoints", Action.ADD, Action.RANGE, Action.REMOVE);
+        CONFIGS("Профілі", "Профили", "Configs", Action.SAVE, Action.LOAD, Action.REMOVE);
 
         final String ua;
         final String ru;
@@ -227,8 +218,6 @@ final class DashLibraryScreen extends Screen {
         String hint() {
             return switch (this) {
                 case CONFIGS -> text("Назва профілю", "Название профиля", "Profile name");
-                case FRIENDS -> text("Нік Minecraft", "Ник Minecraft", "Minecraft username");
-                case WAYPOINTS -> text("Назва мітки або дальність", "Имя метки или дальность", "Waypoint name or distance");
             };
         }
     }
@@ -236,8 +225,6 @@ final class DashLibraryScreen extends Screen {
     private enum Action {
         SAVE("save", "Зберегти", "Сохранить", "Save"),
         LOAD("load", "Завантажити", "Загрузить", "Load"),
-        ADD("add", "Додати", "Добавить", "Add"),
-        RANGE("range", "Дальність", "Дальность", "Distance"),
         REMOVE("remove", "Видалити", "Удалить", "Delete");
 
         final String verb;
