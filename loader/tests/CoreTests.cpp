@@ -147,46 +147,6 @@ Json manifest(const fs::path& jarPath, const std::string& version, int sequence)
     };
 }
 
-void editionSwitchTests(const fs::path& root, Signer& signer, const fs::path& clientJar) {
-    const auto shared = root / "editions";
-    const auto game = shared / "instance";
-    const auto active = game / "mods" / "dash-client.jar";
-    const auto other = game / "mods" / "independent.jar";
-    const auto visualJar = shared / "dash-visuals-1.0.33.jar";
-    dash::Core full(dash::AppPaths::under(shared / "data"), signer.trust);
-    dash::Core visual(dash::AppPaths::under(shared / "data", dash::Edition::Visuals), signer.trust);
-    require(full.paths().pin() != visual.paths().pin() && full.paths().cache != visual.paths().cache,
-            "edition update state must be separate");
-    jar(visualJar, "1.0.33", "dash-client", true);
-    jar(other, "1.0.33", "independent");
-    const auto original = dash::Core::sha256File(other);
-    auto f = manifest(clientJar, "1.0.33", 1033).dump();
-    auto v = manifest(visualJar, "1.0.33", 1);
-    v["edition"] = "visuals";
-    v["runtime"]["file"] = "dash-visuals-1.0.33.jar";
-    v["runtime"]["url"] = "https://github.com/DashCEO/dash-client-private/releases/download/visuals-v1.0.33/dash-visuals-1.0.33.jar";
-    const auto a = full.verifyRelease(f, signer.signature(f));
-    const auto b = visual.verifyRelease(v.dump(), signer.signature(v.dump()));
-    rejects([&]{ full.verifyRelease(b.manifestBytes, b.signatureBytes); }, "client accepted visuals");
-    rejects([&]{ visual.verifyRelease(a.manifestBytes, a.signatureBytes); }, "visuals accepted client");
-    rejects([&]{ dash::Core::inspectJar(clientJar, "dash-client", a.version, &b); }, "missing visual marker accepted");
-    rejects([&]{ dash::Core::inspectJar(visualJar, "dash-client", b.version, &a); }, "wrong visual marker accepted");
-    require(full.installRuntime(a, clientJar, game, false).verified, "initial client install");
-    rejects([&]{ visual.installRuntime(b, visualJar, game, true); }, "switched during game");
-    require(dash::Core::sha256File(active) == a.runtime.sha256, "active client changed");
-    require(visual.installRuntime(b, visualJar, game, false).verified, "switch to visuals");
-    require(full.verifyInstalled(game).edition == dash::Edition::Visuals &&
-            dash::Core::sha256File(active) == b.runtime.sha256, "wrong installed edition");
-    require(full.installRuntime(a, clientJar, game, false).verified, "switch back to client");
-    require(dash::Core::sha256File(active) == a.runtime.sha256 &&
-            dash::Core::sha256File(other) == original, "switch clobbered unrelated mod");
-    require(std::distance(fs::directory_iterator(game / "mods"), fs::directory_iterator{}) == 2, "duplicate JAR");
-    write(active, "externally changed");
-    rejects([&]{ visual.installRuntime(b, visualJar, game, false); }, "switch replaced unknown bytes");
-    require(dash::Core::sha256File(active) == dash::Core::sha256Bytes("externally changed"), "unowned file overwritten");
-    std::cout << "PASS editions: signed channels, marker, closed game, two-way switch, changed file, unrelated mods\n";
-}
-
 void shortPathCleanupRegression(const fs::path& temporary) {
     auto fixture = temporary / "long-cleanup-ownership-directory";
     dash::Core longCore(dash::AppPaths::under(fixture), {});
@@ -272,6 +232,75 @@ Json commandFixture(const Json& grant, const std::string& action, DWORD pid, std
         {"runtimeSha256", grant.at("runtimeSha256")}, {"pid", pid}, {"startedMs", start},
         {"mac", hex(digest.data(), digest.size())}};
 }
+
+void editionIsolationTests(const fs::path& root, Signer& signer, const fs::path& clientJar) {
+    const auto shared = root / "editions";
+    const auto game = shared / "instance";
+    const auto active = game / "mods" / "dash-client.jar";
+    const auto other = game / "mods" / "independent.jar";
+    const auto visualJar = shared / "dash-visuals-1.0.33.jar";
+    dash::Core full(dash::AppPaths::under(shared / "data"), signer.trust);
+    dash::Core visual(dash::AppPaths::under(shared / "data", dash::Edition::Visuals), signer.trust);
+    require(full.paths().pin() != visual.paths().pin() && full.paths().cache != visual.paths().cache,
+            "edition update state must be separate");
+    require(dash::AppPaths::under(visual.paths().dataRoot(), dash::Edition::Visuals).root == visual.paths().root,
+            "updater restart nested the private Visuals data directory");
+    jar(visualJar, "1.0.33", "dash-visuals", true);
+    jar(other, "1.0.33", "independent");
+    const auto original = dash::Core::sha256File(other);
+    auto f = manifest(clientJar, "1.0.33", 1033).dump();
+    auto v = manifest(visualJar, "1.0.33", 1);
+    v["edition"] = "visuals";
+    v["runtime"]["file"] = "dash-visuals-1.0.33.jar";
+    v["runtime"]["url"] = "https://github.com/DashCEO/dash-client-private/releases/download/visuals-v1.0.33/dash-visuals-1.0.33.jar";
+    const auto a = full.verifyRelease(f, signer.signature(f));
+    const auto b = visual.verifyRelease(v.dump(), signer.signature(v.dump()));
+    rejects([&]{ full.verifyRelease(b.manifestBytes, b.signatureBytes); }, "client accepted visuals");
+    rejects([&]{ visual.verifyRelease(a.manifestBytes, a.signatureBytes); }, "visuals accepted client");
+    rejects([&]{ dash::Core::inspectJar(clientJar, "dash-client", a.version, &b); }, "missing visual marker accepted");
+    rejects([&]{ dash::Core::inspectJar(visualJar, "dash-client", b.version, &a); }, "wrong visual marker accepted");
+    require(full.installRuntime(a, clientJar, game, false).verified, "initial client install");
+    rejects([&]{ visual.installRuntime(b, visualJar, game, true); }, "switched during game");
+    require(dash::Core::sha256File(active) == a.runtime.sha256, "active client changed");
+    require(visual.installRuntime(b, visualJar, game, false).verified, "install visuals next to client");
+    const auto privateDir = game / ".dash-visuals";
+    const auto visualActive = privateDir / "mods" / "dash-visuals.jar";
+    auto requireBoth = [&] {
+        require(full.verifyInstalled(game).verified && visual.verifyInstalled(game).verified, "independent installs not verified");
+        require(dash::Core::sha256File(active) == a.runtime.sha256 && dash::Core::sha256File(visualActive) == b.runtime.sha256,
+                "installation changed another edition");
+        require(dash::Core::sha256File(other) == original, "unrelated mod overwritten");
+    };
+    requireBoth();
+    auto remove = [&](dash::Core& target, dash::Core& opposite, const fs::path& dir) {
+        TestProcess child;
+        auto cmd = commandFixture(readFixture(dir / "control.json"), "remove", child.process.dwProcessId, processStart(child.process.hProcess));
+        child.finish();
+        write(dir / "remove.json", cmd.dump());
+        require(opposite.processRuntimeRequests().empty(), "other loader consumed removal");
+        auto events = target.processRuntimeRequests();
+        if (!events.empty() && events[0].action != dash::RuntimeAction::Removed) std::cerr << events[0].message << "\n";
+        require(events.size() == 1 && events[0].instanceDir == fs::canonical(game) &&
+            events[0].action == dash::RuntimeAction::Removed && opposite.verifyInstalled(game).verified, "removal crossed products");
+    };
+    remove(visual, full, privateDir / ".dash-loader");
+    require(!fs::exists(visualActive) && visual.installRuntime(b, visualJar, game, false, true).verified, "visuals reinstall");
+    requireBoth();
+    remove(full, visual, game / ".dash-loader");
+    require(!fs::exists(active) && full.installRuntime(a, clientJar, game, false, true).verified, "full reinstall");
+    requireBoth();
+    write(active, "externally changed");
+    require(visual.installRuntime(b, visualJar, game, false).verified, "unverified client prevented Visuals installation");
+    auto files = visual.prepareFabricSession(game, b, std::string(32, 'a'));
+    auto list = privateDir / ".dash-loader" / ("fabric-" + std::string(32, 'a')) / "mods.txt";
+    std::ifstream in(list);
+    std::string paths{std::istreambuf_iterator<char>(in), {}};
+    require(paths.find("dash-visuals-") != std::string::npos && paths.find("dash-client.jar") == std::string::npos,
+            "Fabric list mixed the two mods");
+    require(dash::Core::sha256File(active) == dash::Core::sha256Bytes("externally changed"), "unowned file overwritten");
+    std::cout << "PASS editions: coexistence, closed game, isolated removal and reinstall, foreign JAR, separate Fabric list\n";
+}
+
 
 void controlTests(const fs::path& temporary, const Signer& signer, const fs::path& jarFile) {
     using Action = dash::RuntimeAction;
@@ -609,7 +638,7 @@ int run() {
     auto release = core.verifyRelease(first.dump(), signer.signature(first.dump()));
     require(release.version == "1.0.33", "signed release was not read");
     loaderManifestTests(core, signer, release);
-    editionSwitchTests(temporary, signer, one);
+    editionIsolationTests(temporary, signer, one);
     require(dash::Core::sha256Bytes("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA256 vector failed");
     auto invalidSignature = signer.signature(first.dump());
     rejects([&] { core.verifyRelease(first.dump() + " ", invalidSignature); }, "modified manifest accepted");

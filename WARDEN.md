@@ -5,6 +5,8 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 ## Controls
 
 - Open Dash → Player → **Auto Warden**. Set the return mode and optionally specify chest coordinates. The detailed settings screen shows progress and Start / Stop.
+- **Movement smoothness** (0–100%, default 55%) eases into forward motion and brakes at bends and destinations. Level straight sections return to full walking input. Jumps, drops and manual stop retain their normal behavior.
+- **Camera smoothness** (0–100%, default 65%) eases turns on the route and while facing chests, interpolating between ticks. Each slider can independently be set to 0% for its original behavior. Both values are saved in Dash profiles and `dash-warden.properties` and take effect on the next start.
 - **Inventory full** collects while there are free inventory slots. **Chest count** also stops after 1–100 fully emptied, previously nonempty chests. In either mode a full inventory ends the run.
 - Leave coordinates blank for automatic discovery. For an explicit list use `X Y Z; X Y Z` within the 96-character field. Only loaded chests in the starting area qualify. List order does not override nearest-first selection.
 - `/warden start`, `/warden stop`, `/warden status`, `/warden menu`.

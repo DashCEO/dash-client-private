@@ -63,6 +63,7 @@ public final class WardenUseSmoke implements ClientModInitializer {
     private List<BlockPos> early, late;
     private BlockPos dry;
     private int rounds, visitedSectors;
+    private boolean sawRamp, sawCameraTurn;
 
     @Override public void onInitializeClient() {
         check(System.getProperty("dash.wardenUse.test") != null, "Isolated directory required");
@@ -132,14 +133,25 @@ public final class WardenUseSmoke implements ClientModInitializer {
                 case 1 -> {
                     if (ticks == 16) client.setScreen(new WardenScreen(null));
                     if (ticks < 22) return;
-                    check(client.screen instanceof WardenScreen && client.screen.children().size() == 5, "Warden screen");
+                    check(client.screen instanceof WardenScreen && client.screen.children().size() == 7
+                            && client.screen.children().get(5) instanceof net.minecraft.client.gui.components.AbstractSliderButton
+                            && client.screen.children().get(6) instanceof net.minecraft.client.gui.components.AbstractSliderButton,
+                            "Warden screen with movement and camera sliders");
                     ((net.minecraft.client.gui.components.Button) client.screen.children().getFirst()).onPress(
                             new net.minecraft.client.input.KeyEvent(org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER, 0, 0));
                     check(WardenModule.isRunning(), "Start from UI");
                     advance();
                 }
                 case 2 -> {
+                    float scale = WardenModule.inputScale(client.player);
+                    check(scale > 0 && scale <= 1, "Invalid movement scale");
+                    sawRamp |= client.options.keyUp.isDown() && scale < .99f;
+                    sawCameraTurn |= Math.abs(WardenModule.cameraOffset(client.player, .5f, true)) > .1f
+                            || Math.abs(WardenModule.cameraOffset(client.player, .5f, false)) > .1f;
                     if (!finishedAfterWait(client, 1, 2)) return;
+                    check(sawRamp && sawCameraTurn && WardenModule.inputScale(client.player) == 1
+                            && WardenModule.cameraOffset(client.player, 0, true) == 0, "Motion and camera easing or reset");
+                    pass("forward ramp, camera interpolation, release after collection");
                     check(WardenModule.lootedCount() == 2 && WardenModule.skippedCount() == 1
                             && opens.size() == 3 && opens.get(0).equals(empty)
                             && (opens.get(1).equals(near) || opens.get(1).equals(near.east()))
@@ -505,17 +517,24 @@ public final class WardenUseSmoke implements ClientModInitializer {
         var warden = list.stream().filter(m -> m.id().equals("Auto Warden")).findFirst().orElseThrow();
         check(slow.category().equals("Utility") && DashModuleSettings.controls(slow).size() == 3, "No Slow settings");
         var controls = DashModuleSettings.controls(warden);
-        check(controls.size() == 2 && controls.getFirst().setValue(1), "Set mode");
+        check(controls.size() == 4 && controls.getFirst().setValue(1), "Set mode");
         controls = DashModuleSettings.controls(warden);
-        check(controls.size() == 3 && controls.get(1).setValue(2), "Set limit");
+        check(controls.size() == 5 && controls.get(1).setValue(2), "Set limit");
+        check(controls.get(2).id().equals("warden.movementSmoothness") && controls.get(2).setValue(60)
+                && controls.get(3).id().equals("warden.cameraSmoothness") && controls.get(3).setValue(75)
+                && WardenSettings.current().movementSmoothness() == 60 && WardenSettings.current().cameraSmoothness() == 75,
+                "Independent smoothness sliders");
         check(controls.getLast().setValue("1 -10 23; 2 3 4") && WardenSettings.current().targets().size() == 2
                 && !controls.getLast().setValue("1 2") && controls.getLast().setValue(""), "Coordinates");
         Properties profile = new Properties();
         WardenSettings.capture(profile);
+        WardenSettings.setMovementSmoothness(0);
+        WardenSettings.setCameraSmoothness(0);
         WardenSettings.setMode(0);
         check(WardenSettings.apply(profile), "Restore settings");
         WardenSettings.load();
         check(WardenSettings.current().reached(2) && !WardenSettings.current().reached(1)
+                && WardenSettings.current().movementSmoothness() == 60 && WardenSettings.current().cameraSmoothness() == 75
                 && !WardenModule.isRunning(), "Warden config round trip");
         pass("settings, invalid coordinates, profiles, disk reload");
     }

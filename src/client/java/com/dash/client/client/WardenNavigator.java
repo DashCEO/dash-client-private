@@ -74,6 +74,8 @@ public final class WardenNavigator implements AutoCloseable {
     private double bestDistance;
     private boolean ownsKeys;
     private boolean closed;
+    private final WardenSettings controls = WardenSettings.current();
+    private final WardenMotion motion = new WardenMotion();
 
     public Status status() { return status; }
     public String failureReason() { return failureReason; }
@@ -202,6 +204,7 @@ public final class WardenNavigator implements AutoCloseable {
     }
 
     public void stop(Minecraft client) {
+        motion.reset();
         if (pending != null) pending.cancel(true);
         pending = null;
         capture = null;
@@ -293,11 +296,9 @@ public final class WardenNavigator implements AutoCloseable {
             return;
         }
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        float error = Mth.wrapDegrees(desiredYaw - player.getYRot());
-        float yaw = player.getYRot() + Mth.clamp(error, -35.0F, 35.0F);
-        player.setYRot(yaw);
-        player.yHeadRot = yaw;
-        boolean forward = Math.abs(Mth.wrapDegrees(desiredYaw - yaw)) < 35.0F;
+        turn(player, desiredYaw, player.getXRot(), false);
+        float remaining = Mth.wrapDegrees(desiredYaw - player.getYRot());
+        boolean forward = Math.abs(remaining) < 35.0F;
         boolean jump = forward && player.onGround() && target.y - player.getY() > 0.45
                 && dx * dx + dz * dz < 2.7;
         // Reject newly hazardous footing and unexpected long falls rather than attempting recovery.
@@ -305,7 +306,34 @@ public final class WardenNavigator implements AutoCloseable {
             fail(client, "The player left the safe walking route.");
             return;
         }
+        double brakeDistance = Double.POSITIVE_INFINITY;
+        if (pathIndex == path.size() - 1) {
+            brakeDistance = distance;
+        } else if (pathIndex > 0) {
+            Step previous = path.get(pathIndex - 1), next = path.get(pathIndex + 1);
+            if (target.x - previous.x != next.x - target.x || target.z - previous.z != next.z - target.z)
+                brakeDistance = distance;
+        }
+        if (forward) motion.walk(controls.movementSmoothness(),
+                player.onGround() && Math.abs(target.y - player.getY()) < .1, brakeDistance, remaining);
         holdKeys(client, forward, jump);
+    }
+
+    void turn(LocalPlayer player, float yaw, float pitch, boolean chest) {
+        motion.turn(player.tickCount, Mth.wrapDegrees(yaw - player.getYRot()), pitch - player.getXRot(),
+                chest, controls.cameraSmoothness());
+        player.setYRot(player.getYRot() + motion.yawStep());
+        if (chest) player.setXRot(Mth.clamp(player.getXRot() + motion.pitchStep(), -90f, 90f));
+        player.yHeadRot = player.getYRot();
+    }
+
+    float inputScale(LocalPlayer player) {
+        return ownsKeys && ownerPlayer == player && status == Status.MOVING && motion.forward() > 0
+                ? motion.forward() : 1;
+    }
+
+    float cameraOffset(int tick, float partialTick, boolean yaw) {
+        return controls.cameraSmoothness() == 0 ? 0 : motion.cameraOffset(tick, partialTick, yaw);
     }
 
     private void fail(Minecraft client, String reason) {
@@ -316,6 +344,7 @@ public final class WardenNavigator implements AutoCloseable {
 
     private void holdKeys(Minecraft client, boolean forward, boolean jump) {
         ownsKeys = true;
+        if (!forward) motion.release();
         client.options.keyUp.setDown(forward);
         client.options.keyDown.setDown(false);
         client.options.keyLeft.setDown(false);

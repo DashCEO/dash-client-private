@@ -20,6 +20,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
@@ -107,6 +108,16 @@ public final class WardenModule {
     public static int lootedCount() { return looted; }
     public static int completedRounds() { return rounds; }
     public static int foundCount() { return seen.size(); }
+
+    public static float inputScale(LocalPlayer player) {
+        return navigator != null && player == runPlayer ? navigator.inputScale(player) : 1;
+    }
+
+    public static float cameraOffset(Entity entity, float partialTick, boolean yaw) {
+        return navigator != null && entity == runPlayer && !entity.isPassenger()
+                ? navigator.cameraOffset(entity.tickCount, partialTick, yaw) : 0;
+    }
+
     public static boolean isRunning() {
         return switch (state) {
             case Searching, Exploring, Moving, Looting, WaitingSpawn -> true;
@@ -446,13 +457,9 @@ public final class WardenModule {
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
         float desiredPitch = (float) -Math.toDegrees(Math.atan2(direction.y,
                 Math.sqrt(direction.x * direction.x + direction.z * direction.z)));
-        float yaw = client.player.getYRot() + Mth.clamp(Mth.wrapDegrees(desiredYaw - client.player.getYRot()), -30, 30);
-        float pitch = client.player.getXRot() + Mth.clamp(desiredPitch - client.player.getXRot(), -25, 25);
-        client.player.setYRot(yaw);
-        client.player.setXRot(pitch);
-        client.player.yHeadRot = yaw;
-        boolean aligned = Math.abs(Mth.wrapDegrees(desiredYaw - yaw)) < .2
-                && Math.abs(desiredPitch - pitch) < .2;
+        navigator.turn(client.player, desiredYaw, desiredPitch, true);
+        boolean aligned = Math.abs(Mth.wrapDegrees(desiredYaw - client.player.getYRot())) < .2
+                && Math.abs(desiredPitch - client.player.getXRot()) < .2;
         boolean settled = client.player.onGround() && client.player.getDeltaMovement().horizontalDistanceSqr() < .0004;
         alignedTicks = aligned && settled ? alignedTicks + 1 : 0;
         // END_CLIENT_TICK changes the visible rotation; the next ordinary player tick sends it.

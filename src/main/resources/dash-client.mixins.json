@@ -20,6 +20,8 @@
     "GothSkinMixin",
     "ClientPacketListenerMixin",
     "WardenSyncMixin",
+    "WardenMovementMixin",
+    "WardenCameraMixin",
     "MinecraftAttackInvoker",
     "MinecraftManualAttackMixin",
     "DashBindKeyboardMixin",

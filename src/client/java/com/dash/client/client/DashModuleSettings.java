@@ -114,6 +114,16 @@ final class DashModuleSettings {
                             () -> WardenSettings.current().limit(), n -> WardenSettings.setLimit(n.intValue()),
                             1, WardenSettings.MAX_CHESTS, 1));
                 }
+                result.add(slider("warden.movementSmoothness", WardenSettings.movementLabel() + " (%)",
+                        text("Розгін і гальмування біля поворотів та скринь", "Разгон и торможение у поворотов и сундуков",
+                                "Ease into motion and slow before corners and chests"),
+                        () -> WardenSettings.current().movementSmoothness(),
+                        n -> WardenSettings.setMovementSmoothness(n.intValue()), 0, 100, 1));
+                result.add(slider("warden.cameraSmoothness", WardenSettings.cameraLabel() + " (%)",
+                        text("Повороти на маршруті й перед відкриттям скрині", "Повороты в пути и перед открытием сундука",
+                                "Smooth turns while walking and facing a chest"),
+                        () -> WardenSettings.current().cameraSmoothness(),
+                        n -> WardenSettings.setCameraSmoothness(n.intValue()), 0, 100, 1));
                 result.add(new Control("warden.targets", Kind.TEXT,
                         text("Координати скринь", "Координаты сундуков", "Chest coordinates"),
                         text("X Y Z; X Y Z або порожньо для автопошуку", "X Y Z; X Y Z или пусто для автопоиска",

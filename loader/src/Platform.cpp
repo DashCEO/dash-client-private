@@ -1200,7 +1200,7 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
         const auto versionArg = fromUtf8(profile->versionId);
         if (gameArg.empty() || javaArg.empty() || jarArg.empty() || targetArg.empty() || librariesArg.empty()
             || !javaArgumentExact(versionArg)) return manualEncoding();
-        auto ownDirectory = root / L".dash-loader";
+        auto ownDirectory = root / (request.visuals ? L".dash-visuals/.dash-loader" : L".dash-loader");
         fs::create_directory(winpath::io(ownDirectory), error);
         if (error) { result.message = L"Не вдалося створити службову директорію DashClient."; return result; }
         DWORD attributes = GetFileAttributesW(winpath::io(ownDirectory).c_str());
@@ -1265,7 +1265,7 @@ LaunchResult launchFabricInstance(const LaunchRequest& request) {
                 throw std::runtime_error("Invalid Fabric session identifier");
             // Legacy splits --javaargs on spaces. Keep only relative ASCII
             // names here. Fabric reads the original absolute paths as UTF-8.
-            auto folder = L".dash-loader/fabric-" + fromUtf8(request.fabricSessionId);
+            auto folder = (request.visuals ? L".dash-visuals/.dash-loader/fabric-" : L".dash-loader/fabric-") + fromUtf8(request.fabricSessionId);
             if (!winpath::is_regular_file(root / folder / L"mods.txt"))
                 throw std::runtime_error("The Fabric session list is unavailable");
             javaArgs += L" -Dfabric.modsFolder=" + folder + L" -Dfabric.addMods=@" + folder + L"/mods.txt";

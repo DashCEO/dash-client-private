@@ -19,6 +19,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Expected transient overlap with the other edition's installation.
+class InstallationBusy final : public CoreError {
+public:
+    using CoreError::CoreError;
+};
+
 enum class Edition { Client, Visuals };
 
 struct AppPaths {
@@ -31,8 +37,13 @@ struct AppPaths {
     fs::path manifests;
 
     Edition edition = Edition::Client;
+    fs::path dataRoot() const {
+        return edition == Edition::Visuals ? root.parent_path() : root;
+    }
     fs::path pin() const {
-        return root / (edition == Edition::Visuals ? L"trusted-visuals-state.json" : L"trusted-release-state.json");
+        // Preserve the high-water mark recorded by the 1.0.46 updater.
+        return edition == Edition::Visuals ? dataRoot() / L"trusted-visuals-state.json"
+                                           : root / L"trusted-release-state.json";
     }
     static AppPaths under(const fs::path& root, Edition edition = Edition::Client);
 };

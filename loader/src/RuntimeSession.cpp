@@ -222,6 +222,12 @@ std::string readLine(HANDLE pipe, Clock::time_point deadline, const Cancellation
 } // namespace
 
 struct RuntimeSession::Impl {
+    const char* application() const {
+        return expected.edition == Edition::Visuals ? "DashVisualsLoader" : "DashClientLoader";
+    }
+    std::string pipePrefix() const {
+        return expected.edition == Edition::Visuals ? R"(\\.\pipe\DashVisuals.Runtime.v1.)" : R"(\\.\pipe\DashClient.Runtime.v1.)";
+    }
     RuntimeExpectation expected;
     PrivateSecurity security;
     Handle pipe;
@@ -241,7 +247,12 @@ struct RuntimeSession::Impl {
         if (!expected.selectedFabricVersion.empty() && version(expected.selectedFabricVersion) < version(expected.fabricLoaderMin))
             throw CoreError("Selected Fabric Loader does not meet the signed runtime requirements.");
         expected.gameDirectory = canonicalDirectory(expected.gameDirectory);
-        auto directory = expected.gameDirectory / L".dash-loader";
+        auto base = expected.gameDirectory;
+        if (expected.edition == Edition::Visuals) {
+            base /= L".dash-visuals";
+            noReparse(base);
+        }
+        auto directory = base / L".dash-loader";
         noReparse(directory);
         if (!CreateDirectoryW(winpath::io(directory).c_str(), &security.attributes) && GetLastError() != ERROR_ALREADY_EXISTS) failure("Cannot create private runtime session directory");
         Handle directoryHandle(CreateFileW(winpath::io(directory).c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -251,14 +262,14 @@ struct RuntimeSession::Impl {
         noReparse(directory);
         intent = directory / L"launch-session.json";
         removeStaleIntent();
-        std::wstring name = L"\\\\.\\pipe\\DashClient.Runtime.v1." + wide(id);
+        std::wstring name = wide(pipePrefix() + id);
         pipe.value = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, LineLimit, LineLimit, 1000, &security.attributes);
         if (pipe.value == INVALID_HANDLE_VALUE) failure("Cannot create private runtime initialization pipe");
         FILETIME created{};
         GetSystemTimeAsFileTime(&created);
         earliest = fileTime(created);
-        std::string bytes = Json{{"schema", 1}, {"application", "DashClientLoader"}, {"sessionId", id}, {"secret", secret},
+        std::string bytes = Json{{"schema", 1}, {"application", application()}, {"sessionId", id}, {"secret", secret},
             {"pipeName", utf8(name)}, {"gameDirectory", utf8(expected.gameDirectory.native())}, {"expiresUnix", expires},
             {"loaderPid", GetCurrentProcessId()}}.dump();
         Handle file(CreateFileW(winpath::io(intent).c_str(), GENERIC_WRITE | READ_CONTROL, 0, &security.attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -292,8 +303,8 @@ struct RuntimeSession::Impl {
         DWORD count = 0;
         if (!ReadFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) || count != bytes.size()) failure("Cannot inspect existing runtime session");
         auto old = parse(bytes);
-        if (number(old, "schema", 1) != 1 || text(old, "application") != "DashClientLoader" || !hexString(text(old, "sessionId"), 32)
-            || !hexString(text(old, "secret"), 64) || text(old, "pipeName") != "\\\\.\\pipe\\DashClient.Runtime.v1." + text(old, "sessionId"))
+        if (number(old, "schema", 1) != 1 || text(old, "application") != application() || !hexString(text(old, "sessionId"), 32)
+            || !hexString(text(old, "secret"), 64) || text(old, "pipeName") != pipePrefix() + text(old, "sessionId"))
             throw CoreError("Existing runtime intent is not owned session metadata.");
         auto expiresAt = number(old, "expiresUnix", UINT64_MAX);
         auto owner = static_cast<DWORD>(number(old, "loaderPid", MAXDWORD));

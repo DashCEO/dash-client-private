@@ -160,6 +160,7 @@ enum class State { Discovering, Missing, Found, FabricChecking, FabricFound, Jav
 enum class Job { Scan, Check, Download, Install, Verify, Launch, Reinstall, Rollback, CleanupPreview, Cleanup, Poll };
 
 struct WorkerResult {
+    bool contended = false;
     bool restarted = false;
     bool offlineBundle = false;
     bool recovered = false;
@@ -771,7 +772,7 @@ private:
     std::atomic<bool> cancelled_{false};
     std::thread worker_;
     bool busy_ = false, closing_ = false;
-    bool polling_ = false, removed_ = false;
+    bool polling_ = false, removed_ = false, rescan_ = false;
     DWORD pausedPid_ = 0;
     std::optional<RuntimeActionResult> blocked_;
     std::wstring lastOtherNotice_;
@@ -1120,7 +1121,7 @@ private:
                         if (result->release && !result->offlineBundle) {
                             auto next = core.fetchLoaderUpdate(*result->release, DASH_LOADER_VERSION);
                             if (next && !cancelled_.load()) {
-                                result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.root);
+                                result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.dataRoot());
                                 if (result->restarted) return;
                             }
                         }
@@ -1197,6 +1198,9 @@ private:
                     }
                 };
                 runJob();
+            } catch (const InstallationBusy& error) {
+                if (job == Job::Poll || job == Job::Scan) result->contended = true;
+                else result->error = fromUtf8(error.what());
             } catch (const std::exception& error) {
                 result->error = fromUtf8(error.what());
             } catch (...) {
@@ -1260,6 +1264,18 @@ private:
         if (worker_.joinable()) worker_.join();
         busy_ = polling_ = false;
         if (closing_ || result->restarted) { DestroyWindow(window_); return; }
+        // Keep the authenticated session until we have a complete snapshot.
+        // Preserve a consumed control message even if reading the journal raced.
+        if (result->contended) {
+            if (result->currentAction) {
+                if (result->currentAction->action == RuntimeAction::Removed) result->removed = true;
+                applyControl(*result);
+                refreshState();
+                controls();
+            }
+            rescan_ = result->job == Job::Scan;
+            return;
+        }
         const auto pending = deferredCommand_;
         deferredCommand_ = 0;
         const bool controlChanged = result->removed && applyControl(*result);
@@ -1427,11 +1443,15 @@ private:
 
     void launchSelected() {
         const bool fallback = !settings_.manualLaunch && !canAutoLaunch(settings_.launcherPath, selected_);
-        if (fallback) {
+        if (fallback || (LoaderEdition == Edition::Visuals && settings_.manualLaunch)) {
             auto prompt = L"Автозапуск цього профілю недоступний. Підготувати " DASH_PRODUCT L" і відкрити "
                 + settings_.launcherPath.filename().wstring() + L"?\n\nЗапустіть профіль вручну у вказаній папці. "
                 L"Loader чекатиме підтвердження від мода.\n\n" + fromUtf8(selected_.versionId)
                 + L"\n" + selected_.directory.wstring();
+            if (LoaderEdition == Edition::Visuals) {
+                if (settings_.manualLaunch) prompt = L"Підготувати DashVisuals для ручного запуску?\n" + selected_.directory.wstring();
+                prompt += L"\n\nДля окремого профілю DashVisuals використайте аргумент JVM:\n-Dfabric.modsFolder=.dash-visuals/mods\nНе додавайте його до загальних параметрів Java.";
+            }
             if (MessageBoxW(window_, prompt.c_str(), L"Ручний запуск Fabric", MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION) != IDYES) {
                 refreshState();
                 controls();
@@ -1544,14 +1564,16 @@ private:
             if (busy_ && !polling_) InvalidateRect(window_, nullptr, FALSE);
             else if (!busy_ && IsWindowEnabled(window_) && ++idleTicks_ >= 45) {
                 idleTicks_ = 0;
-                start(Job::Poll);
+                const auto next = rescan_ ? Job::Scan : Job::Poll;
+                rescan_ = false;
+                start(next);
             }
             return 0;
         case WM_COMMAND:
             if (HIWORD(wparam) != BN_CLICKED) return 0;
             if (lparam && (GetDlgItem(window_, LOWORD(wparam)) != reinterpret_cast<HWND>(lparam)
                 || !IsWindowEnabled(reinterpret_cast<HWND>(lparam)))) return 0;
-            if (polling_ && LOWORD(wparam) != ID_MINIMIZE && LOWORD(wparam) != ID_CLOSE) {
+            if ((polling_ || deferredCommand_) && LOWORD(wparam) != ID_MINIMIZE && LOWORD(wparam) != ID_CLOSE) {
                 if (!deferredCommand_) deferredCommand_ = wparam;
                 return 0;
             }

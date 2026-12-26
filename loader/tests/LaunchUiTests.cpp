@@ -82,6 +82,31 @@ struct LaunchUiProbe {
         const UINT_PTR timer = SetTimer(nullptr, 0, 35, closeDialog);
         require(timer != 0, "Cannot schedule test dialog cancellation");
         app.bundle_.clear();
+        // Hold the actual shared installation lock on the UI thread. The
+        // background worker must skip a snapshot, not declare launch failure.
+        const auto lockName = L"Local\\DashClient-" +
+            fromUtf8(Core::sha256Bytes(toUtf8(app.paths_.root.native())));
+        const auto held = CreateMutexW(nullptr, TRUE, lockName.c_str());
+        require(held && GetLastError() != ERROR_ALREADY_EXISTS, "Cannot create test lock");
+        app.receipt_.emplace();
+        app.receipt_->pid = GetCurrentProcessId();
+        app.state_ = State::Success;
+        app.detail_ = L"verified";
+        app.start(Job::Poll);
+        pump(app);
+        require(app.state_ == State::Success && app.detail_ == L"verified" &&
+            app.receipt_ && !app.rescan_, "Busy poll overwrote running session");
+        app.receipt_.reset();
+        app.start(Job::Scan);
+        pump(app);
+        require(app.rescan_ && app.state_ == State::Discovering, "Busy scan did not defer");
+        require(ReleaseMutex(held), "Could not release test lock");
+        CloseHandle(held);
+        app.rescan_ = false;
+        app.start(Job::Poll);
+        pump(app);
+        require(app.state_ != State::Error, "Poll failed after releasing lock");
+        app.processes_.clear();
         app.refreshState();
         app.controls();
         for (int dpi : {96, 120, 144, 168, 192}) checkPlacement(app, dpi);
