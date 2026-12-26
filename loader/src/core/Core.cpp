@@ -638,8 +638,16 @@ Artifact parseArtifact(const Json& value, const std::string& version, Edition ed
     return artifact;
 }
 
-std::string roleModId(const std::string& role) {
-    if (role == "runtime") return "dash-client";
+void rejectForeignRuntime(const fs::path& jar, Edition edition) {
+    const auto foreign = edition == Edition::Visuals ? "dash-client" : "dash-visuals";
+    try { Core::inspectJar(jar, foreign); }
+    catch (const CoreError&) { return; }
+    throw CoreError(std::string("Unexpected ") + foreign + " in this product's mod directory. Keep it in its own folder.");
+}
+
+std::string roleModId(const std::string& role, const Release& release) {
+    if (role == "runtime") return release.edition == Edition::Visuals && release.version != "1.0.46"
+        ? "dash-visuals" : "dash-client";
     return role;
 }
 
@@ -657,13 +665,29 @@ fs::path installationRecord(const AppPaths& paths, const fs::path& instance) {
     return paths.root / L"installations" / (wide(pathKey(instance)) + L".json");
 }
 
-fs::path canonicalInstance(const fs::path& instance) {
+fs::path canonicalInstance(const fs::path& instance, bool checkMods = true) {
     noReparse(instance);
     if (!winpath::is_directory(instance)) throw CoreError("Selected Minecraft directory does not exist.");
     auto canonical = winpath::canonical(instance);
     if (canonical == canonical.root_path()) throw CoreError("Select a Minecraft instance, not a drive root.");
-    noReparse(canonical / L"mods");
+    if (checkMods) noReparse(canonical / L"mods");
     return canonical;
+}
+
+// The public Core API takes Minecraft's actual game directory. The Visuals
+// installation is outside Fabric's default scan, including on manual launches.
+fs::path productDirectory(const fs::path& selected, Edition edition) {
+    auto game = canonicalInstance(selected, edition == Edition::Client);
+    if (sameComponent(game.filename(), L".dash-visuals"))
+        throw CoreError("Select the Minecraft game directory, not its private Visuals folder.");
+    if (edition == Edition::Client) return game;
+    auto own = ownedPath(game, L".dash-visuals");
+    noReparse(own / L"mods");
+    return own;
+}
+
+fs::path runtimeRelative(Edition edition) {
+    return edition == Edition::Visuals ? L"mods/dash-visuals.jar" : L"mods/dash-client.jar";
 }
 
 void atomicCopy(const fs::path& source, const fs::path& destination, const std::string& hash, std::uint64_t bytes,
@@ -706,10 +730,9 @@ AppPaths AppPaths::under(const fs::path& path, Edition edition) {
     auto root = winpath::absolute(path);
     if (root == root.root_path()) throw CoreError("DashClient data directory cannot be a drive root.");
     noReparse(root);
-    // Both executables manage the same installation journal, lock, instance selection
-    // and rollback files. Release pins, downloads and immutable caches are independent.
+    // The existing Visuals cache now also owns its settings, registry and backups.
     auto channel = edition == Edition::Visuals ? root / L"visuals" : root;
-    return {root, channel / L"downloads", channel / L"cache", channel / L"staging", root / L"backups",
+    return {channel, channel / L"downloads", channel / L"cache", channel / L"staging", channel / L"backups",
             channel / L"logs", channel / L"manifests", edition};
 }
 
@@ -765,8 +788,8 @@ Settings Core::loadSettings() const {
 
 void Core::saveSettings(const Settings& settings) {
     Lock lock(paths_.root);
-    if (!settings.instanceDir.empty()) canonicalInstance(settings.instanceDir);
-    if (!settings.metadataRoot.empty()) canonicalInstance(settings.metadataRoot);
+    if (!settings.instanceDir.empty()) productDirectory(settings.instanceDir, paths_.edition);
+    if (!settings.metadataRoot.empty()) canonicalInstance(settings.metadataRoot, paths_.edition == Edition::Client);
     if (settings.memoryMiB > 1048576) throw CoreError("Invalid Java memory allocation.");
     if (!settings.javaPath.empty()) {
         noReparse(settings.javaPath);
@@ -795,6 +818,8 @@ Release Core::verifyRelease(const std::string& manifestBytes, const std::string&
     auto release = verifyReleaseImpl(manifestBytes, signatureBytes, false);
     // Only the journal reader may validate the opposite edition, never the update path.
     if (release.edition != paths_.edition) throw CoreError("Signed release belongs to the other Dash edition.");
+    if (release.edition == Edition::Visuals && release.version == "1.0.46")
+        throw CoreError("DashVisuals requires an independent Runtime starting with version 1.0.47.");
     return release;
 }
 
@@ -1016,7 +1041,7 @@ namespace {
 // Only the constraints used in our signed release set. Arbitrary third-party
 // Fabric constraints are deliberately left to Fabric, not guessed here.
 void validateDependencies(const Json& metadata, const std::string& id, const Release& release) {
-    if (id != "dash-client" && id != "fabric-api") return;
+    if (id != "dash-client" && id != "dash-visuals" && id != "fabric-api") return;
     if (!metadata.contains("depends") || !metadata["depends"].is_object())
         throw CoreError("Missing Fabric dependency metadata in " + id);
     const auto& deps = metadata.at("depends");
@@ -1077,7 +1102,9 @@ std::string Core::inspectJar(const fs::path& path, const std::string& expectedMo
         if (textField(metadata, "id", 100) != expectedModId) throw CoreError("JAR module ID does not match the signed artifact.");
         std::string version = textField(metadata, "version", 100);
         if (!expectedVersion.empty() && version != expectedVersion) throw CoreError("JAR version does not match the signed release.");
-        if (release && expectedModId == "dash-client") {
+        if (release && (expectedModId == "dash-client" || expectedModId == "dash-visuals")) {
+            if (expectedModId != roleModId("runtime", *release))
+                throw CoreError("Unexpected Fabric product ID.");
             const bool visuals = metadata.contains("custom") && metadata["custom"].is_object()
                 && metadata["custom"].contains("dash:edition");
             if ((visuals && metadata["custom"]["dash:edition"] != "visuals") ||
@@ -1160,7 +1187,7 @@ fs::path Core::fetchRuntime(const Release& input) {
     if (release.manifestSha256 != input.manifestSha256) throw CoreError("Release changed after verification.");
     report("verifying", "Verifying the signed runtime.");
     auto path = fetchArtifact(release.runtime);
-    inspectJar(path, "dash-client", release.runtimeVersion(), &release);
+    inspectJar(path, roleModId("runtime", release), release.runtimeVersion(), &release);
     return path;
 }
 
@@ -1178,7 +1205,10 @@ Json signedState(const Release& release, const Json& files) {
 }
 
 std::string installedFilename(const Artifact& artifact) {
-    return artifact.role == "runtime" ? "dash-client.jar" : artifact.file;
+    if (artifact.role != "runtime") return artifact.file;
+    // Only the old Visuals release occupied the shared DashClient slot.
+    return artifact.file.starts_with("dash-visuals-") && artifact.file != "dash-visuals-1.0.46.jar"
+        ? "dash-visuals.jar" : "dash-client.jar";
 }
 
 bool tracked(const Json& state, const std::string& name, const std::string& hash) {
@@ -1292,11 +1322,11 @@ bool hasRemoval(const Json& record, const fs::path& instance) {
     return record.contains("removal") || winpath::exists(ownedPath(instance, L".dash-loader/remove.json"));
 }
 
-void requireAvailable(const Json& record, const fs::path& instance, bool explicitReinstall = false) {
+void requireAvailable(const Json& record, const fs::path& instance, Edition edition, bool explicitReinstall = false) {
     if (hasRemoval(record, instance)) throw CoreError("Finish the queued DashClient removal before launching or updating.");
     if (record.value("removed", false)) {
         if (!explicitReinstall) throw CoreError("DashClient was removed. Select Reinstall to install it again.");
-        if (winpath::exists(ownedPath(instance, L"mods/dash-client.jar")) && record.at("pending").is_null())
+        if (winpath::exists(ownedPath(instance, runtimeRelative(edition))) && record.at("pending").is_null())
             throw CoreError("A file now occupies the removed DashClient path. It will not be overwritten.");
     }
 }
@@ -1314,7 +1344,7 @@ Json fileIdentity(HANDLE jar, const fs::path& path) {
 }
 
 void bindControl(Json& record, const fs::path& instance, const Release& release) {
-    auto jar = ownedPath(instance, L"mods/dash-client.jar");
+    auto jar = ownedPath(instance, runtimeRelative(release.edition));
     WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) winError("Cannot verify Runtime control ownership");
@@ -1418,28 +1448,29 @@ Json loadInstallation(const AppPaths& paths, const fs::path& instance, bool allo
 bool Core::isUninstalled(const fs::path& selected) const {
     Lock lock(paths_.root);
     // Reading the explicit opt-out must not prevent normal installation recovery.
-    return loadInstallation(paths_, canonicalInstance(selected), true).value("removed", false);
+    return loadInstallation(paths_, productDirectory(selected, paths_.edition), true).value("removed", false);
 }
 
 void Core::checkInstallIntent(const fs::path& selected, bool explicitReinstall) const {
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     auto record = loadInstallation(paths_, instance, true);
     if (record.value("removed", false) != explicitReinstall)
         throw CoreError(explicitReinstall ? "Стан інсталяції змінився. Перевірте вибраний профіль."
                                          : "DashClient видалено. Для повернення натисніть «Встановити DashClient знову».");
-    requireAvailable(record, instance, explicitReinstall);
+    requireAvailable(record, instance, paths_.edition, explicitReinstall);
 }
 
 void Core::ensureControl(const fs::path& selected) {
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     Lock instanceLock(instance);
     auto record = loadInstallation(paths_, instance);
-    requireAvailable(record, instance);
+    requireAvailable(record, instance, paths_.edition);
     if (record.empty()) throw CoreError("Cannot issue a control grant for an unmanaged instance.");
     const auto& state = record.at("current");
     auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
+    if (release.edition != paths_.edition) throw CoreError("Cannot issue control for another product.");
     validateStoredFiles(instance, state, release);
     if (!record.contains("control")) {
         // Migrate a previously installed, signed release. Never adopt an arbitrary JAR.
@@ -1448,7 +1479,7 @@ void Core::ensureControl(const fs::path& selected) {
     } else {
         const auto& control = record.at("control");
         validateGrant(control.at("grant"), release);
-        auto jar = ownedPath(instance, L"mods/dash-client.jar");
+        auto jar = ownedPath(instance, runtimeRelative(paths_.edition));
         WinHandle file(CreateFileW(winpath::io(jar).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (file.value == INVALID_HANDLE_VALUE || fileIdentity(file.value, jar) != control.at("identity"))
@@ -1489,16 +1520,16 @@ std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& s
     if (!runtime_security::hexString(sessionId, 32)) throw CoreError("Invalid Fabric session identifier.");
     checkCancelled();
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     Lock instanceLock(instance);
     auto record = loadInstallation(paths_, instance);
-    requireAvailable(record, instance);
+    requireAvailable(record, instance, paths_.edition);
     auto release = verifyReleaseImpl(input.manifestBytes, input.signatureBytes, true);
     if (release.edition != paths_.edition) throw CoreError("Cannot launch a different edition.");
     validateStoredShape(record.at("current"), release);
     const auto& control = record.at("control");
     validateGrant(control.at("grant"), release);
-    auto installed = ownedPath(instance, L"mods/dash-client.jar");
+    auto installed = ownedPath(instance, runtimeRelative(paths_.edition));
     WinHandle source(CreateFileW(winpath::io(installed).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (source.value == INVALID_HANDLE_VALUE || fileIdentity(source.value, installed) != control.at("identity")
@@ -1575,6 +1606,8 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             auto stored = fs::path(wide(textField(record, "instance", 32768)));
             if (!stored.is_absolute() || !sameComponent(winpath::normal(entry.path()), installationRecord(paths_, stored)))
                 throw CoreError("Control record does not match the registered instance.");
+            if (sameComponent(stored.filename(), L".dash-visuals") != (paths_.edition == Edition::Visuals))
+                throw CoreError("Invalid product directory in installation registry.");
             instance = stored;
             auto pausePath = ownedPath(instance, L".dash-loader/pause.json");
             auto removePath = ownedPath(instance, L".dash-loader/remove.json");
@@ -1589,6 +1622,12 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             const auto& grant = control.at("grant");
             const auto& state = record.at("current");
             auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
+            // Before 1.0.47 Visuals used the original Client slot. Complete only
+            // its authenticated outstanding requests, under the original grant.
+            const bool sharedLegacy = paths_.edition == Edition::Client && release.edition == Edition::Visuals
+                && release.version == "1.0.46";
+            if (release.edition != paths_.edition && !sharedLegacy)
+                throw CoreError("This request belongs to another product.");
             validateStoredShape(state, release);
             validateGrant(grant, release);
             if (pause) {
@@ -1597,7 +1636,7 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
                 authenticateCommand(request, grant, "pause");
                 auto pid = processFinished(request) ? 0u : request.at("pid").get<std::uint32_t>();
                 disposeHandle(file.value);
-                if (pid) results.push_back({instance, RuntimeAction::Paused, "DashClient призупинено до завершення гри.", pid});
+                if (pid) results.push_back({paths_.edition == Edition::Visuals ? instance.parent_path() : instance, RuntimeAction::Paused, "DashClient призупинено до завершення гри.", pid});
                 log(paths_, "Runtime paused");
             }
             if (!remove && !record.contains("removal")) continue;
@@ -1611,7 +1650,7 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             // that the actual file, rather than a running PID, is available.
             const auto livePid = processFinished(request) ? 0u : request.at("pid").get<std::uint32_t>();
 
-            const auto jar = ownedPath(instance, L"mods/dash-client.jar");
+            const auto jar = ownedPath(instance, runtimeRelative(paths_.edition));
             const auto nativeJar = winpath::io(jar);
             bool alreadyAbsent = false;
             {
@@ -1620,7 +1659,7 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
                 if (file.value == INVALID_HANDLE_VALUE) {
                     auto error = GetLastError();
                     if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_USER_MAPPED_FILE) {
-                        results.push_back({instance, RuntimeAction::Waiting,
+                        results.push_back({paths_.edition == Edition::Visuals ? instance.parent_path() : instance, RuntimeAction::Waiting,
                             "JAR зайнятий іншою програмою. Loader повторить видалення, щойно файл звільниться.", livePid});
                         continue;
                     }
@@ -1646,14 +1685,14 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
             record.erase("control");
             record["removed"] = true;
             saveInstallation(entry.path(), record);
-            results.push_back({instance, RuntimeAction::Removed,
+            results.push_back({paths_.edition == Edition::Visuals ? instance.parent_path() : instance, RuntimeAction::Removed,
                 livePid ? "JAR видалено з mods. Завантажені класи залишаться в пам’яті до виходу з Minecraft."
                         : "DashClient видалено з вибраного інстансу Minecraft.", livePid});
             log(paths_, alreadyAbsent ? "completed authenticated removal of already absent Runtime"
                       : livePid ? "removed verified, unlocked installation JAR during paused session"
                                  : "removed verified Runtime after process exit");
         } catch (const std::exception& error) {
-            results.push_back({instance, RuntimeAction::Rejected, std::string("Не вдалося обробити запит DashClient. ") + error.what()});
+            results.push_back({paths_.edition == Edition::Visuals ? instance.parent_path() : instance, RuntimeAction::Rejected, std::string("Не вдалося обробити запит DashClient. ") + error.what()});
         }
     }
     return results;
@@ -1661,30 +1700,32 @@ std::vector<RuntimeActionResult> Core::processRuntimeRequests() {
 
 InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     InstalledRuntime result;
-    result.instanceDir = instance;
-    result.runtimePath = instance / L"mods" / L"dash-client.jar";
+    result.instanceDir = paths_.edition == Edition::Visuals ? instance.parent_path() : instance;
+    result.edition = paths_.edition;
+    result.runtimePath = instance / runtimeRelative(paths_.edition);
     result.present = winpath::is_regular_file(result.runtimePath);
     auto record = loadInstallation(paths_, instance);
     if (record.value("removed", false)) {
         result.message = "DashClient was removed. Select Reinstall to install it again.";
         return result;
     }
-    requireAvailable(record, instance);
+    requireAvailable(record, instance, paths_.edition);
     if (record.empty()) {
         result.message = result.present ? "An unmanaged DashClient JAR is present. Verify or select a clean instance." : "DashClient is not installed in this instance.";
         return result;
     }
     auto state = record.at("current");
     auto release = verifyReleaseImpl(textField(state, "manifest", MetadataLimit), textField(state, "signature", 8192), true);
+    if (release.edition != paths_.edition) throw CoreError("An older shared installation requires migration.");
     validateStoredFiles(instance, state, release);
     // Files may have been added after a successful install. Check for extra
     // copies by Fabric ID even when the managed bytes have not changed.
     const auto artifacts = allArtifacts(release);
     for (const auto& artifact : artifacts) {
         auto component = ownedPath(instance / L"mods", wide(installedFilename(artifact)));
-        inspectJar(component, roleModId(artifact.role), artifact.role == "runtime" ? release.runtimeVersion() : "", &release);
+        inspectJar(component, roleModId(artifact.role, release), artifact.role == "runtime" ? release.runtimeVersion() : "", &release);
     }
     for (const auto& entry : fs::directory_iterator(winpath::io(instance / L"mods"))) {
         checkCancelled();
@@ -1693,10 +1734,12 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
         if (std::any_of(artifacts.begin(), artifacts.end(), [&](const Artifact& a) {
                 return !_wcsicmp(filename.c_str(), wide(installedFilename(a)).c_str());
             })) continue;
+        noReparse(entry.path());
+        rejectForeignRuntime(entry.path(), paths_.edition);
         for (const auto& a : artifacts) {
-            try { inspectJar(entry.path(), roleModId(a.role)); }
+            try { inspectJar(entry.path(), roleModId(a.role, release)); }
             catch (const CoreError&) { continue; }
-            throw CoreError("Duplicate Fabric mod " + roleModId(a.role) + " in the selected instance. Keep only one copy.");
+            throw CoreError("Duplicate Fabric mod " + roleModId(a.role, release) + " in the selected instance. Keep only one copy.");
         }
     }
     result.edition = release.edition;
@@ -1704,6 +1747,11 @@ InstalledRuntime Core::verifyInstalled(const fs::path& selected) const {
     result.sha256 = release.runtime.sha256;
     result.verified = true;
     result.canRollback = record.contains("previous") && !record["previous"].is_null();
+    if (result.canRollback) {
+        const auto& prior = record.at("previous").at("state");
+        result.canRollback = verifyReleaseImpl(textField(prior, "manifest", MetadataLimit),
+            textField(prior, "signature", 8192), true).edition == paths_.edition;
+    }
     result.message = "The installed DashClient runtime and its signed manifest are verified.";
     return result;
 }
@@ -1712,7 +1760,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
                                       bool gameRunning, bool explicitReinstall, const std::string& expectedCurrentHash) {
     if (gameRunning) throw CoreError("Close Minecraft before installing or updating DashClient.");
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     Lock instanceLock(instance);
     checkCancelled();
     auto release = verifyRelease(input.manifestBytes, input.signatureBytes);
@@ -1724,10 +1772,10 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         throw CoreError("A release sequence was reused with different metadata.");
     if (!winpath::is_regular_file(cachedJar) || winpath::file_size(cachedJar) != release.runtime.size || sha256File(cachedJar) != release.runtime.sha256)
         throw CoreError("Runtime cache failed its final integrity check.");
-    inspectJar(cachedJar, "dash-client", release.runtimeVersion(), &release);
+    inspectJar(cachedJar, roleModId("runtime", release), release.runtimeVersion(), &release);
     auto recordPath = installationRecord(paths_, instance);
     auto record = loadInstallation(paths_, instance, true);
-    requireAvailable(record, instance, explicitReinstall);
+    requireAvailable(record, instance, paths_.edition, explicitReinstall);
     // Recheck the signed source and on-disk bytes under both installation locks.
     // A download must never become an implicit install after an intervening change.
     if (!expectedCurrentHash.empty()) {
@@ -1785,15 +1833,19 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
             try { validateStoredFiles(instance, old, previousRelease); oldUsable = true; }
             catch (const CoreError&) { oldUsable = false; }
             if (previousRelease.edition != release.edition) {
-                if (!oldUsable) throw CoreError("Cannot switch editions. Verify the current installation first: "
-                    + utf8((instance / L"mods" / L"dash-client.jar").native()));
-                if (record.contains("control")) {
-                    const auto path = ownedPath(instance / L"mods", L"dash-client.jar");
-                    WinHandle active(CreateFileW(winpath::io(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-                    if (active.value == INVALID_HANDLE_VALUE ||
-                        fileIdentity(active.value, path) != record.at("control").at("identity"))
-                        throw CoreError("Cannot switch editions. Runtime identity changed: " + utf8(path.native()));
+                // Only DashClient may reclaim its original slot from the signed,
+                // pre-isolation Visuals build. Never replace an unknown file.
+                if (release.edition != Edition::Client || previousRelease.version != "1.0.46")
+                    throw CoreError("Installation record belongs to another product.");
+                const auto path = ownedPath(instance, runtimeRelative(Edition::Client));
+                if (winpath::exists(path)) {
+                    if (!oldUsable) throw CoreError("Unverified legacy installation. The existing JAR was preserved.");
+                    if (record.contains("control")) {
+                        WinHandle active(CreateFileW(winpath::io(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                        if (active.value == INVALID_HANDLE_VALUE || fileIdentity(active.value, path) != record.at("control").at("identity"))
+                            throw CoreError("Legacy JAR identity changed. The file was preserved.");
+                    }
                 }
             }
             InstalledRuntime source;
@@ -1822,16 +1874,17 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         } else {
             sources[artifact.role] = fetchArtifact(artifact);
         }
-        inspectJar(sources[artifact.role], roleModId(artifact.role), {}, &release);
+        inspectJar(sources[artifact.role], roleModId(artifact.role, release), {}, &release);
     }
 
     // Exact known module identities are checked in the selected mods directory only.
     for (const auto& entry : fs::directory_iterator(winpath::io(instance / L"mods"))) {
         if (!entry.is_regular_file() || _wcsicmp(entry.path().extension().c_str(), L".jar") != 0) continue;
         noReparse(entry.path());
+        rejectForeignRuntime(entry.path(), paths_.edition);
         for (const auto& artifact : artifacts) {
             bool sameId = false;
-            try { inspectJar(entry.path(), roleModId(artifact.role)); sameId = true; }
+            try { inspectJar(entry.path(), roleModId(artifact.role, release)); sameId = true; }
             catch (const CoreError&) {}
             if (!sameId) continue;
             auto filename = utf8(entry.path().filename().native());
@@ -1856,17 +1909,17 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         // Explicit reinstallation is additive only. Never restore old backups,
         // replace an existing dependency, or clobber a late-arriving JAR.
         PrivateMailbox mailbox(instance);
-        const auto target = ownedPath(instance, L"mods/dash-client.jar");
+        const auto target = ownedPath(instance, runtimeRelative(paths_.edition));
         for (const auto& dependency : release.dependencies) {
             auto destination = ownedPath(instance / L"mods", wide(dependency.file));
             if (sources.at(dependency.role) == destination) continue;
             checkCancelled();
-            requireAvailable(record, instance, true);
+            requireAvailable(record, instance, paths_.edition, true);
             atomicCopy(sources.at(dependency.role), destination, dependency.sha256, dependency.size, false);
         }
         checkCancelled();
         report("installing", "Installing " + release.runtime.file);
-        requireAvailable(record, instance, true);
+        requireAvailable(record, instance, paths_.edition, true);
         if (!winpath::exists(target)) {
             atomicCopy(cachedJar, target, release.runtime.sha256, release.runtime.size, false,
                 [&](HANDLE staged, const fs::path& path) {
@@ -1894,14 +1947,14 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         saveInstallation(recordPath, record);
         publishControl(record, instance);
         log(paths_, "explicitly reinstalled runtime " + release.runtimeVersion());
-        return verifyInstalled(instance);
+        return verifyInstalled(selected);
     }
     if (!old.is_null() && old.value("manifestSha256", "") == release.manifestSha256) {
         bool intact = true;
         try { validateStoredFiles(instance, old, release); } catch (const CoreError&) { intact = false; }
         if (intact) {
-            ensureControl(instance);
-            return verifyInstalled(instance);
+            ensureControl(selected);
+            return verifyInstalled(selected);
         }
     }
 
@@ -1939,7 +1992,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         recovery.push_back(row);
     }
     if (record.empty()) record = Json{{"schema", 1}, {"instance", utf8(instance.native())}, {"current", nullptr}, {"previous", nullptr}};
-    requireAvailable(record, instance, explicitReinstall);
+    requireAvailable(record, instance, paths_.edition, explicitReinstall);
     PrivateMailbox mailbox(instance);
     auto recoveryRecord = record;
     record["pending"] = Json{{"operation", operation}, {"recovery", recovery}, {"new", next},
@@ -1949,7 +2002,7 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         for (const auto& artifact : artifacts) {
             checkCancelled();
             report("installing", "Installing " + artifact.file);
-            requireAvailable(record, instance, explicitReinstall);
+            requireAvailable(record, instance, paths_.edition, explicitReinstall);
             atomicCopy(sources.at(artifact.role), ownedPath(instance / L"mods", wide(installedFilename(artifact))), artifact.sha256, artifact.size);
         }
         if (!old.is_null() && old.contains("files")) {
@@ -1992,22 +2045,24 @@ InstalledRuntime Core::installRuntime(const Release& input, const fs::path& cach
         throw;
     }
     publishControl(record, instance);
-    return verifyInstalled(instance);
+    return verifyInstalled(selected);
 }
 
 InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
     if (gameRunning) throw CoreError("Close Minecraft before rolling back DashClient.");
     Lock lock(paths_.root);
-    auto instance = canonicalInstance(selected);
+    auto instance = productDirectory(selected, paths_.edition);
     Lock instanceLock(instance);
     auto record = loadInstallation(paths_, instance);
-    requireAvailable(record, instance);
+    requireAvailable(record, instance, paths_.edition);
     if (record.empty() || !record.contains("previous") || record["previous"].is_null()) throw CoreError("No previous verified runtime is available.");
     auto current = record.at("current");
     auto currentRelease = verifyReleaseImpl(textField(current, "manifest", MetadataLimit), textField(current, "signature", 8192), true);
     validateStoredFiles(instance, current, currentRelease);
     auto previous = record.at("previous").at("state");
     auto previousRelease = verifyReleaseImpl(textField(previous, "manifest", MetadataLimit), textField(previous, "signature", 8192), true);
+    if (currentRelease.edition != paths_.edition || previousRelease.edition != paths_.edition)
+        throw CoreError("Cannot restore a different product into this installation.");
     validateStoredShape(previous, previousRelease);
     auto recovery = record.at("previous").at("recovery");
     validateRecoveryRows(paths_, instance, recovery, previous, current, true);
@@ -2021,7 +2076,7 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
                 || sha256File(source) != textField(row, "hash", 64)) throw CoreError("Rollback backup failed integrity verification.");
         }
     }
-    requireAvailable(record, instance);
+    requireAvailable(record, instance, paths_.edition);
     PrivateMailbox mailbox(instance);
     record["pending"] = Json{{"operation", randomId()}, {"recovery", recovery}, {"new", current},
         {"recoveryState", previous}, {"clearPrevious", true}};
@@ -2043,7 +2098,7 @@ InstalledRuntime Core::rollback(const fs::path& selected, bool gameRunning) {
     saveInstallation(installationRecord(paths_, instance), record);
     publishControl(record, instance);
     log(paths_, "restored previous verified runtime " + previousRelease.version);
-    return verifyInstalled(instance);
+    return verifyInstalled(selected);
 }
 
 CleanupPlan Core::previewCleanup() const {

@@ -1121,7 +1121,7 @@ private:
                         if (result->release && !result->offlineBundle) {
                             auto next = core.fetchLoaderUpdate(*result->release, DASH_LOADER_VERSION);
                             if (next && !cancelled_.load()) {
-                                result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.root);
+                                result->restarted = applySelfUpdate(next->executable, next->sha256, paths_.dataRoot());
                                 if (result->restarted) return;
                             }
                         }
@@ -1443,11 +1443,15 @@ private:
 
     void launchSelected() {
         const bool fallback = !settings_.manualLaunch && !canAutoLaunch(settings_.launcherPath, selected_);
-        if (fallback) {
+        if (fallback || (LoaderEdition == Edition::Visuals && settings_.manualLaunch)) {
             auto prompt = L"Автозапуск цього профілю недоступний. Підготувати " DASH_PRODUCT L" і відкрити "
                 + settings_.launcherPath.filename().wstring() + L"?\n\nЗапустіть профіль вручну у вказаній папці. "
                 L"Loader чекатиме підтвердження від мода.\n\n" + fromUtf8(selected_.versionId)
                 + L"\n" + selected_.directory.wstring();
+            if (LoaderEdition == Edition::Visuals) {
+                if (settings_.manualLaunch) prompt = L"Підготувати DashVisuals для ручного запуску?\n" + selected_.directory.wstring();
+                prompt += L"\n\nДля окремого профілю DashVisuals використайте аргумент JVM:\n-Dfabric.modsFolder=.dash-visuals/mods\nНе додавайте його до загальних параметрів Java.";
+            }
             if (MessageBoxW(window_, prompt.c_str(), L"Ручний запуск Fabric", MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION) != IDYES) {
                 refreshState();
                 controls();

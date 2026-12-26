@@ -15,6 +15,7 @@ struct RuntimeExpectation {
     int javaMin = 21;
     int javaMax = 25;
     std::string selectedFabricVersion{};
+    Edition edition = Edition::Client;
 };
 
 struct RuntimeReceipt {

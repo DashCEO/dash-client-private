@@ -170,19 +170,30 @@ int run(int argc, wchar_t** argv) {
     fs::create_directories(fixture);
     auto source = fixture / L"RuntimeReceiptFixture.java";
     write(source, JavaFixture);
-    for (const auto& mode : {L"valid", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"otherprofile", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
+    for (const auto& mode : {L"valid", L"visuals", L"wrongmac", L"wrongdir", L"wrongpid", L"wrongversion", L"wrongmc", L"wrongfabric", L"otherprofile", L"wronghash", L"wrongjava", L"wrongarch", L"uninitialized", L"oversized", L"replay"}) {
         auto instance = fixture / mode;
         if (std::wstring(mode) == L"valid") {
             while (instance.native().size() < 340) instance /= L"Тестова тека з пробілами 漢字";
         }
         dash::winpath::create_directories(instance / L"wrong-directory");
-        dash::RuntimeSession session(expectation(instance));
+        auto expected = expectation(instance);
+        const bool visuals = std::wstring(mode) == L"visuals";
+        if (visuals) {
+            dash::winpath::create_directories(instance / L".dash-visuals");
+            expected.edition = dash::Edition::Visuals;
+        }
+        dash::RuntimeSession session(expected);
+        if (visuals) {
+            dash::RuntimeSession client(expectation(instance));
+            require(session.intentPath().parent_path().parent_path().filename() == L".dash-visuals" &&
+                    client.intentPath() != session.intentPath(), "separate launch tickets required");
+        }
         require(session.intentPath() == dash::winpath::normal(session.intentPath()), "extended path passed to Java");
         permissions(session.intentPath());
-        rejects([&] { dash::RuntimeSession duplicate(expectation(instance)); }, "parallel active intent was replaced");
+        rejects([&] { dash::RuntimeSession duplicate(expected); }, "parallel active intent was replaced");
         unsigned rejected = 0;
         bool replayAuthenticatedFailure = false;
-        Child child(java, source, session.intentPath(), mode);
+        Child child(java, source, session.intentPath(), visuals ? L"valid" : mode);
         auto receipt = session.wait(std::chrono::seconds(20), [&] {
             if (WaitForSingleObject(child.process, 0) == WAIT_OBJECT_0) {
                 DWORD code = 1;
@@ -198,7 +209,7 @@ int run(int argc, wchar_t** argv) {
         });
         require(receipt.initialized && receipt.runtimeVersion == "1.0.34" && receipt.pid, "valid actual-Java receipt was not accepted");
         require(receipt.gameDirectory == dash::winpath::canonical(instance), "Java receipt did not preserve the instance directory");
-        require(std::wstring(mode) == L"valid" ? rejected == 0 : rejected >= 1, "invalid receipt was accepted without rejection");
+        require((visuals || std::wstring(mode) == L"valid") ? rejected == 0 : rejected >= 1, "invalid receipt was accepted without rejection");
         if (std::wstring(mode) == L"replay") require(rejected == 2 && replayAuthenticatedFailure, "old challenge response was accepted for a new connection");
         rejects([&] { session.wait(std::chrono::milliseconds(10)); }, "one-use launch session was reusable");
         require(!dash::winpath::exists(session.intentPath()), "successful session retained its secret intent");

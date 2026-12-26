@@ -115,6 +115,8 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     LaunchDiagnostics local;
     auto& diagnostics = options.diagnostics ? *options.diagnostics : local;
     diagnostics = {};
+    diagnostics.edition = core.paths().edition;
+    const std::string product = diagnostics.edition == Edition::Visuals ? "DashVisuals" : "DashClient";
     diagnostics.selection(settings, {});
     // The UI guard covers repeat clicks. A second Loader window must not be
     // able to start a concurrent install or issue a second session either.
@@ -141,7 +143,7 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
         throw CoreError("Fabric-профіль не встановлено. Встановіть Fabric для Minecraft 1.21.11 у вибрану директорію та оберіть його в Loader.");
     diagnostics.step = LaunchStep::AlreadyRunning;
     if (!findRunningMinecraft().empty())
-        throw CoreError("Minecraft уже запущено. Для завантаження або оновлення DashClient закрийте гру й перезапустіть її через вибраний Fabric-профіль.");
+        throw CoreError("Minecraft уже запущено. Для завантаження або оновлення " + product + " закрийте гру й перезапустіть її через вибраний Fabric-профіль.");
     diagnostics.step = LaunchStep::Environment;
     const auto system = inspectSystemEnvironment();
     if (!system.supportedWindows || !system.nativeX64 || !system.processX64)
@@ -152,7 +154,7 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     if (automatic && settings.memoryMiB && settings.memoryMiB > memory.maximumMiB)
         throw CoreError("Вибране виділення RAM перевищує доступний безпечний бюджет. Зменште RAM у налаштуваннях або оберіть 0 (автоматично).");
     diagnostics.step = LaunchStep::Manifest;
-    stage("runtime", "Перевіряю підписаний реліз DashClient.");
+    stage("runtime", "Перевіряю підписаний реліз " + product + ".");
     auto release = provider ? provider() : core.discoverLatest();
     release = core.verifyRelease(release.manifestBytes, release.signatureBytes);
     diagnostics.release(release);
@@ -212,10 +214,10 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
         diagnostics.step = LaunchStep::Storage;
         checkInstallSpace(core, release, outcome.instance.directory);
         diagnostics.step = LaunchStep::Download;
-        stage("downloading", "Завантажую й перевіряю Runtime DashClient.");
+        stage("downloading", "Завантажую й перевіряю Runtime " + product + ".");
         auto jar = core.fetchRuntime(release);
         diagnostics.step = LaunchStep::Install;
-        stage("installing", "Встановлюю DashClient у " + toUtf8((outcome.instance.directory / L"mods").wstring()));
+        stage("installing", "Встановлюю " + product + " у " + toUtf8((outcome.instance.directory / (release.edition == Edition::Visuals ? L".dash-visuals/mods" : L"mods")).wstring()));
         outcome.installed = core.installRuntime(release, jar, outcome.instance.directory, !findRunningMinecraft().empty(),
             reinstallOnly, recovery ? outcome.installed.sha256 : std::string{});
     }
@@ -231,11 +233,13 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     if (!findRunningMinecraft().empty()) throw CoreError("Minecraft запущено під час підготовки. Закрийте його та повторіть запуск.");
     RuntimeExpectation expected{outcome.instance.directory, release.requirements.minecraft, release.requirements.fabricLoader,
         runtimeVersion, release.runtime.sha256, minimumJava, release.requirements.javaMax, outcome.instance.fabricVersion};
+    expected.edition = release.edition;
     RuntimeSession session(expected);
     stage("launching", "Запускаю Fabric-профіль " + outcome.instance.versionId + ".");
     LaunchRequest request{settings.launcherPath, outcome.instance, outcome.java, {},
         settings.memoryMiB ? settings.memoryMiB : memory.recommendedMiB, minimumJava, release.requirements.javaMax,
         core.paths().root / L"temp", {}};
+    request.visuals = release.edition == Edition::Visuals;
     std::unique_ptr<FabricSessionFiles> fabricFiles;
     if (automatic && fabricVersionAtLeast(runtimeVersion, "1.0.38")) {
         stage("launching", "Fabric відкриє перевірений Runtime з кешу Loader. Файл у mods залишиться доступним для видалення після паузи.");
@@ -247,12 +251,14 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     if (automatic) {
         launched = launchFabricInstance(request);
         if (!launched.dispatched) throw CoreError(toUtf8(launched.message));
-        stage("waiting", "Minecraft запускається. Очікую ініціалізації DashClient. За потреби завершіть звичайний вхід у Legacy.");
+        stage("waiting", "Minecraft запускається. Очікую ініціалізації " + product + ". За потреби завершіть звичайний вхід у Legacy.");
     } else {
         std::wstring error;
         if (!settings.manualLaunch && !openMinecraftLauncher(settings.launcherPath, error)) throw CoreError(toUtf8(error));
         outcome.manualFallback = true;
-        stage("manual", "У лаунчері запустіть " + outcome.instance.versionId + " з Java x64 "
+        if (request.visuals) {
+            stage("manual", "Профіль " + outcome.instance.versionId + ". Додайте до JVM цього профілю -Dfabric.modsFolder=.dash-visuals/mods і запустіть гру.");
+        } else stage("manual", "У лаунчері запустіть " + outcome.instance.versionId + " з Java x64 "
             + std::to_string(minimumJava) + "+ у вказаній нижче папці. Очікую підтвердження DashClient.");
     }
     diagnostics.step = LaunchStep::Wait;
@@ -267,7 +273,7 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     } catch (const CoreError&) {
         observeBootstrapExit();
         if (cancel && cancel()) throw;
-        throw CoreError("Немає підтвердження DashClient. Перевірте профіль " + outcome.instance.versionId
+        throw CoreError("Немає підтвердження " + product + ". Перевірте профіль " + outcome.instance.versionId
             + ", папку гри й Java x64. Для підтримки збережіть звіт.");
     }
     if (!outcome.receipt.initialized) throw CoreError("Runtime не підтвердив ініціалізацію.");
@@ -278,7 +284,7 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
         outcome.java.x64 = outcome.java.compatible = outcome.receipt.javaArchitecture == "x64";
         outcome.java.description = L"Java " + std::to_wstring(outcome.java.major) + L" x64 (підтверджено Runtime)";
     }
-    stage("running", "DashClient підтвердив завантаження у перевіреному процесі Minecraft.");
+    stage("running", product + " підтвердив завантаження у перевіреному процесі Minecraft.");
     return outcome;
 }
 

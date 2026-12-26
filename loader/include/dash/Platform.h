@@ -94,6 +94,7 @@ struct LaunchRequest {
     std::filesystem::path bootstrapFallback;
     // Empty means normal Fabric discovery (e.g. an older Runtime).
     std::string fabricSessionId;
+    bool visuals = false;
 };
 
 struct LaunchResult {

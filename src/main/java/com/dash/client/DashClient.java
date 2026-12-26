@@ -8,7 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class DashClient implements ModInitializer {
-	public static final String MOD_ID = "dash-client";
+	public static final String MOD_ID = "dash-visuals";
+	// Keep the bundled textures, fonts and shader paths compatible with existing packs.
+	private static final String ASSETS = "dash-client";
 
 	// This logger is used to write text to the console and the log file.
 	// It is considered best practice to use your mod id as the logger's name.
@@ -25,6 +27,6 @@ public class DashClient implements ModInitializer {
 	}
 
 	public static Identifier id(String path) {
-		return Identifier.fromNamespaceAndPath(MOD_ID, path);
+		return Identifier.fromNamespaceAndPath(ASSETS, path);
 	}
 }

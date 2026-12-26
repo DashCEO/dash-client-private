@@ -41,7 +41,7 @@ loom {
     }
 
     mods {
-        "dash-client" {
+        "dash-visuals" {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
         }
@@ -126,12 +126,13 @@ tasks.register('verifyVisualsJar') {
                 archive.getInputStream(entry).withCloseable { new groovy.json.JsonSlurper().parse(it) }
             }
             def mod = json('fabric.mod.json')
-            if (mod.id != 'dash-client' || mod.version != expectedVersion ||
+            if (mod.id != 'dash-visuals' || mod.version != expectedVersion ||
+                mod.breaks?.get('dash-client') != '*' || mod.depends.containsKey('dash-client') ||
                 mod.custom['dash:edition'] != 'visuals' || mod.environment != 'client' ||
-                mod.mixins*.config != ['dash-client.mixins.json']) {
+                mod.mixins*.config != ['dash-visuals.mixins.json']) {
                 throw new GradleException('Incorrect DashVisuals identity or entrypoints')
             }
-            def mixins = json('dash-client.mixins.json')
+            def mixins = json('dash-visuals.mixins.json')
             def registered = mixins.client.collect { mixins.package.replace('.', '/') + '/' + it + '.class' }
             def names = archive.entries().collect { it.name }
             def present = names.findAll { it.contains('/mixin/') && it.endsWith('.class') && !it.contains('$') }

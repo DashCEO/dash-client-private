@@ -15,10 +15,11 @@ std::string read(const fs::path& p) {
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc != 3) throw std::runtime_error("Usage: dash_release_smoke <release-folder> <QA-root>");
-        if (std::wstring_view(argv[1]) == L"--public-download") {
+        const auto option = std::wstring_view(argv[1]);
+        if (option == L"--public-download" || option == L"--visuals-download") {
             fs::path root = fs::absolute(argv[2]) / (L"public-download-" + std::to_wstring(GetCurrentProcessId()));
             if (fs::exists(root)) throw std::runtime_error("QA fixture must be new");
-            dash::Core core(dash::AppPaths::under(root), dash::releaseTrustStore(), [](const auto& p) {
+            dash::Core core(dash::AppPaths::under(root, option == L"--visuals-download" ? dash::Edition::Visuals : dash::Edition::Client), dash::releaseTrustStore(), [](const auto& p) {
                 std::cout << p.stage << " " << p.message << " " << p.completed << '/' << p.total << '\n';
             });
             auto release = core.discoverLatest();
@@ -31,7 +32,8 @@ int wmain(int argc, wchar_t** argv) {
         fs::path root = fs::absolute(argv[2]) / (L"actual-release-" + std::to_wstring(GetCurrentProcessId()));
         if (fs::exists(root)) throw std::runtime_error("QA fixture must be new");
         fs::create_directories(root);
-        dash::Core core(dash::AppPaths::under(root / L"Loader"), dash::releaseTrustStore());
+        auto edition = fs::exists(releaseDir / "DashVisualsLoader.exe") ? dash::Edition::Visuals : dash::Edition::Client;
+        dash::Core core(dash::AppPaths::under(root / L"Loader", edition), dash::releaseTrustStore());
         auto release = core.verifyRelease(read(releaseDir / L"dash-release.json"), read(releaseDir / L"dash-release.sig.json"));
         if (fs::exists(releaseDir / L"dash-loader.json") || fs::exists(releaseDir / L"dash-loader.sig.json")) {
             const auto loader = core.verifyLoaderManifest(release, read(releaseDir / L"dash-loader.json"),

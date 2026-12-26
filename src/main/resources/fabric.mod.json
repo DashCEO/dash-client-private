@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "dash-client",
+  "id": "dash-visuals",
   "version": "${version}",
   "name": "DashVisuals",
   "description": "Visual effects, rendering, cosmetics and HUD for Fabric 1.21.11",
@@ -20,7 +20,7 @@
   },
   "mixins": [
     {
-      "config": "dash-client.mixins.json",
+      "config": "dash-visuals.mixins.json",
       "environment": "client"
     }
   ],
@@ -29,6 +29,9 @@
     "minecraft": "~1.21.11",
     "java": ">=21",
     "fabric-api": "*"
+  },
+  "breaks": {
+    "dash-client": "*"
   },
   "custom": {
     "dash:edition": "visuals"

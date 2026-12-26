@@ -30,7 +30,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private static final DashLanguage[] LANGUAGES = DashLanguage.values();
     private static final Nav[] NAV = Nav.values();
     private static final List<String> THEMES = List.of("Obsidian", "Lavender", "Cyberpunk", "Midnight", "Oceanic", "Ember", "Forest", "Rose", "Mono");
-    private static final String VERSION = FabricLoader.getInstance().getModContainer("dash-client")
+    private static final String VERSION = FabricLoader.getInstance().getModContainer(com.dash.client.DashClient.MOD_ID)
             .map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("1.21.11");
     private final Screen parent;
     private final long opened = System.nanoTime();

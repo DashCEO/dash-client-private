@@ -99,7 +99,7 @@ std::string LaunchDiagnostics::report(const std::string& loaderVersion) const {
     auto field = [](const std::string& v) { return v.empty() ? "unknown" : v; };
     auto code = [](const auto& value) { return value ? std::to_string(*value) : "not observed"; };
     std::ostringstream out;
-    out << "DashClient Loader " << version(loaderVersion)
+    out << (edition == Edition::Visuals ? "DashVisuals Loader " : "DashClient Loader ") << version(loaderVersion)
         << "\nLauncher: " << field(launcher_)
         << "\nGame directory: " << field(directory_) << " (" << field(layout_) << ")"
         << "\nRequested version ID: " << field(profile_)

@@ -19,6 +19,7 @@ public:
     std::optional<std::uint32_t> bootstrapExit;
     std::optional<std::uint32_t> gameExit;
     bool hashVerified = false;
+    Edition edition = Edition::Client;
     void selection(const Settings& settings, const MinecraftInstance& profile);
     void java(const JavaRuntime& runtime);
     void release(const Release& version);

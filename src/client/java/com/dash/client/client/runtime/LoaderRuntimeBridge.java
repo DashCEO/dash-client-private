@@ -1,5 +1,6 @@
 package com.dash.client.client.runtime;
 
+import com.dash.client.DashClient;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.logging.LogUtils;
@@ -96,11 +97,11 @@ public final class LoaderRuntimeBridge {
             return CompletableFuture.supplyAsync(() -> {
                 try {
                     Path game = FabricLoader.getInstance().getGameDir().toRealPath();
-                    Path mods = game.resolve("mods");
-                    Path control = game.resolve(".dash-loader");
+                    Path mods = game.resolve(LoaderControl.MODS);
+                    Path control = game.resolve(LoaderControl.CONTROL);
                     return Files.isDirectory(mods, LinkOption.NOFOLLOW_LINKS) && mods.toRealPath().equals(mods)
                             && Files.isDirectory(control, LinkOption.NOFOLLOW_LINKS) && control.toRealPath().equals(control)
-                            && Files.notExists(mods.resolve("dash-client.jar"), LinkOption.NOFOLLOW_LINKS)
+                            && Files.notExists(game.resolve(LoaderControl.INSTALLED), LinkOption.NOFOLLOW_LINKS)
                             && Files.notExists(control.resolve("remove.json"), LinkOption.NOFOLLOW_LINKS);
                 } catch (IOException | RuntimeException ignored) { return false; }
             }, CONTROL);
@@ -143,7 +144,7 @@ public final class LoaderRuntimeBridge {
             byte[] secret = null;
             try {
                 Path directory = FabricLoader.getInstance().getGameDir().toRealPath();
-                Path file = directory.resolve(".dash-loader").resolve("launch-session.json");
+                Path file = directory.resolve(LoaderControl.CONTROL).resolve("launch-session.json");
                 if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return;
                 Intent intent = loadIntent(file, directory, Instant.now().getEpochSecond());
                 secret = HexFormat.of().parseHex(intent.secret());
@@ -192,7 +193,7 @@ public final class LoaderRuntimeBridge {
 
     static Intent loadIntent(Path file, Path actualDirectory, long now) throws IOException {
         Path directory = actualDirectory.toRealPath();
-        Path parent = directory.resolve(".dash-loader");
+        Path parent = directory.resolve(LoaderControl.CONTROL);
         if (!file.toAbsolutePath().normalize().equals(parent.resolve("launch-session.json"))
                 || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
                 || !parent.toRealPath().equals(parent)
@@ -203,9 +204,9 @@ public final class LoaderRuntimeBridge {
     static Intent parseIntent(String text, Path actualDirectory, long now) throws IOException {
         Map<String, String> fields = readObject(text, Set.of("schema", "application", "sessionId", "pipeName", "secret", "expiresUnix", "gameDirectory", "loaderPid"));
         String session = fields.get("sessionId"), secret = fields.get("secret");
-        if (!"1".equals(fields.get("schema")) || !"DashClientLoader".equals(fields.get("application"))
+        if (!"1".equals(fields.get("schema")) || !"DashVisualsLoader".equals(fields.get("application"))
                 || !lowerHex(session, 32) || !lowerHex(secret, 64)
-                || !("\\\\.\\pipe\\DashClient.Runtime.v1." + session).equals(fields.get("pipeName"))) throw new BridgeException("invalid intent identity");
+                || !("\\\\.\\pipe\\DashVisuals.Runtime.v1." + session).equals(fields.get("pipeName"))) throw new BridgeException("invalid intent identity");
         long expires = integer(fields.get("expiresUnix")), loaderPid = integer(fields.get("loaderPid"));
         if (expires <= now || expires - now > 600 || loaderPid <= 0 || loaderPid > Integer.MAX_VALUE) throw new BridgeException("expired or invalid intent");
         String configuredDirectory = fields.get("gameDirectory");
@@ -227,7 +228,7 @@ public final class LoaderRuntimeBridge {
     }
 
     private static Path runtimeOrigin(FabricLoader loader) throws IOException {
-        ModContainer mod = loader.getModContainer("dash-client").orElseThrow(() -> new BridgeException("runtime mod unavailable"));
+        ModContainer mod = loader.getModContainer(DashClient.MOD_ID).orElseThrow(() -> new BridgeException("runtime mod unavailable"));
         ModOrigin origin = mod.getOrigin();
         if (origin.getKind() != ModOrigin.Kind.PATH || origin.getPaths().size() != 1) throw new BridgeException("runtime must load from one installed JAR");
         return origin.getPaths().getFirst();
@@ -243,7 +244,7 @@ public final class LoaderRuntimeBridge {
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         if (!arch.equals("amd64") && !arch.equals("x86_64")) throw new BridgeException("runtime JVM is not x64");
         return new Receipt(1, intent.sessionId(), ProcessHandle.current().pid(), intent.gameDirectory().toString(),
-                version(loader, "minecraft"), version(loader, "fabricloader"), version(loader, "dash-client"),
+                version(loader, "minecraft"), version(loader, "fabricloader"), version(loader, DashClient.MOD_ID),
                 hash, Runtime.version().feature(), "x64", true);
     }
 

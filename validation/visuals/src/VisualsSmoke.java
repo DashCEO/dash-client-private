@@ -47,6 +47,9 @@ public final class VisualsSmoke implements ClientModInitializer {
     @Override public void onInitializeClient() {
         var isolated = Path.of(System.getProperty("dash.visuals.test")).toAbsolutePath().normalize();
         require(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().equals(isolated), "Test directory mismatch");
+        require(FabricLoader.getInstance().isModLoaded("dash-visuals")
+                && !FabricLoader.getInstance().isModLoaded("dash-client"), "Visuals must load independently");
+        System.out.println("VISUALS PASS isolated identity, full client not loaded");
         WorldRenderEvents.AFTER_ENTITIES.register(context -> frames++);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
@@ -123,6 +126,11 @@ public final class VisualsSmoke implements ClientModInitializer {
         require(registry.size() == 24 && groups.equals(CATALOG), "Wrong module set " + groups);
         require(DashHudLayout.Widget.values().length == 8, "Wrong HUD widgets");
         require(DashConfigSession.root().getFileName().toString().equals("dash-visuals"), "Shared configuration");
+        if (java.nio.file.Files.exists(c.gameDirectory.toPath().resolve("config/full-client-sentinel"))) {
+            require(HudSettings.profile().scale() == .75F && HudSettings.profile().opacity() == 1.0F,
+                    "The full client's HUD config leaked into Visuals");
+            System.out.println("VISUALS PASS full client HUD ignored");
+        }
         Atmosphere.setCommandMode(0);
         for (var m : registry) {
             require(DashModuleBindings.bindingFor(m) != null, "Missing shortcut " + m.id());

@@ -29,6 +29,11 @@ import javax.crypto.spec.SecretKeySpec;
 
 /** Durable requests for a Loader-managed installation. Never writes to the mods directory. */
 public final class LoaderControl {
+    static final String ROOT = ".dash-visuals";
+    static final String MODS = ROOT + "/mods";
+    static final String INSTALLED = MODS + "/dash-visuals.jar";
+    static final String CONTROL = ROOT + "/.dash-loader";
+    private static final String SESSIONS = CONTROL + "/fabric-";
     private static final int MAX_JSON = 8192;
     private static final long MAX_JAR = 512L * 1024 * 1024;
     private static final HexFormat HEX = HexFormat.of();
@@ -44,26 +49,31 @@ public final class LoaderControl {
             throws IOException, GeneralSecurityException {
         if (!sessionId.matches("[a-f0-9]{32}") || !hash.matches("[a-f0-9]{64}"))
             throw new IOException("Invalid launch identity");
-        String folder = ".dash-loader/fabric-" + sessionId;
+        String folder = SESSIONS + sessionId;
         String list = folder + "/mods.txt";
         String modsProperty = System.getProperty("fabric.modsFolder", "").replace('\\', '/');
         String listProperty = System.getProperty("fabric.addMods", "").replace('\\', '/');
-        if (!modsProperty.startsWith(".dash-loader/fabric-") && !listProperty.startsWith("@.dash-loader/fabric-")) {
-            if (!Files.notExists(gameDirectory.resolve(list), LinkOption.NOFOLLOW_LINKS))
+        Path game = gameDirectory.toRealPath();
+        Path directory = game.resolve(CONTROL);
+        Path installed = game.resolve(INSTALLED);
+        if (!canonicalDirectory(game.resolve(ROOT)) || !canonicalDirectory(directory)
+                || !canonicalDirectory(installed.getParent()) || !canonicalFile(installed))
+            throw new IOException("Unverified DashVisuals installation");
+        if (modsProperty.equals(MODS) && listProperty.isEmpty()) {
+            if (!Files.notExists(game.resolve(list), LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("Launcher omitted the expected Fabric session arguments");
-            return null; // Normal game or manual launch. Only the original installed path may publish.
+            if (!installed.equals(originJar.toAbsolutePath().normalize()) || !hash.equals(sha256(installed, cancelled)))
+                throw new IOException("Unverified manual DashVisuals origin");
+            return null;
         }
         if (!folder.equals(modsProperty) || !("@" + list).equals(listProperty))
             throw new IOException("Unexpected Fabric session arguments");
 
-        Path game = gameDirectory.toRealPath();
-        Path directory = game.resolve(".dash-loader");
         Path mods = game.resolve(folder);
         Path inventory = game.resolve(list);
-        Path installed = game.resolve("mods/dash-client.jar");
         Path cache = originJar.toAbsolutePath().normalize();
-        if (!Path.of("").toRealPath().equals(game) || !canonicalDirectory(directory) || !canonicalDirectory(mods)
-                || !canonicalFile(inventory) || !canonicalFile(installed) || !canonicalFile(cache)
+        if (!Path.of("").toRealPath().equals(game) || !canonicalDirectory(mods)
+                || !canonicalFile(inventory) || !canonicalFile(cache)
                 || !cache.endsWith(Path.of("visuals", "cache", hash, "dash-visuals-" + version + ".jar"))
                 || !canonicalDirectory(cache.getParent()) || !canonicalDirectory(cache.getParent().getParent())
                 || Files.isSameFile(installed, cache))
@@ -108,10 +118,11 @@ public final class LoaderControl {
     static void publish(Path gameDirectory, Path originJar, String action, CachedLaunch launch) throws IOException {
         if (!"pause".equals(action) && !"remove".equals(action)) throw new IOException("Unsupported action");
         Path game = gameDirectory.toRealPath();
-        Path directory = game.resolve(".dash-loader");
-        Path jar = game.resolve("mods/dash-client.jar");
+        Path directory = game.resolve(CONTROL);
+        Path jar = game.resolve(INSTALLED);
         Path origin = originJar.toAbsolutePath().normalize();
-        if (!canonicalDirectory(directory) || !canonicalFile(jar)
+        if (!canonicalDirectory(game.resolve(ROOT)) || !canonicalDirectory(directory)
+                || !canonicalDirectory(jar.getParent()) || !canonicalFile(jar)
                 || (launch == null ? !origin.equals(jar) : !origin.equals(launch.origin())
                 || !game.equals(launch.game()) || !canonicalFile(origin) || Files.isSameFile(jar, origin))) {
             throw new IOException("No matching managed installation");
