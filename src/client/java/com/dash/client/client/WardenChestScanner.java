@@ -54,7 +54,8 @@ public final class WardenChestScanner {
         radiusSquared = (double) radius * radius;
         if (level == null) return;
         minY = Math.max(level.getMinY(), (int) Math.floor(center.y - radius));
-        maxY = Math.min(level.getMaxY() - 1, (int) Math.floor(center.y + radius));
+        // LevelHeightAccessor.getMaxY() is inclusive in 1.21.11.
+        maxY = Math.min(level.getMaxY(), (int) Math.floor(center.y + radius));
         int minChunkX = SectionPos.blockToSectionCoord(center.x - radius);
         int maxChunkX = SectionPos.blockToSectionCoord(center.x + radius);
         int minChunkZ = SectionPos.blockToSectionCoord(center.z - radius);

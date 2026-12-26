@@ -32,6 +32,7 @@
     "LivingEntityHealthAccessor",
     "AutoBuyInventoryClickMixin",
     "LocalPlayerSprintAccessor",
+    "NoSlowMixin",
     "GameRendererMixin",
     "StableCameraMixin",
     "FontProviderAccessor",

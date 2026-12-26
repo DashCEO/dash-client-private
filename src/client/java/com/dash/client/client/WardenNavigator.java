@@ -20,6 +20,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -37,7 +38,8 @@ public final class WardenNavigator implements AutoCloseable {
 
     // Two chests can lie at opposite edges of Warden's 128-block search sphere.
     private static final int MAX_LEG_RANGE = 256;
-    private static final int MARGIN = 8;
+    private static final int MARGIN = 5;
+    private static final int DETOUR_MARGIN = 16;
     private static final int CELLS_PER_TICK = 2048;
     private static final long CAPTURE_BUDGET_NS = 2_000_000L;
     private static final long PLAN_TIMEOUT_NS = 20_000_000_000L;
@@ -59,6 +61,9 @@ public final class WardenNavigator implements AutoCloseable {
     private LocalPlayer ownerPlayer;
     private Capture capture;
     private Future<Route> pending;
+    private List<Goal> goals = List.of();
+    private boolean widened;
+    private BlockPos destination;
     private List<Step> path = List.of();
     private int pathIndex;
     private long planningStarted;
@@ -69,28 +74,38 @@ public final class WardenNavigator implements AutoCloseable {
 
     public Status status() { return status; }
     public String failureReason() { return failureReason; }
+    public BlockPos destination() { return destination; }
 
     /** Called on the Minecraft client thread. Goal denotes the block containing the player's feet. */
     public void start(Minecraft client, BlockPos goal) {
+        startAny(client, goal == null ? List.of() : List.of(goal));
+    }
+
+    /** One search to the cheapest reachable approach, even if the nearest one is behind a wall. */
+    public void startAny(Minecraft client, List<BlockPos> approaches) {
         stop(client);
         failureReason = "";
-        if (closed || client.level == null || client.player == null || goal == null) {
+        if (closed || client.level == null || client.player == null || approaches == null) {
             fail(client, "Navigation is unavailable outside a world.");
             return;
         }
         ownerLevel = client.level;
         ownerPlayer = client.player;
-        double dx = goal.getX() + 0.5 - ownerPlayer.getX();
-        double dz = goal.getZ() + 0.5 - ownerPlayer.getZ();
-        if (dx * dx + dz * dz > MAX_LEG_RANGE * MAX_LEG_RANGE) {
-            fail(client, "The approach position is outside the 256-block route limit.");
+        List<Goal> valid = new ArrayList<>(approaches.size());
+        for (BlockPos goal : approaches) {
+            if (goal == null || !ownerLevel.isInsideBuildHeight(goal.getY())) continue;
+            double dx = goal.getX() + 0.5 - ownerPlayer.getX();
+            double dz = goal.getZ() + 0.5 - ownerPlayer.getZ();
+            if (dx * dx + dz * dz <= MAX_LEG_RANGE * MAX_LEG_RANGE && loaded(ownerLevel, goal.getX(), goal.getZ()))
+                valid.add(new Goal(goal.getX(), goal.getY(), goal.getZ()));
+        }
+        if (valid.isEmpty()) {
+            fail(client, "No approach lies in loaded terrain within the route limit.");
             return;
         }
-        if (!canStandAt(client, goal)) {
-            fail(client, "The approach position is blocked, hazardous, or in an unloaded chunk.");
-            return;
-        }
-        capture = new Capture(ownerPlayer, goal, ownerLevel.getMinY(), ownerLevel.getMaxY());
+        goals = List.copyOf(valid);
+        widened = false;
+        capture = new Capture(ownerPlayer, goals, ownerLevel.getMinY(), ownerLevel.getMaxY(), MARGIN);
         planningStarted = System.nanoTime();
         ownsKeys = true;
         holdKeys(client, false, false);
@@ -135,10 +150,15 @@ public final class WardenNavigator implements AutoCloseable {
                 try {
                     Route result = pending.get();
                     pending = null;
-                    if (result.steps.isEmpty()) {
+                    if (result.steps.isEmpty() && result.allowDetour && !widened) {
+                        // One wider search for stairs or a way around a long wall, sharing the original deadline.
+                        widened = true;
+                        capture = new Capture(ownerPlayer, goals, ownerLevel.getMinY(), ownerLevel.getMaxY(), DETOUR_MARGIN);
+                    } else if (result.steps.isEmpty()) {
                         fail(client, result.reason);
                     } else {
                         path = result.steps;
+                        destination = new BlockPos(result.goal.x, result.goal.y, result.goal.z);
                         pathIndex = 0;
                         bestDistance = Double.POSITIVE_INFINITY;
                         lastProgress = System.nanoTime();
@@ -161,6 +181,8 @@ public final class WardenNavigator implements AutoCloseable {
         if (pending != null) pending.cancel(true);
         pending = null;
         capture = null;
+        goals = List.of();
+        destination = null;
         path = List.of();
         pathIndex = 0;
         restoreKeys(client);
@@ -178,11 +200,16 @@ public final class WardenNavigator implements AutoCloseable {
 
     /** Safe chest-approach filter, including half slabs and other broad collision surfaces. */
     public static boolean canStandAt(Minecraft client, BlockPos feetBlock) {
-        if (client.level == null || client.player == null || feetBlock == null) return false;
+        return Double.isFinite(standingY(client, feetBlock));
+    }
+
+    /** Exact height for the approach raycast. A slab is not at the integer block boundary. */
+    public static double standingY(Minecraft client, BlockPos feetBlock) {
+        if (client.level == null || client.player == null || feetBlock == null) return Double.NaN;
         Step below = sample(client, feetBlock.getX(), feetBlock.getY() - 1, feetBlock.getZ());
-        if (below != null && Math.abs(below.y - feetBlock.getY()) <= 0.55) return true;
+        if (below != null && Math.abs(below.y - feetBlock.getY()) <= 0.55) return below.y;
         Step at = sample(client, feetBlock.getX(), feetBlock.getY(), feetBlock.getZ());
-        return at != null && Math.abs(at.y - feetBlock.getY()) <= 0.55;
+        return at != null && Math.abs(at.y - feetBlock.getY()) <= 0.55 ? at.y : Double.NaN;
     }
 
     private void walkTick(Minecraft client) {
@@ -192,6 +219,19 @@ public final class WardenNavigator implements AutoCloseable {
             double dx = next.x + 0.5 - player.getX();
             double dz = next.z + 0.5 - player.getZ();
             if (dx * dx + dz * dz > 0.15 || Math.abs(next.y - player.getY()) > 0.65) break;
+            if (pathIndex == path.size() - 1) {
+                // Let natural momentum stop before checking the final eye position. A waypoint
+                // tolerance of ~0.39 blocks is too loose for a ray past a wall or near max reach.
+                if (!player.onGround() || player.getDeltaMovement().horizontalDistanceSqr() > 0.0004) {
+                    if (System.nanoTime() - lastProgress > STUCK_TIMEOUT_NS) {
+                        fail(client, "Movement did not settle at the chest approach.");
+                        return;
+                    }
+                    holdKeys(client, false, false);
+                    return;
+                }
+                if (dx * dx + dz * dz > 0.13 * 0.13 || Math.abs(next.y - player.getY()) > 0.1) break;
+            }
             pathIndex++;
             bestDistance = Double.POSITIVE_INFINITY;
             lastProgress = System.nanoTime();
@@ -201,14 +241,6 @@ public final class WardenNavigator implements AutoCloseable {
             Step liveDestination = sample(client, destination.x, destination.supportY, destination.z);
             if (liveDestination == null || Math.abs(liveDestination.y - destination.y) > 0.05) {
                 fail(client, "The approach position changed before arrival.");
-                return;
-            }
-            if (!player.onGround()) {
-                if (System.nanoTime() - lastProgress > STUCK_TIMEOUT_NS) {
-                    fail(client, "The player did not land at the approach position.");
-                    return;
-                }
-                holdKeys(client, false, false);
                 return;
             }
             restoreKeys(client);
@@ -290,11 +322,14 @@ public final class WardenNavigator implements AutoCloseable {
         return false;
     }
 
+    private static boolean loaded(ClientLevel level, int x, int z) {
+        return level.getChunkSource().hasChunk(SectionPos.blockToSectionCoord(x), SectionPos.blockToSectionCoord(z));
+    }
+
     private static Step sample(Minecraft client, int x, int supportY, int z) {
         ClientLevel level = client.level;
+        if (level == null || !level.isInsideBuildHeight(supportY) || !loaded(level, x, z)) return null;
         BlockPos support = new BlockPos(x, supportY, z);
-        if (level == null || supportY < level.getMinY() || supportY + 4 > level.getMaxY()
-                || !level.hasChunkAt(support)) return null;
         BlockState floor = level.getBlockState(support);
         if (hazard(floor) || !floor.getFluidState().isEmpty()) return null;
         VoxelShape shape = floor.getCollisionShape(level, support);
@@ -341,29 +376,45 @@ public final class WardenNavigator implements AutoCloseable {
     }
 
     private record Step(int x, int supportY, int z, double y, int clearance) {}
+    private record Goal(int x, int y, int z) {}
     private record Snapshot(List<Step> cells, double startX, double startY, double startZ,
-                            int goalX, int goalY, int goalZ) {}
-    private record Route(List<Step> steps, String reason) {}
+                            List<Goal> goals) {
+        Snapshot(List<Step> cells, double x, double y, double z, int goalX, int goalY, int goalZ) {
+            this(cells, x, y, z, List.of(new Goal(goalX, goalY, goalZ)));
+        }
+    }
+    private record Route(List<Step> steps, Goal goal, String reason, boolean allowDetour) {
+        static Route failed(String reason) { return new Route(List.of(), null, reason, false); }
+    }
     private record QueueNode(Step step, double cost, double priority) {}
 
     private static final class Capture {
         final int minX, maxX, minZ, maxZ, minY, maxY;
         final double startX, startY, startZ;
-        final int goalX, goalY, goalZ;
+        final List<Goal> goals;
         final List<Step> cells = new ArrayList<>();
         boolean surfaceLimitExceeded;
         int x, y, z;
 
-        Capture(LocalPlayer player, BlockPos goal, int worldMinY, int worldMaxY) {
+        Capture(LocalPlayer player, List<Goal> goals, int worldMinY, int worldMaxY, int margin) {
             startX = player.getX(); startY = player.getY(); startZ = player.getZ();
-            goalX = goal.getX(); goalY = goal.getY(); goalZ = goal.getZ();
+            this.goals = goals;
             int sx = Mth.floor(startX), sy = Mth.floor(startY), sz = Mth.floor(startZ);
-            minX = Math.max(sx - MAX_LEG_RANGE, Math.min(sx, goalX) - MARGIN);
-            maxX = Math.min(sx + MAX_LEG_RANGE, Math.max(sx, goalX) + MARGIN);
-            minZ = Math.max(sz - MAX_LEG_RANGE, Math.min(sz, goalZ) - MARGIN);
-            maxZ = Math.min(sz + MAX_LEG_RANGE, Math.max(sz, goalZ) + MARGIN);
-            minY = Math.max(worldMinY, Math.min(sy, goalY) - 5);
-            maxY = Math.min(worldMaxY - 4, Math.max(sy, goalY) + 6);
+            int left = sx, right = sx, bottom = sy, top = sy, near = sz, far = sz;
+            for (Goal goal : goals) {
+                left = Math.min(left, goal.x);
+                right = Math.max(right, goal.x);
+                bottom = Math.min(bottom, goal.y);
+                top = Math.max(top, goal.y);
+                near = Math.min(near, goal.z);
+                far = Math.max(far, goal.z);
+            }
+            minX = Math.max(sx - MAX_LEG_RANGE, left - margin);
+            maxX = Math.min(sx + MAX_LEG_RANGE, right + margin);
+            minZ = Math.max(sz - MAX_LEG_RANGE, near - margin);
+            maxZ = Math.min(sz + MAX_LEG_RANGE, far + margin);
+            minY = Math.max(worldMinY, bottom - margin / 2 - 1);
+            maxY = Math.min(worldMaxY, top + margin / 2);
             x = minX; y = minY; z = minZ;
         }
 
@@ -391,7 +442,7 @@ public final class WardenNavigator implements AutoCloseable {
 
         boolean complete() { return x > maxX; }
         Snapshot freeze() {
-            return new Snapshot(List.copyOf(cells), startX, startY, startZ, goalX, goalY, goalZ);
+            return new Snapshot(List.copyOf(cells), startX, startY, startZ, goals);
         }
     }
 
@@ -400,10 +451,10 @@ public final class WardenNavigator implements AutoCloseable {
     /** Pure-data A*: must never access a Minecraft world or a live entity. */
     private static Route findRoute(Snapshot snapshot) {
         Map<Long, List<Step>> columns = new HashMap<>();
-        Step start = null, goal = null;
-        double startScore = Double.POSITIVE_INFINITY, goalScore = Double.POSITIVE_INFINITY;
+        Step start = null;
+        double startScore = Double.POSITIVE_INFINITY;
         for (Step step : snapshot.cells) {
-            if (Thread.currentThread().isInterrupted()) return new Route(List.of(), "Route planning cancelled.");
+            if (Thread.currentThread().isInterrupted()) return Route.failed("Route planning cancelled.");
             columns.computeIfAbsent(column(step.x, step.z), ignored -> new ArrayList<>()).add(step);
             double dx = step.x + 0.5 - snapshot.startX, dz = step.z + 0.5 - snapshot.startZ;
             double dy = Math.abs(step.y - snapshot.startY);
@@ -412,33 +463,43 @@ public final class WardenNavigator implements AutoCloseable {
                     && step.z == (int) Math.floor(snapshot.startZ) && dy <= 0.7 && score < startScore) {
                 start = step; startScore = score;
             }
-            if (step.x == snapshot.goalX && step.z == snapshot.goalZ
-                    && Math.abs(step.y - snapshot.goalY) <= 0.55
-                    && Math.abs(step.y - snapshot.goalY) < goalScore) {
-                goal = step; goalScore = Math.abs(step.y - snapshot.goalY);
+        }
+        Map<Step, Goal> destinations = new HashMap<>();
+        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        for (Goal goal : snapshot.goals) {
+            List<Step> column = columns.get(column(goal.x, goal.z));
+            if (column == null) continue;
+            for (Step step : column) {
+                if (Math.abs(step.y - goal.y) > 0.55) continue;
+                destinations.putIfAbsent(step, goal);
+                minX = Math.min(minX, goal.x);
+                maxX = Math.max(maxX, goal.x);
+                minZ = Math.min(minZ, goal.z);
+                maxZ = Math.max(maxZ, goal.z);
             }
         }
-        if (start == null || goal == null) {
-            return new Route(List.of(), "No safe loaded terrain connects the current position to this chest.");
-        }
+        if (start == null || destinations.isEmpty())
+            return Route.failed("No safe loaded terrain connects the current position to this chest.");
+        GoalBounds bounds = new GoalBounds(minX, maxX, minZ, maxZ);
         PriorityQueue<QueueNode> open = new PriorityQueue<>(Comparator.comparingDouble(QueueNode::priority));
         Map<Step, Double> scores = new HashMap<>();
         Map<Step, Step> previous = new HashMap<>();
         scores.put(start, 0.0);
-        open.add(new QueueNode(start, 0, heuristic(start, goal)));
+        open.add(new QueueNode(start, 0, bounds.distance(start)));
         int expanded = 0;
         while (!open.isEmpty() && expanded++ < MAX_EXPANSIONS) {
             if ((expanded & 127) == 0 && Thread.currentThread().isInterrupted()) {
-                return new Route(List.of(), "Route planning cancelled.");
+                return Route.failed("Route planning cancelled.");
             }
             QueueNode current = open.poll();
             if (current.cost > scores.getOrDefault(current.step, Double.POSITIVE_INFINITY) + 0.0001) continue;
-            if (current.step.equals(goal)) {
+            Goal goal = destinations.get(current.step);
+            if (goal != null) {
                 ArrayList<Step> result = new ArrayList<>();
-                Step cursor = goal;
+                Step cursor = current.step;
                 while (cursor != null) { result.add(cursor); cursor = previous.get(cursor); }
                 Collections.reverse(result);
-                return new Route(List.copyOf(result), "");
+                return new Route(List.copyOf(result), goal, "", false);
             }
             for (int[] direction : DIRECTIONS) {
                 List<Step> candidates = columns.get(column(current.step.x + direction[0], current.step.z + direction[1]));
@@ -452,14 +513,18 @@ public final class WardenNavigator implements AutoCloseable {
                     if (cost >= scores.getOrDefault(next, Double.POSITIVE_INFINITY)) continue;
                     scores.put(next, cost);
                     previous.put(next, current.step);
-                    open.add(new QueueNode(next, cost, cost + heuristic(next, goal)));
+                    open.add(new QueueNode(next, cost, cost + bounds.distance(next)));
                 }
             }
         }
-        return new Route(List.of(), "No safe walking route was found through the loaded terrain.");
+        return new Route(List.of(), null, "No safe walking route was found through the loaded terrain.", open.isEmpty());
     }
 
-    private static double heuristic(Step a, Step b) {
-        return Math.abs(a.x - b.x) + Math.abs(a.z - b.z);
+    /** Lower bound to any valid approach, independent of how many approaches the chest has. */
+    private record GoalBounds(int minX, int maxX, int minZ, int maxZ) {
+        int distance(Step step) {
+            return Math.max(0, Math.max(minX - step.x, step.x - maxX))
+                    + Math.max(0, Math.max(minZ - step.z, step.z - maxZ));
+        }
     }
 }

@@ -100,7 +100,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         layoutWidth = -1;
         layout();
         filter();
-        if (selected != null && selected.module.id().equals("Atmosphere")) refreshAtmosphere();
+        if (selected != null && (selected.module.id().equals("Atmosphere") || selected.module.id().equals("Auto Warden"))) refreshModuleControls();
     }
 
     private void filter() {
@@ -757,10 +757,10 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     private void toggleModule(ModuleRow row) {
         row.module.toggle().run();
-        if (row == selected && row.module.id().equals("Atmosphere")) refreshAtmosphere();
+        if (row == selected && row.module.id().equals("Atmosphere")) refreshModuleControls();
     }
 
-    private void refreshAtmosphere() {
+    private void refreshModuleControls() {
         dragging = null;
         select(selected);
         hitCount = 0;
@@ -805,7 +805,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 var control = controls.get(popupControl);
                 if (!control.setValue(index)) failed();
                 closePopup();
-                if (control.id().equals("atmosphere.mode")) refreshAtmosphere();
+                if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")) refreshModuleControls();
             }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
             default -> { }

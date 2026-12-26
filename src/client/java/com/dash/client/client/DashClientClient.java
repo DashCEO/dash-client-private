@@ -299,7 +299,7 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case UTILITY -> switch (id) {
                             case "Waypoints", "Marks" -> "Client";
-                            case "Playlist", "Dance" -> "Utility";
+                            case "Playlist", "Dance", "No Slow" -> "Utility";
                             default -> "Player";
                         };
                         case COSMETICS -> "Cosmetics";
@@ -420,6 +420,7 @@ public class DashClientClient implements ClientModInitializer {
         DashConfigSession.capture();
         HudSettings.load();
         NoRender.initialize();
+        NoSlow.register();
         Atmosphere.initialize();
         Atmosphere.registerCommands();
         Dance.load();
@@ -2333,6 +2334,7 @@ public class DashClientClient implements ClientModInitializer {
                     new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
             UTILITY("Утиліти", "Утилиты", "Utility",
                     "Інструменти для світу", "Инструменты для мира", "World tools",
+                    new Module("No Slow", "No Slow", "No Slow", NoSlow::isEnabled, NoSlow::toggle),
                     new Module("Auto Warden", "Auto Warden", "Auto Warden", WardenModule::isRunning,
                             WardenModule::toggle, () -> {
                         Minecraft client = Minecraft.getInstance();

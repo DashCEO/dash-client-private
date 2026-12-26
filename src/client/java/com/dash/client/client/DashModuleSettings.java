@@ -91,6 +91,33 @@ final class DashModuleSettings {
             case "Jump Circles" -> jumpCircles(result);
             case "RadiusVisualizer" -> radiusVisualizer(result);
             case "No Render" -> noRender(result);
+            case "No Slow" -> {
+                result.add(toggle("noSlow.eating", text("Під час їжі", "Во время еды", "While Eating"),
+                        text("Також обидва золоті яблука", "Включая оба золотых яблока", "Includes both golden apples"),
+                        () -> NoSlow.settings().eating(), NoSlow::setEating));
+                result.add(toggle("noSlow.drinking", text("Під час пиття", "Во время питья", "While Drinking"),
+                        text("Зілля, молоко, мед", "Зелья, молоко, мёд", "Potions, milk and honey"),
+                        () -> NoSlow.settings().drinking(), NoSlow::setDrinking));
+                result.add(toggle("noSlow.usingItems", text("Інші предмети", "Другие предметы", "While Using Items"),
+                        text("Щит, лук та інші предмети", "Щит, лук и другие предметы", "Shield, bow and other items"),
+                        () -> NoSlow.settings().usingItems(), NoSlow::setUsingItems));
+            }
+            case "Auto Warden" -> {
+                result.add(choice("warden.mode", text("Коли на /spawn", "Когда на /spawn", "Return to /spawn"), "",
+                        () -> WardenSettings.current().mode().ordinal(), WardenSettings::setMode,
+                        List.of(WardenSettings.Mode.FULL.label(), WardenSettings.Mode.COUNT.label())));
+                if (WardenSettings.current().mode() == WardenSettings.Mode.COUNT) {
+                    result.add(slider("warden.limit", text("Кількість скринь", "Количество сундуков", "Chest count"),
+                            text("Тільки повністю зібрані", "Только полностью собранные", "Only emptied chests count"),
+                            () -> WardenSettings.current().limit(), n -> WardenSettings.setLimit(n.intValue()),
+                            1, WardenSettings.MAX_CHESTS, 1));
+                }
+                result.add(new Control("warden.targets", Kind.TEXT,
+                        text("Координати скринь", "Координаты сундуков", "Chest coordinates"),
+                        text("X Y Z; X Y Z або порожньо для автопошуку", "X Y Z; X Y Z или пусто для автопоиска",
+                                "X Y Z; X Y Z or blank for auto-scan"), () -> WardenSettings.current().coordinates(),
+                        value -> WardenSettings.setCoordinates((String) value), List.of(), 0, 0, 0));
+            }
             case "Motion Blur" -> motionBlur(result);
             case "TNT Timer" -> result.add(slider("tnt.scale", text("Масштаб плашки", "Масштаб плашки", "Label scale"), "",
                     TntTimer::scale, v -> TntTimer.setScale(v.doubleValue()), .1, 1, .1));
@@ -508,7 +535,12 @@ final class DashModuleSettings {
             case "AutoSwap" -> text("Вибір аксесуарів для лівої руки", "Выбор аксессуаров для левой руки", "Choose defensive and offensive offhand accessories");
             case "Swap Bind" -> text("Пари предметів і клавіші заміни", "Пары предметов и клавиши замены", "Item pairs and dedicated swap bindings");
             case "Consumable Bind" -> text("Використання витратників за клавішею", "Использование расходников по клавише", "Use configured consumables with a hotkey");
-            case "Auto Warden" -> text("Пошук скринь та збирання речей", "Поиск сундуков и сбор предметов", "Find loaded chests and collect their contents");
+            case "Auto Warden" -> text("Шукає скрині в радіусі 128 блоків. Повний інвентар завжди завершує збір.",
+                    "Ищет сундуки в радиусе 128 блоков. Полный инвентарь всегда завершает сбор.",
+                    "Finds chests within 128 blocks. A full inventory always ends collection.");
+            case "No Slow" -> text("Прибирає уповільнення від предметів в одиночній грі або за дозволом сервера.",
+                    "Отключает замедление от предметов в одиночной игре или с разрешения сервера.",
+                    "Removes item use slowdown in singleplayer or with server permission.");
             case "AutoBuy" -> text("Правила купівлі аукціонних лотів", "Правила покупки аукционных лотов", "Auction item rules and price limits");
             case "AutoSell" -> text("Налаштування продажу на аукціоні", "Настройка продажи на аукционе", "Configure auction selling");
             case "Playlist" -> text("Локальна музика та плейлисти", "Локальная музыка и плейлисты", "Local music playback and playlists");

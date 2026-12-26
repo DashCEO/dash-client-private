@@ -25,6 +25,7 @@
   "key.dash-client.module.jump_circles": "Jump Circles",
   "key.dash-client.module.motion_blur": "Motion Blur",
   "key.dash-client.module.no_render": "No Render",
+  "key.dash-client.module.no_slow": "No Slow",
   "key.dash-client.module.shield_breaker": "Shield Breaker",
   "key.dash-client.module.no_jump_delay": "No Jump Delay"
 }

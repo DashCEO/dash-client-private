@@ -25,6 +25,7 @@
   "key.dash-client.module.jump_circles": "Круги прыжка",
   "key.dash-client.module.motion_blur": "Размытие движения",
   "key.dash-client.module.no_render": "No Render — эффекты",
+  "key.dash-client.module.no_slow": "No Slow — использование предметов",
   "key.dash-client.module.shield_breaker": "Разрушение щита",
   "key.dash-client.module.no_jump_delay": "Без задержки прыжка"
 }
