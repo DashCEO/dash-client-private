@@ -192,7 +192,7 @@ public final class WardenModule {
         DashClientClient.cancelAimInput();
         beginSearch(client);
         LOGGER.info("Warden started at {} in {} with radius {}", origin, runLevel.dimension().identifier(), SEARCH_RADIUS);
-        message(client, "Warden started · /warden stop to stop");
+        message(client, "Warden · " + WardenSettings.styleName(runSettings.styleId()) + " · /warden stop");
     }
 
     public static void stop(Minecraft client) {
@@ -404,7 +404,7 @@ public final class WardenModule {
         if (approaches.isEmpty()) return false;
         var goals = new ArrayList<>(approaches);
         goals.sort(Comparator.comparingDouble(pos -> pos.distToCenterSqr(client.player.position())));
-        navigator.startAny(client, goals, origin, SEARCH_RADIUS, retriedApproach);
+        navigator.startAny(client, goals, origin, SEARCH_RADIUS, retriedApproach, targetKey, other);
         approaches.clear();
         transition(State.Moving, "Moving to chest " + coordinates(target));
         return true;
@@ -433,6 +433,10 @@ public final class WardenModule {
         }
         if (hit == null) return false;
         target = hit.getBlockPos();
+        if (navigator.style() != null) {
+            var preferred = WardenContainerOps.preview(client, eye, target, navigator.style().aimHeight());
+            if (preferred != null) hit = preferred;
+        }
         aimPoint = hit.getLocation();
         return true;
     }
@@ -490,15 +494,17 @@ public final class WardenModule {
         float desiredPitch = (float) -Math.toDegrees(Math.atan2(direction.y,
                 Math.sqrt(direction.x * direction.x + direction.z * direction.z)));
         navigator.turn(client.player, desiredYaw, desiredPitch, true);
-        boolean aligned = Math.abs(Mth.wrapDegrees(desiredYaw - client.player.getYRot())) < .2
-                && Math.abs(desiredPitch - client.player.getXRot()) < .2;
+        WardenStyle style = navigator.style();
+        boolean aligned = style == null ? Math.abs(Mth.wrapDegrees(desiredYaw - client.player.getYRot())) < .2
+                && Math.abs(desiredPitch - client.player.getXRot()) < .2
+                : WardenContainerOps.facingHit(client, target) != null;
         boolean settled = client.player.onGround() && client.player.getDeltaMovement().horizontalDistanceSqr() < .0004;
         alignedTicks = aligned && settled ? alignedTicks + 1 : 0;
         // END_CLIENT_TICK changes the visible rotation; the next ordinary player tick sends it.
-        if (alignedTicks < 2) return;
+        if (alignedTicks < (style == null ? 2 : 1 + style.dwellTicks())) return;
         preparingOpen = false;
         opening = true;
-        if (!containers.beginOpen(client, target, WardenContainerOps.Kind.CHEST)) {
+        if (!containers.beginOpen(client, target, WardenContainerOps.Kind.CHEST, style != null)) {
             skip(client, containers.error());
             chooseNext(client);
             return;
@@ -676,5 +682,8 @@ public final class WardenModule {
         return false;
     }
 
-    public static void onPositionCorrection() { WardenTeach.correction(); }
+    public static void onPositionCorrection() {
+        WardenTeach.correction();
+        if (state == State.Moving && navigator != null) navigator.positionCorrected();
+    }
 }

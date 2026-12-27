@@ -12,52 +12,61 @@ import net.minecraft.network.chat.Component;
 final class WardenTeachScreen extends Screen {
     private final Screen parent;
     private final boolean training;
+    private final boolean finishing;
     private int page, left, top, panelWidth, panelHeight;
     private String pageLabel;
 
     WardenTeachScreen(Screen parent) {
-        this(parent, true);
+        this(parent, true, false);
     }
 
-    private WardenTeachScreen(Screen parent, boolean training) {
-        super(Component.literal(training
+    private WardenTeachScreen(Screen parent, boolean training, boolean finishing) {
+        super(Component.literal(finishing
+                ? text("Зберегти й вибрати чернетку", "Сохранить и выбрать черновик", "Save and select a draft")
+                : training
                 ? text("Вибери стиль для навчання", "Выбери стиль для обучения", "Choose a style to train")
                 : WardenSettings.styleLabel()));
         this.parent = parent;
         this.training = training;
+        this.finishing = finishing;
+    }
+
+    static WardenTeachScreen finishDraft() {
+        return new WardenTeachScreen(null, false, true);
     }
 
     static WardenTeachScreen chooseStyle(Screen parent) {
-        return new WardenTeachScreen(parent, false);
+        return new WardenTeachScreen(parent, false, false);
     }
 
     @Override protected void init() {
-        List<Integer> drafts = training ? WardenTeach.draftIds() : List.of();
+        List<Integer> drafts = training || finishing ? WardenTeach.draftIds() : List.of();
         List<Integer> ids = new ArrayList<>(drafts);
         // Each style has one draft slot. Offer recovery instead of overwriting that slot.
-        for (int id : WardenTeach.styleIds()) if (!drafts.contains(id)) ids.add(id);
+        if (!finishing) for (int id : WardenTeach.styleIds()) if (!drafts.contains(id)) ids.add(id);
         int perPage = Math.clamp((height - 106) / 24, 1, 7);
         int pages = Math.max(1, (ids.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
         panelWidth = Math.min(324, width - 16);
-        panelHeight = 94 + 24 * Math.min(perPage, ids.size());
+        panelHeight = (finishing ? 70 : 94) + 24 * Math.min(perPage, ids.size());
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
         int next = training ? WardenTeach.nextId() : 0;
         String first = training
                 ? text("Створити ", "Создать ", "Create ") + WardenSettings.styleName(next)
                 : WardenSettings.styleName(0);
-        addRenderableWidget(DashButton.create(Component.literal(first), b -> choose(next, false))
+        if (!finishing) addRenderableWidget(DashButton.create(Component.literal(first), b -> choose(next, false))
                 .bounds(left + 12, top + 34, panelWidth - 24, 20).build());
         int start = page * perPage;
         for (int i = start; i < Math.min(start + perPage, ids.size()); i++) {
             int id = ids.get(i);
             boolean resume = drafts.contains(id);
             String label = WardenSettings.styleName(id);
-            if (resume) label += text(" · Продовжити чернетку", " · Продолжить черновик", " · Resume draft");
+            if (finishing) label += text(" · Зберегти й вибрати", " · Сохранить и выбрать", " · Save and select");
+            else if (resume) label += text(" · Продовжити чернетку", " · Продолжить черновик", " · Resume draft");
             else if (training) label += text(" · Доповнити", " · Дополнить", " · Add examples");
             addRenderableWidget(DashButton.create(Component.literal(label), b -> choose(id, resume))
-                    .bounds(left + 12, top + 58 + 24 * (i - start), panelWidth - 24, 20).build());
+                    .bounds(left + 12, top + (finishing ? 34 : 58) + 24 * (i - start), panelWidth - 24, 20).build());
         }
         int y = top + panelHeight - 30;
         if (pages > 1) {
@@ -77,7 +86,8 @@ final class WardenTeachScreen extends Screen {
     }
 
     private void choose(int id, boolean resume) {
-        if (training) WardenTeach.begin(id, resume);
+        if (finishing) WardenTeach.finishDraft(id);
+        else if (training) WardenTeach.begin(id, resume);
         else if (WardenSettings.setStyleId(id)) onClose();
     }
 

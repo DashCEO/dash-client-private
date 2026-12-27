@@ -30,7 +30,7 @@ final class WardenTeachChecks {
         CREATE, SETTLE, START, WALK, BLOCKED, APPROACH, BRAKE, OPEN, CLOSE, SAVE,
         CHOOSE, RETRAIN, INTERRUPT, RESUME, FINISH, RELOAD, PREPARE_ROUTE, ROUTE,
         BUILD_LANE, CORRIDOR, NEW_STYLE, WALK_UP, LAND, VERIFY_JUMP, PREPARE_STEPS, STEPS,
-        DRAFT, LEAVE, RESTORE, COMMIT
+        SIDE_TRAIN, INTERRUPTED, CHECK_CHOICE, SAVE_CHOICE, REOPEN, DRAFT, LEAVE, RESTORE, COMMIT
     }
 
     private static final KeyEvent ENTER = new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0);
@@ -205,6 +205,57 @@ final class WardenTeachChecks {
                         "Draft did not merge into the profile on disk");
                 verifySelection(mc, 1);
                 System.out.println("TEACH PASS all chat aliases, stop and switch auto-select, draft, resume, reload");
+                check(restored.turns(WardenStyle.Scene.OPEN) != null && restored.preferredReach() > 0
+                        && restored.count(WardenStyle.Scene.CHEST, WardenStyle.Metric.DWELL) == 1,
+                        "Missing turn shape or confirmed chest timing");
+                WardenTeach.begin(1, false);
+                next(Phase.SIDE_TRAIN);
+            }
+            case SIDE_TRAIN -> {
+                if (ticks <= 16) {
+                    mc.options.keyUp.setDown(true);
+                    mc.options.keyRight.setDown(true);
+                    mc.options.keySprint.setDown(true);
+                    p.turn(8, ticks < 8 ? 2 : -2);
+                    return false;
+                }
+                mc.options.keyUp.setDown(false);
+                mc.options.keyRight.setDown(false);
+                mc.options.keySprint.setDown(false);
+                WardenTeach.interrupt();
+                next(Phase.INTERRUPTED);
+            }
+            case INTERRUPTED -> {
+                if (ticks < 4 || WardenTeach.saving()) return false;
+                check(WardenTeach.draftIds().equals(List.of(1)) && WardenSettings.setStyleId(0), "Interruption");
+                send(mc, "/ai stop");
+                next(Phase.CHECK_CHOICE);
+            }
+            case CHECK_CHOICE -> {
+                if (ticks < 3) return false;
+                check(mc.screen instanceof WardenTeachScreen && !WardenTeach.active(), "Missing draft confirmation");
+                mc.screen.onClose();
+                check(WardenSettings.current().styleId() == 0 && WardenTeach.draftIds().equals(List.of(1)),
+                        "Cancelling altered the draft");
+                send(mc, "/ai stop");
+                next(Phase.SAVE_CHOICE);
+            }
+            case SAVE_CHOICE -> {
+                if (ticks < 3) return false;
+                check(mc.screen instanceof WardenTeachScreen, "Missing draft list");
+                mc.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                        .filter(b -> b.getMessage().getString().contains("Teach1")).findFirst().orElseThrow().onPress(ENTER);
+                next(Phase.REOPEN);
+            }
+            case REOPEN -> {
+                if (WardenTeach.saving() || ticks < 3) return false;
+                var completed = WardenTeach.style(1);
+                check(!WardenTeach.active() && WardenTeach.draftIds().isEmpty()
+                        && completed.mean(WardenStyle.Scene.OPEN, WardenStyle.Metric.STRAFE, 0) > .06
+                        && completed.mean(WardenStyle.Scene.OPEN, WardenStyle.Metric.SPRINT, 0) > 0,
+                        "Interrupted examples were not retained");
+                verifySelection(mc, 1);
+                System.out.println("TEACH PASS turn curve, sprint, strafe, confirmed timing, cancel and finish draft via /ai stop");
                 check(WardenSettings.setCoordinates(chest.toShortString()) && WardenSettings.setMode(0), "Set target");
                 route = 1;
                 next(Phase.PREPARE_ROUTE);

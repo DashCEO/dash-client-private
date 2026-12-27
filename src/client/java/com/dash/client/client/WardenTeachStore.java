@@ -200,9 +200,10 @@ final class WardenTeachStore {
 
     private static byte[] encode(int id, WardenStyle saved, WardenStyle draft) throws IOException {
         Properties file = new Properties();
-        // Completed profiles stay compatible with 1.0.49. Format 2 marks
-        // a draft-only file explicitly left unfinished by this version.
-        file.setProperty("format", saved == null ? "2" : "1");
+        // Keep old profiles byte-compatible at the field level. A format 3 slot
+        // can contain curves and has no implicit auto-commit on interruption.
+        boolean detailed = (saved != null && saved.detailed()) || (draft != null && draft.detailed());
+        file.setProperty("format", detailed ? "3" : saved == null ? "2" : "1");
         file.setProperty("id", Integer.toString(id));
         if (saved != null) putStyle(file, "saved.", saved);
         if (draft != null) putStyle(file, "draft.", draft);
@@ -222,7 +223,8 @@ final class WardenTeachStore {
         Properties file = new Properties(), saved = new Properties(), draft = new Properties();
         file.load(new ByteArrayInputStream(data));
         Object format = file.remove("format");
-        if (!("1".equals(format) || "2".equals(format)) || !Integer.toString(id).equals(file.remove("id")) || file.isEmpty())
+        if (!("1".equals(format) || "2".equals(format) || "3".equals(format))
+                || !Integer.toString(id).equals(file.remove("id")) || file.isEmpty())
             throw new IOException("Invalid Teach header");
         for (String key : file.stringPropertyNames()) {
             if (key.startsWith("saved.")) saved.put(key.substring(6), file.getProperty(key));

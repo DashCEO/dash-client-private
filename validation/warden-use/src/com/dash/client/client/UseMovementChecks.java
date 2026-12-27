@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import java.lang.reflect.Method;
 import java.util.Properties;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
@@ -51,7 +52,10 @@ final class UseMovementChecks {
         var velocity = player.getDeltaMovement();
         boolean sprinting = player.isSprinting();
         try {
-            Method modify = LocalPlayer.class.getDeclaredMethod("modifyInput", Vec2.class);
+            // Reflection literals do not get remapped when testing a published Fabric JAR.
+            String name = FabricLoader.getInstance().getMappingResolver().mapMethodName("intermediary",
+                    "net.minecraft.class_746", "method_67270", "(Lnet/minecraft/class_241;)Lnet/minecraft/class_241;");
+            Method modify = LocalPlayer.class.getDeclaredMethod(name, Vec2.class);
             modify.setAccessible(true);
             float free = forward(modify, player);
             check(free > 0F, "baseline movement");

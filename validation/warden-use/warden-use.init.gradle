@@ -40,24 +40,44 @@ gradle.beforeProject { project ->
             if (project.hasProperty('dashTeach')) vmArg '-Ddash.teachOnly=true'
             def recovery = project.hasProperty('dashTeachRecovery')
             def immediateExit = project.hasProperty('dashTeachExit')
+            def playback = project.hasProperty('dashPlayback')
+            if (playback && (recovery || immediateExit || ['dashTeach', 'dashTeachRestore', 'dashRouteOnly',
+                    'dashWalkOnly', 'dashCancelOnly'].any { project.hasProperty(it) }))
+                throw new GradleException('Run the playback course separately using a completed Teach fixture')
             if (immediateExit && !project.hasProperty('dashTeachRestore'))
                 throw new GradleException('The immediate exit test requires a restored interrupted Teach session')
             if (recovery && project.hasProperty('dashTeachRestore'))
                 throw new GradleException('Choose one Teach fixture')
-            if (recovery || project.hasProperty('dashTeachRestore')) {
-                String fixture = project.property(recovery ? 'dashTeachRecovery' : 'dashTeachRestore')
+            if (playback || recovery || project.hasProperty('dashTeachRestore')) {
+                String fixture = project.property(playback ? 'dashPlayback' : recovery ? 'dashTeachRecovery' : 'dashTeachRestore')
                 def previous = new File(root, fixture).canonicalFile
-                if (!project.hasProperty('dashTeach') || !(fixture ==~ /smoke-[0-9a-f-]{36}/)
+                if ((!playback && !project.hasProperty('dashTeach')) || !(fixture ==~ /smoke-[0-9a-f-]{36}/)
                         || previous.parentFile != root || previous == isolated)
                     throw new GradleException('Expected a previous isolated Teach run')
-                vmArg '-Ddash.teachRestore=true'
+                if (playback) {
+                    vmArg '-Ddash.playbackOnly=true'
+                    vmArg '-Ddash.playbackVerify=true'
+                } else vmArg '-Ddash.teachRestore=true'
                 if (recovery) vmArg '-Ddash.teachRecovery=true'
                 if (immediateExit) vmArg '-Ddash.teachExit=true'
                 task {
                     doFirst {
                         def source = new File(previous, 'config')
-                        def files = ['dash-warden.properties', 'dash-warden-teach/Teach1.properties']
-                        if (!recovery) files.add('dash-warden-teach/Teach2.properties')
+                        def files = ['dash-warden.properties']
+                        if (playback) {
+                            def settings = new File(source, 'dash-warden.properties')
+                            if (settings.canonicalFile != settings.absoluteFile)
+                                throw new GradleException('Unexpected settings path')
+                            def values = new Properties()
+                            settings.withInputStream { values.load(it) }
+                            def slot = values.getProperty('warden.styleId', '')
+                            if (!(slot ==~ /[1-9][0-9]{0,8}/))
+                                throw new GradleException('Choose a saved Teach style before testing playback')
+                            files.add('dash-warden-teach/Teach' + slot + '.properties')
+                        } else {
+                            files.add('dash-warden-teach/Teach1.properties')
+                            if (!recovery) files.add('dash-warden-teach/Teach2.properties')
+                        }
                         files.each { relative ->
                             def original = new File(source, relative)
                             def destination = new File(isolated, 'config/' + relative)
@@ -94,7 +114,8 @@ gradle.beforeProject { project ->
                 }
             }
             programArgs('--username', 'DashWardenQA', '--width', '854', '--height', '480', '--disableMultiplayer')
-            def marker = project.hasProperty('dashTeach') ? 'WARDEN_USE TEACH SUCCESS' :
+            def marker = playback ? 'WARDEN_USE PLAYBACK SUCCESS' :
+                    project.hasProperty('dashTeach') ? 'WARDEN_USE TEACH SUCCESS' :
                     project.hasProperty('dashRouteOnly') ? 'WARDEN_USE ROUTE SUCCESS' :
                     project.hasProperty('dashWalkOnly') ? 'NO_SLOW WALK_ONLY SUCCESS' : 'WARDEN_USE SUCCESS'
             task {

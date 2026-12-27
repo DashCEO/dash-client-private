@@ -69,6 +69,7 @@ public final class WardenUseSmoke implements ClientModInitializer {
     private final WardenDetourChecks detours = new WardenDetourChecks();
     private final WardenRouteChecks routes = new WardenRouteChecks();
     private final WardenTeachChecks teach = new WardenTeachChecks();
+    private final WardenPlaybackChecks playback = new WardenPlaybackChecks();
     private boolean checkingDisconnect;
 
     @Override public void onInitializeClient() {
@@ -153,6 +154,15 @@ public final class WardenUseSmoke implements ClientModInitializer {
             grabbed.setAccessible(true);
             grabbed.setBoolean(client.mouseHandler, true);
             ticks++;
+            if (Boolean.getBoolean("dash.playbackOnly")) {
+                if (ticks >= 35 && playback.tick(client, opens)) {
+                    check(commands == 0 && !WardenModule.isRunning(), "Unexpected command or session");
+                    System.out.println(ID + "PLAYBACK SUCCESS");
+                    done = true;
+                    client.execute(client::stop);
+                }
+                return;
+            }
             if (Boolean.getBoolean("dash.teachOnly")) {
                 if (ticks < 35) return;
                 if (ticks == 35 && !Boolean.getBoolean("dash.teachRestore")) testSettings();

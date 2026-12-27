@@ -23,6 +23,9 @@ final class WardenObserver {
     private BlockPos pending;
     private int clickedAt;
     private float clickYaw, clickPitch;
+    private double reach, hitHeight;
+    private BlockPos focused;
+    private int focusTicks, dwell;
 
     WardenObserver(LocalPlayer owner, WardenStyle style) {
         this.owner = owner;
@@ -31,6 +34,8 @@ final class WardenObserver {
 
     void reset() {
         pending = null;
+        focused = null;
+        focusTicks = 0;
         primed = false;
         lesson.clear();
     }
@@ -62,8 +67,11 @@ final class WardenObserver {
         }
         if (pending != null) return;
         pending = pos.immutable();
-        clickYaw = Math.abs(Mth.wrapDegrees(owner.getYRot() - yaw));
-        clickPitch = Math.abs(owner.getXRot() - pitch);
+        clickYaw = Mth.wrapDegrees(owner.getYRot() - yaw);
+        clickPitch = owner.getXRot() - pitch;
+        reach = Math.sqrt(pos.distToCenterSqr(owner.getEyePosition()));
+        hitHeight = hit.getLocation().y - pos.getY();
+        dwell = pos.equals(focused) ? focusTicks : 0;
         clickedAt = owner.tickCount;
     }
 
@@ -74,7 +82,8 @@ final class WardenObserver {
                 && (menu.getRowCount() == 3 || menu.getRowCount() == 6)
                 && client.screen instanceof ContainerScreen screen && screen.getMenu() == menu
                 && client.level.hasChunkAt(pending) && client.level.getBlockState(pending).getBlock() instanceof ChestBlock
-                && owner.isWithinBlockInteractionRange(pending, 0)) lesson.confirmChest(clickYaw, clickPitch);
+                && owner.isWithinBlockInteractionRange(pending, 0))
+            lesson.confirmChest(clickYaw, clickPitch, reach, hitHeight, dwell);
         reset();
     }
 
@@ -89,6 +98,12 @@ final class WardenObserver {
             return;
         }
         if (primed && lastTick == owner.tickCount) return;
+        BlockPos focus = client.hitResult instanceof BlockHitResult block
+                && block.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK
+                && client.level.getBlockState(block.getBlockPos()).getBlock() instanceof ChestBlock
+                ? block.getBlockPos() : null;
+        focusTicks = focus == null ? 0 : focus.equals(focused) ? Math.min(40, focusTicks + 1) : 1;
+        focused = focus;
         double dx = owner.getX() - x, dz = owner.getZ() - z;
         double speed = Math.hypot(dx, dz);
         float turn = Mth.wrapDegrees(owner.getYRot() - yaw);
@@ -118,7 +133,8 @@ final class WardenObserver {
                 ground = WardenTerrain.passage(owner, dx, dz);
             }
             if (!owner.horizontalCollision || takeoff)
-                lesson.record(ground, walking, owner.onGround(), speed, turn, tilt);
+                lesson.record(ground, walking, owner.onGround(), speed, turn, tilt,
+                        owner.getXRot(), left != 0, owner.isSprinting(), takeoff && forward > 0);
             else lesson.clear();
         } else lesson.clear();
         x = owner.getX();

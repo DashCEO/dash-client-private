@@ -63,6 +63,10 @@ public final class WardenContainerOps {
     private Result terminalResult;
 
     public boolean beginOpen(Minecraft client, BlockPos pos, Kind kind) {
+        return beginOpen(client, pos, kind, false);
+    }
+
+    boolean beginOpen(Minecraft client, BlockPos pos, Kind kind, boolean facing) {
         if (!onClientThread(client)) return false;
         if (operation != Operation.NONE || menu != null) {
             return fail("A container operation is already active");
@@ -90,7 +94,7 @@ public final class WardenContainerOps {
         deadline = System.nanoTime() + TIMEOUT_NANOS;
         observer = this;
         reserve(client);
-        return interactChest(client);
+        return interactChest(client, facing);
     }
 
     /** A single bounded pass over 27 or 54 chest slots, followed by at most nine hotbar swaps. */
@@ -254,11 +258,30 @@ public final class WardenContainerOps {
         return null;
     }
 
-    private boolean interactChest(Minecraft client) {
+    /** Only a camera target. A preview never authorizes a click or changes interaction range. */
+    static BlockHitResult preview(Minecraft client, Vec3 eye, BlockPos chest, double height) {
+        if (!client.level.hasChunkAt(chest) || !(client.level.getBlockState(chest).getBlock() instanceof ChestBlock))
+            return null;
+        Vec3 goal = new Vec3(chest.getX() + .5, chest.getY() + height, chest.getZ() + .5);
+        BlockHitResult hit = client.level.clip(new ClipContext(eye, goal,
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(chest) ? hit : null;
+    }
+
+    static BlockHitResult facingHit(Minecraft client, BlockPos chest) {
+        var player = client.player;
+        double range = Math.min(WardenModule.SAFE_CHEST_REACH, player.blockInteractionRange());
+        if (chest.distToCenterSqr(player.getEyePosition()) > range * range) return null;
+        HitResult hit = player.pick(range, 1, false);
+        return hit instanceof BlockHitResult block && hit.getType() == HitResult.Type.BLOCK
+                && block.getBlockPos().equals(chest) ? block : null;
+    }
+
+    private boolean interactChest(Minecraft client, boolean facing) {
         if (!ready(client) || owner != client.player || position == null || !client.level.hasChunkAt(position)
                 || !(client.level.getBlockState(position).getBlock() instanceof ChestBlock)
                 || ChestBlock.isChestBlockedAt(client.level, position)) return fail("The chest is unavailable or blocked");
-        BlockHitResult hit = visibleHit(client, owner.getEyePosition(), position);
+        BlockHitResult hit = facing ? facingHit(client, position) : visibleHit(client, owner.getEyePosition(), position);
         if (hit == null) return fail("The chest is out of reach or obstructed");
         try {
             InteractionResult interaction = client.gameMode.useItemOn(owner, InteractionHand.MAIN_HAND, hit);

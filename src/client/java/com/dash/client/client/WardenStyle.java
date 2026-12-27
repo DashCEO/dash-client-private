@@ -6,7 +6,9 @@ import java.util.Properties;
 final class WardenStyle {
     enum Scene { OPEN, PASSAGE, STAIRS, CHEST }
     enum Metric {
-        YAW(180), PITCH(180), WALK(1), START(90), JUMP(2), BRAKE(2);
+        YAW(180), PITCH(180), WALK(1), START(90), JUMP(2), BRAKE(2),
+        VIEW(180), SPRINT(1), STRAFE(1), MOVING_TURN(1), JUMP_PERIOD(60),
+        REACH(8), HIT_HEIGHT(1), DWELL(40), LEAD(40);
         final double max;
         Metric(double max) { this.max = max; }
     }
@@ -16,6 +18,7 @@ final class WardenStyle {
     private static final int MAX_COUNT = 1_000_000;
     private final int[] counts = new int[SIZE];
     private final double[] means = new double[SIZE];
+    private final WardenTurns[] turns = new WardenTurns[Scene.values().length];
     private long samples;
 
     private static int index(Scene scene, Metric metric) {
@@ -36,6 +39,50 @@ final class WardenStyle {
     double mean(Scene scene, Metric metric, double fallback) {
         int i = index(scene, metric);
         return counts[i] == 0 ? fallback : means[i];
+    }
+
+    WardenTurns turns(Scene scene) { return turns[scene.ordinal()]; }
+
+    void recordTurn(Scene scene, double[] yaw, double[] tilt, int ticks) {
+        if (ticks < 2 || yaw[ticks] < 8 || yaw[ticks] > 200) return;
+        if (turns(scene) == null) turns[scene.ordinal()] = new WardenTurns();
+        turns(scene).add(yaw, tilt, ticks);
+    }
+
+    double stride(Scene scene, Metric metric, double fallback) {
+        return mean(scene, metric, mean(Scene.OPEN, metric, fallback));
+    }
+
+    float cruisingPitch(Scene scene, float fallback) {
+        double pitch = stride(scene, Metric.VIEW, Double.NaN) - 90;
+        return Double.isFinite(pitch) ? (float) Math.clamp(pitch, -40, 55) : fallback;
+    }
+
+    boolean sprints(Scene scene) {
+        // Older lessons have speed but no sprint fraction. Only infer a brisk pace
+        // on level ground, never a sprint on a ledge or in a congested passage.
+        return scene == Scene.OPEN && mean(scene, Metric.SPRINT,
+                mean(scene, Metric.WALK, 0) >= .25 ? 1 : 0) >= .5;
+    }
+
+    int dwellTicks() {
+        return Math.clamp(Math.round(mean(Scene.CHEST, Metric.DWELL, 1)), 1, 30);
+    }
+
+    double preferredReach() { return mean(Scene.CHEST, Metric.REACH, -1); }
+    double aimHeight() { return Math.clamp(mean(Scene.CHEST, Metric.HIT_HEIGHT, .5), .12, .83); }
+    double approachLead() {
+        double ticks = mean(Scene.CHEST, Metric.LEAD, 8);
+        return Math.clamp(ticks * stride(Scene.CHEST, Metric.WALK, .215), .65, 3.3);
+    }
+
+    boolean detailed() {
+        for (Scene scene : Scene.values()) {
+            if (turns(scene) != null) return true;
+            for (Metric metric : Metric.values())
+                if (metric.ordinal() >= Metric.VIEW.ordinal() && count(scene, metric) > 0) return true;
+        }
+        return false;
     }
 
     // Map demonstrated motion to the existing controller's bounded turn easing.
@@ -72,11 +119,14 @@ final class WardenStyle {
         WardenStyle copy = new WardenStyle();
         System.arraycopy(counts, 0, copy.counts, 0, SIZE);
         System.arraycopy(means, 0, copy.means, 0, SIZE);
+        for (int i = 0; i < turns.length; i++) if (turns[i] != null) copy.turns[i] = turns[i].copy();
         copy.samples = samples;
         return copy;
     }
 
     void write(Properties values) {
+        for (Scene scene : Scene.values()) if (turns(scene) != null)
+            turns(scene).write(values, scene + ".CURVE_");
         for (Scene scene : Scene.values()) for (Metric metric : Metric.values()) {
             int i = index(scene, metric);
             if (counts[i] != 0) values.setProperty(scene + "." + metric, counts[i] + "," + means[i]);
@@ -89,6 +139,11 @@ final class WardenStyle {
             int split = key.indexOf('.');
             if (split <= 0) throw new IllegalArgumentException("Invalid Teach key");
             Scene scene = Scene.valueOf(key.substring(0, split));
+            if (key.startsWith("CURVE_", split + 1)) {
+                if (result.turns(scene) == null) result.turns[scene.ordinal()] = new WardenTurns();
+                result.turns(scene).read(key.substring(split + 7), values.getProperty(key));
+                continue;
+            }
             Metric metric = Metric.valueOf(key.substring(split + 1));
             String[] parts = values.getProperty(key).split(",", -1);
             if (parts.length != 2) throw new IllegalArgumentException("Invalid Teach statistic");

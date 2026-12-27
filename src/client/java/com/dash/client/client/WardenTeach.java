@@ -21,6 +21,8 @@ final class WardenTeach {
     private static WardenTeach session;
     private static boolean saving;
     private static boolean chooseNextTick;
+    private static boolean finishNextTick;
+    private static String draftNotice;
     private static boolean pendingSaveWarning;
     private static String status = "";
     private final int id;
@@ -73,7 +75,11 @@ final class WardenTeach {
     static boolean handle(String[] args) {
         if (!args[0].equalsIgnoreCase("ai") || args.length < 2) return false;
         if (args.length == 2 && args[1].equalsIgnoreCase("stop")) {
-            if (!setActive(false)) say(saving ? status : text("Teach не записує", "Teach не записывает", "Teach is not recording"));
+            if (!setActive(false)) {
+                if (saving) say(status);
+                else if (!draftIds().isEmpty() && !WardenModule.isRunning()) finishNextTick = true;
+                else say(text("Teach не записує", "Teach не записывает", "Teach is not recording"));
+            }
             return true;
         }
         if (!args[1].equalsIgnoreCase("teach")) return false;
@@ -87,6 +93,7 @@ final class WardenTeach {
 
     static boolean setActive(boolean enabled) {
         if (saving) return false;
+        finishNextTick = false;
         if (!enabled) {
             chooseNextTick = false;
             if (session == null) return false;
@@ -114,6 +121,7 @@ final class WardenTeach {
         if (data == null && id != nextId()) return;
         if (WardenModule.isRunning()) WardenModule.stop(client);
         chooseNextTick = false;
+        draftNotice = null;
         if (client.screen != null) client.setScreen(null);
         session = new WardenTeach(client, id, data == null ? new WardenStyle() : data, resumeDraft);
         status = "Teach" + id + text(" · запис", " · запись", " · recording");
@@ -125,6 +133,15 @@ final class WardenTeach {
     }
 
     static void tick(Minecraft client) {
+        if (draftNotice != null && ready(client) && client.screen == null && client.gui != null) {
+            say(draftNotice);
+            draftNotice = null;
+        }
+        if (finishNextTick) {
+            finishNextTick = false;
+            if (ready(client) && client.screen == null && !active() && !saving && !WardenModule.isRunning())
+                client.setScreen(WardenTeachScreen.finishDraft());
+        }
         if (pendingSaveWarning && client.player != null && client.gui != null) {
             pendingSaveWarning = false;
             say(status);
@@ -169,7 +186,19 @@ final class WardenTeach {
 
     static void interrupt() {
         chooseNextTick = false;
+        finishNextTick = false;
         if (session != null) session.end(false);
+    }
+
+    static void finishDraft(int id) {
+        Minecraft client = Minecraft.getInstance();
+        if (!ready(client) || !(client.screen instanceof WardenTeachScreen)
+                || active() || saving || WardenModule.isRunning()) return;
+        var draft = store.draft(id);
+        if (draft == null || draft.empty()) return;
+        draftNotice = null;
+        client.setScreen(null);
+        save(id, draft, true);
     }
 
     static void shutdown() {
@@ -211,6 +240,9 @@ final class WardenTeach {
                 status = name + (commit ? text(" · збережено й вибрано", " · сохранено и выбрано", " · saved and selected")
                         : text(" · чернетка", " · черновик", " · draft"));
                 if (commit) say(status);
+                else draftNotice = status + text(" · /ai stop — зберегти й вибрати, /ai teach Warden — продовжити",
+                        " · /ai stop — сохранить и выбрать, /ai teach Warden — продолжить",
+                        " · /ai stop to save and select, /ai teach Warden to resume");
             }
         }, Minecraft.getInstance());
     }

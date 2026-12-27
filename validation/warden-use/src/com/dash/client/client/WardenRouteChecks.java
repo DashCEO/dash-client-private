@@ -54,7 +54,7 @@ final class WardenRouteChecks {
                                     .setValue(TrapDoorBlock.FACING,Direction.WEST),2);
                     chest = start.offset(-10,0,0);
                 }
-                if (kind()==3) chest = start.offset(-10,0,0);
+                if (kind()>=3) chest = start.offset(-10,0,0);
                 placeLoot(sp,List.of(chest));
                 sp.teleportTo(level,start.getX()+.65,start.getY(),start.getZ()+.29,Set.of(),90,0,false);
             });
@@ -74,8 +74,11 @@ final class WardenRouteChecks {
             active = true;
             return false;
         }
-        if (kind()==3 && WardenModule.state()==WardenModule.State.Moving
-                && p.getX()<start.getX()-1.78 && p.getX()>start.getX()-2.2
+        // In the last course the server returns the player only after the next
+        // cell centre has been reached. The local waypoint can already be ahead.
+        double threshold = kind() == 4 ? 2.39 : 1.78;
+        if (kind()>=3 && WardenModule.state()==WardenModule.State.Moving
+                && p.getX()<start.getX()-threshold && p.getX()>start.getX()-threshold-.42
                 && Math.abs(p.getZ()-start.getZ()-.5)<.4) {
             // An integrated-server fixture returns the player to the same cell on
             // each attempted crossing. Never change client position, velocity or packets.
@@ -111,12 +114,12 @@ final class WardenRouteChecks {
         if (!Boolean.getBoolean("dash.observeBaseline")) {
             check(count==1 && ticks<280, "Failed to reach original chest");
             check(longest<20 && reduced==0, "Stationary or attenuated input");
-            if (kind()==3) check(corrections-before>=2 && corrections-before<=8 && ticks<140,
+            if (kind()>=3) check(corrections-before>=2 && corrections-before<=8 && ticks<140,
                     "Did not recover promptly from corrections");
             else check(corrections==before && reversals==0 && collisions==0, "Unexpected rollback or collision");
         }
         active=false;
         ticks=collisions=stalled=longest=reduced=jumps=reversals=0;
-        return ++index == SETTINGS.length*4;
+        return ++index == SETTINGS.length*5;
     }
 }
