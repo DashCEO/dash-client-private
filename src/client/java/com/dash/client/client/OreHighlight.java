@@ -4,7 +4,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -131,16 +131,16 @@ final class OreHighlight {
         }
     }
 
-    static void render(WorldRenderContext context) {
+    static void render(MultiBufferSource consumers) {
         Minecraft client = Minecraft.getInstance();
         Camera camera = client.gameRenderer.getMainCamera();
-        if (faces.isEmpty() || !canShow(client, camera) || client.level != scannedLevel || context.consumers() == null) {
+        if (faces.isEmpty() || !canShow(client, camera) || client.level != scannedLevel || consumers == null) {
             return;
         }
 
         Vec3 origin = camera.position();
         Matrix4f pose = new Matrix4f();
-        VertexConsumer out = context.consumers().getBuffer(RenderTypes.debugQuads());
+        VertexConsumer out = consumers.getBuffer(RenderTypes.debugQuads());
         for (Face face : faces) {
             BlockPos pos = face.pos();
             Direction direction = face.direction();

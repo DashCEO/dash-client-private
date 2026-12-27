@@ -57,6 +57,10 @@ public final class AtmosphereSmoke implements ClientModInitializer {
     @Override public void onInitializeClient() {
         Path fixture = Path.of(System.getProperty("dash.atmosphere.test")).toAbsolutePath().normalize();
         require(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().equals(fixture), "Wrong test directory");
+        if (Boolean.getBoolean("dash.overlay.test")) {
+            new OverlaySmoke().start();
+            return;
+        }
         if (Boolean.getBoolean("dash.wet.test")) {
             new WetWorldSmoke().start();
             return;

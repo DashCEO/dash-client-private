@@ -8,7 +8,7 @@ import com.mojang.blaze3d.platform.SourceFactor;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.Camera;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
@@ -23,7 +23,7 @@ final class TargetEspGlow implements TargetEspEffects.Sink {
             SourceFactor.SRC_ALPHA, DestFactor.ONE, SourceFactor.ZERO, DestFactor.ONE));
     private static final RenderType SHADOW = renderType("target_esp_shadow", BlendFunction.TRANSLUCENT);
 
-    private final WorldRenderContext context;
+    private final MultiBufferSource consumers;
     private final Vector3fc left;
     private final Vector3fc up;
     private VertexConsumer vertices;
@@ -35,8 +35,8 @@ final class TargetEspGlow implements TargetEspEffects.Sink {
     private boolean appearing;
     private int color;
 
-    TargetEspGlow(WorldRenderContext context, Camera camera) {
-        this.context = context;
+    TargetEspGlow(MultiBufferSource consumers, Camera camera) {
+        this.consumers = consumers;
         left = camera.leftVector();
         up = camera.upVector();
     }
@@ -120,7 +120,7 @@ final class TargetEspGlow implements TargetEspEffects.Sink {
     }
 
     private VertexConsumer buffer() {
-        if (vertices == null) vertices = context.consumers().getBuffer(isDark(color) ? SHADOW : GLOW);
+        if (vertices == null) vertices = consumers.getBuffer(isDark(color) ? SHADOW : GLOW);
         return vertices;
     }
 

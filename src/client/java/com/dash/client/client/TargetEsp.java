@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
@@ -323,22 +323,22 @@ final class TargetEsp {
         }
     }
 
-    static void render(WorldRenderContext context, Minecraft client) {
+    static void render(MultiBufferSource consumers, Minecraft client) {
         if (SaveMode.isPaused() || !enabled || client.player == null || client.level == null
-                || client.options.hideGui || context.consumers() == null
+                || client.options.hideGui || consumers == null
                 || (!current.visible && !outgoing.visible)) {
             return;
         }
         var camera = client.gameRenderer.getMainCamera();
         if (!camera.isInitialized()) return;
 
-        var glow = settings.style.isClassic() ? null : new TargetEspGlow(context, camera);
+        var glow = settings.style.isClassic() ? null : new TargetEspGlow(consumers, camera);
         long now = System.nanoTime();
-        renderTrack(context, client, glow, outgoing, now);
-        renderTrack(context, client, glow, current, now);
+        renderTrack(consumers, client, glow, outgoing, now);
+        renderTrack(consumers, client, glow, current, now);
     }
 
-    private static void renderTrack(WorldRenderContext context, Minecraft client, TargetEspGlow glow, Track track, long now) {
+    private static void renderTrack(MultiBufferSource consumers, Minecraft client, TargetEspGlow glow, Track track, long now) {
         LivingEntity entity = track.entity;
         if (!track.visible || entity == null || entity.isRemoved() || entity.level() != client.level) return;
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(
@@ -373,7 +373,7 @@ final class TargetEsp {
         boolean electric = Atmosphere.isLighting(client.level);
         float surge = electric ? Atmosphere.flash(now) : 0;
         int pulse = electric ? (int) Atmosphere.pulseIndex(now) : 0;
-        var mesh = new Mesh(context.consumers().getBuffer(RenderTypes.debugQuads()), x, centerY, z,
+        var mesh = new Mesh(consumers.getBuffer(RenderTypes.debugQuads()), x, centerY, z,
                 phase, alpha, electric, surge, pulse, now);
         switch (settings.style) {
             case CRYSTAL -> crystals(mesh, radius, legacyHeight, phase);
