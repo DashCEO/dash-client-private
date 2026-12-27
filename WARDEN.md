@@ -5,7 +5,7 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 ## Controls
 
 - Open Dash → Player → **Auto Warden**. Set the return mode and optionally specify chest coordinates. The detailed settings screen shows progress and Start / Stop.
-- **Movement smoothness** (0–100%, default 55%) eases into forward motion and brakes at bends and destinations. Level straight sections return to full walking input. Jumps, drops and manual stop retain their normal behavior.
+- **Movement smoothness** (0–100%, default 55%) waits for alignment before starting, turns gradually on clear level bends and coasts on sharper turns. W uses standard Minecraft input at every setting. Jumps, drops and manual stop retain their normal behavior.
 - **Camera smoothness** (0–100%, default 65%) eases turns on the route and while facing chests, interpolating between ticks. Each slider can independently be set to 0% for its original behavior. Both values are saved in Dash profiles and `dash-warden.properties` and take effect on the next start.
 - **Inventory full** collects while there are free inventory slots. **Chest count** also stops after 1–100 fully emptied, previously nonempty chests. In either mode a full inventory ends the run.
 - Leave coordinates blank for automatic discovery. For an explicit list use `X Y Z; X Y Z` within the 96-character field. Only loaded chests in the starting area qualify. List order does not override nearest-first selection.
@@ -33,7 +33,7 @@ With explicit coordinates, the list is finite. If no requested chest appears, th
 - Discovery reads section palettes incrementally with a 2 ms / 4096-work-step tick budget. Patrol probes up to 96 potential standing locations per tick. Each new scan during exploration starts at least 500 ms after the previous scan finished.
 - Walking supports solid ground, broad slabs, one-block ascents and drops of at most two blocks. Liquids and hazardous footing are rejected.
 - World reads and game interactions remain on the Minecraft thread; bounded terrain capture feeds a cancellable background A* task.
-- Blocked containers, changed routes and unconfirmed transfers are deferred for the rest of that tour. Only loaded and reachable terrain can be traversed. The patrol cannot guarantee access to sealed rooms.
+- For a blocked crossing, stalled walking or a lost opening angle, the navigator tries one alternative approach to the same chest. It excludes the failed crossing from the new path. If that fails, both halves are deferred until the next patrol. Blocked lids and unconfirmed transfers are deferred immediately. Only loaded and reachable terrain can be traversed. The patrol cannot guarantee access to sealed rooms.
 - Opening an unrelated screen, losing focus, death, disconnect, manual Stop or Dash Pause stops the job and releases movement input.
 - Other inventory/combat automation yields while Warden owns the operation; its saved preferences are not changed.
 - The server handles `/spawn`. Completion reports dispatch of the command. The module never retries it or assumes a teleport succeeded.
@@ -46,3 +46,7 @@ Runtime stage/error records use the normal Minecraft logger with the `Warden` pr
 The optional test flag `-PdashCancelOnly` runs the search and transfer cancellation scenarios separately.
 
 Run `gradlew.bat -I validation/warden-use/warden-use.init.gradle -PdashGameJava21 noSlowChecks runRtxSafeClient` for a fresh integrated-server test with multiplayer disabled. Check the log for both `NO_SLOW PASS` and `WARDEN_USE SUCCESS`. The fixture measures the interval from menu opening to command receipt on its own server without teleporting. It checks the 128-block boundary at full scale and uses a 12-block walking circuit for the three-tour test. Add `-PdashWalkOnly` for just the No Slow checks.
+
+For navigation regressions, add `-PdashRouteOnly` to the isolated game command. A fresh platform covers open ground, stairs, a thin obstruction between two valid standing positions, and server corrections. Each course runs with movement/camera at 65/70, 0/70, 65/0, 0/0 and 100/100. The test server supplies the corrections only in the last course. The test counts them without changing how the client applies them.
+
+Use `-PdashRouteOnly -PdashDetours` for moving obstructions, cancellation, alternate approaches, deferral, patrol return and finite coordinate lists. Check for `WARDEN_USE ROUTE SUCCESS` on each run.

@@ -45,6 +45,7 @@ public final class WardenNavigator implements AutoCloseable {
     private static final long CAPTURE_BUDGET_NS = 2_000_000L;
     private static final long PLAN_TIMEOUT_NS = 20_000_000_000L;
     private static final long STUCK_TIMEOUT_NS = 5_000_000_000L;
+    private static final int STALLED_WALK_TICKS = 12;
     private static final int MAX_EXPANSIONS = 250_000;
     private static final int MAX_SNAPSHOT_SURFACES = 250_000;
     private static final double BODY_WIDTH = 0.62;
@@ -69,10 +70,13 @@ public final class WardenNavigator implements AutoCloseable {
     private BlockPos destination;
     private List<Step> path = List.of();
     private int pathIndex;
+    private BlockedSegment blockedSegment;
+    private int stalledWalkTicks;
     private long planningStarted;
     private long lastProgress;
     private double bestDistance;
     private boolean ownsKeys;
+    private boolean walking;
     private boolean closed;
     private final WardenSettings controls = WardenSettings.current();
     private final WardenMotion motion = new WardenMotion();
@@ -80,6 +84,13 @@ public final class WardenNavigator implements AutoCloseable {
     public Status status() { return status; }
     public String failureReason() { return failureReason; }
     public BlockPos destination() { return destination; }
+    boolean canRetry() { return status == Status.UNREACHABLE && blockedSegment != null; }
+
+    BlockPos nextWaypoint() {
+        if (status != Status.MOVING || pathIndex >= path.size()) return null;
+        Step step = path.get(pathIndex);
+        return new BlockPos(step.x, step.supportY, step.z);
+    }
 
     /** Called on the Minecraft client thread. Goal denotes the block containing the player's feet. */
     public void start(Minecraft client, BlockPos goal) {
@@ -93,7 +104,13 @@ public final class WardenNavigator implements AutoCloseable {
 
     /** The search sphere is fixed for the entire run, including detours and later legs. */
     public void startAny(Minecraft client, List<BlockPos> approaches, Vec3 center, int radius) {
+        startAny(client, approaches, center, radius, false);
+    }
+
+    void startAny(Minecraft client, List<BlockPos> approaches, Vec3 center, int radius, boolean retry) {
+        BlockedSegment avoid = retry && canRetry() ? blockedSegment : null;
         stop(client);
+        blockedSegment = avoid;
         failureReason = "";
         if (closed || client.level == null || client.player == null || approaches == null) {
             fail(client, "Navigation is unavailable outside a world.");
@@ -167,7 +184,7 @@ public final class WardenNavigator implements AutoCloseable {
                     return status;
                 }
                 if (capture.complete()) {
-                    Snapshot snapshot = capture.freeze();
+                    Snapshot snapshot = capture.freeze(blockedSegment);
                     capture = null;
                     pending = executor.submit(() -> findRoute(snapshot));
                 }
@@ -185,7 +202,7 @@ public final class WardenNavigator implements AutoCloseable {
                     } else {
                         path = result.steps;
                         destination = new BlockPos(result.goal.x, result.goal.y, result.goal.z);
-                        pathIndex = 0;
+                        pathIndex = startsOnRoute(ownerPlayer) ? 1 : 0;
                         bestDistance = Double.POSITIVE_INFINITY;
                         lastProgress = System.nanoTime();
                         status = Status.MOVING;
@@ -211,6 +228,8 @@ public final class WardenNavigator implements AutoCloseable {
         boundary = null;
         goals = List.of();
         destination = null;
+        blockedSegment = null;
+        stalledWalkTicks = 0;
         path = List.of();
         pathIndex = 0;
         restoreKeys(client);
@@ -240,6 +259,17 @@ public final class WardenNavigator implements AutoCloseable {
         return at != null && Math.abs(at.y - feetBlock.getY()) <= GOAL_HEIGHT_TOLERANCE ? at.y : Double.NaN;
     }
 
+    private boolean startsOnRoute(LocalPlayer player) {
+        if (path.size() < 2 || !player.onGround() || player.horizontalCollision) return false;
+        Step start = path.getFirst(), next = path.get(1);
+        if (player.getBlockX() != start.x || player.getBlockZ() != start.z
+                || Math.abs(player.getY() - start.y) > .05 || Math.abs(next.y - start.y) > .05) return false;
+        // A* includes the current cell. On a flat, aligned start, steering to its
+        // centre first can send the player backwards, then force a 180 degree turn.
+        double sideways = start.x == next.x ? player.getX() - start.x - .5 : player.getZ() - start.z - .5;
+        return Math.abs(sideways) <= .18;
+    }
+
     private void walkTick(Minecraft client) {
         LocalPlayer player = client.player;
         while (pathIndex < path.size()) {
@@ -252,7 +282,7 @@ public final class WardenNavigator implements AutoCloseable {
                 // tolerance of ~0.39 blocks is too loose for a ray past a wall or near max reach.
                 if (!player.onGround() || player.getDeltaMovement().horizontalDistanceSqr() > 0.0004) {
                     if (System.nanoTime() - lastProgress > STUCK_TIMEOUT_NS) {
-                        fail(client, "Movement did not settle at the chest approach.");
+                        blocked(client, "Movement did not settle at the chest approach.");
                         return;
                     }
                     holdKeys(client, false, false);
@@ -261,6 +291,7 @@ public final class WardenNavigator implements AutoCloseable {
                 if (dx * dx + dz * dz > 0.13 * 0.13 || Math.abs(next.y - player.getY()) > 0.1) break;
             }
             pathIndex++;
+            stalledWalkTicks = 0;
             bestDistance = Double.POSITIVE_INFINITY;
             lastProgress = System.nanoTime();
         }
@@ -269,7 +300,7 @@ public final class WardenNavigator implements AutoCloseable {
             Step liveDestination = sample(client, destination.x, destination.supportY, destination.z);
             if (liveDestination == null || Math.abs(liveDestination.y - destination.y) > 0.05
                     || (boundary != null && !boundary.contains(liveDestination))) {
-                fail(client, "The approach position changed before arrival.");
+                blocked(client, "The approach position changed before arrival.");
                 return;
             }
             restoreKeys(client);
@@ -281,42 +312,91 @@ public final class WardenNavigator implements AutoCloseable {
         // The snapshot can be stale: validate actual terrain immediately before every movement.
         Step live = sample(client, target.x, target.supportY, target.z);
         if (live == null || Math.abs(live.y - target.y) > 0.05 || (boundary != null && !boundary.contains(live))) {
-            fail(client, "The route changed or its next chunk is no longer loaded.");
+            blocked(client, "The route changed or its next chunk is no longer loaded.");
             return;
+        }
+        // Clear endpoints alone miss thin faces on a cell boundary. Check the swept
+        // body along the live, level leg before commanding another forward step.
+        if (pathIndex > 0) {
+            Step from = path.get(pathIndex - 1);
+            if (Math.abs(from.y - target.y) < .001 && (!loaded(ownerLevel, from.x, from.z)
+                    || !clear(ownerLevel, player, body(from.x, from.y, from.z, 0)
+                            .expandTowards(target.x - from.x, 0, target.z - from.z)))) {
+                blocked(client, "The crossing between walking positions is obstructed.", false);
+                return;
+            }
         }
         double dx = target.x + 0.5 - player.getX();
         double dz = target.z + 0.5 - player.getZ();
         double distance = Math.sqrt(dx * dx + dz * dz) + Math.abs(target.y - player.getY()) * 0.3;
         long now = System.nanoTime();
-        if (distance + 0.04 < bestDistance) {
+        // Measure net gain on this leg. Oscillating back to the same position is not
+        // progress. Count actual walking input only, not turning, jumping or braking.
+        if (distance + 0.005 < bestDistance) {
             bestDistance = distance;
             lastProgress = now;
-        } else if (now - lastProgress > STUCK_TIMEOUT_NS) {
-            fail(client, "Movement was blocked; this chest cannot currently be reached.");
+            stalledWalkTicks = 0;
+        } else if (walking && player.input.keyPresses.forward()
+                && (player.onGround() || Math.abs(target.y - player.getY()) < .1)) {
+            // A correction can briefly clear onGround even on a flat crossing.
+            // A tick spent turning or in the air is not evidence of progress.
+            stalledWalkTicks++;
+        }
+        if (stalledWalkTicks >= STALLED_WALK_TICKS || now - lastProgress > STUCK_TIMEOUT_NS) {
+            blocked(client, "Movement was blocked on the current segment.", false);
             return;
         }
-        float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        turn(player, desiredYaw, player.getXRot(), false);
-        float remaining = Mth.wrapDegrees(desiredYaw - player.getYRot());
-        boolean forward = Math.abs(remaining) < 35.0F;
-        boolean jump = forward && player.onGround() && target.y - player.getY() > 0.45
-                && dx * dx + dz * dz < 2.7;
         // Reject newly hazardous footing and unexpected long falls rather than attempting recovery.
         if (player.getY() < target.y - 2.15 || player.getY() > target.y + 3.2) {
             fail(client, "The player left the safe walking route.");
             return;
         }
         double brakeDistance = Double.POSITIVE_INFINITY;
+        double lookX = dx, lookZ = dz;
+        boolean levelGround = player.onGround() && Math.abs(target.y - player.getY()) < .1;
+        int smoothness = controls.movementSmoothness();
         if (pathIndex == path.size() - 1) {
             brakeDistance = distance;
         } else if (pathIndex > 0) {
             Step previous = path.get(pathIndex - 1), next = path.get(pathIndex + 1);
-            if (target.x - previous.x != next.x - target.x || target.z - previous.z != next.z - target.z)
+            if (target.x - previous.x != next.x - target.x || target.z - previous.z != next.z - target.z) {
                 brakeDistance = distance;
+                if (smoothness > 0 && levelGround && distance < 1.3 && !player.horizontalCollision
+                        && openBend(client, previous, target, next)) {
+                    // Turn slightly before the corner, keeping the aim point inside
+                    // the waypoint tolerance so no intermediate step is skipped.
+                    double ahead = .30 * smoothness / 100 * Math.min(1, (1.3 - distance) / .65);
+                    lookX += (next.x - target.x) * ahead;
+                    lookZ += (next.z - target.z) * ahead;
+                }
+            }
         }
-        if (forward) motion.walk(controls.movementSmoothness(),
-                player.onGround() && Math.abs(target.y - player.getY()) < .1, brakeDistance, remaining);
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-lookX, lookZ));
+        turn(player, desiredYaw, player.getXRot(), false);
+        float remaining = Mth.wrapDegrees(desiredYaw - player.getYRot());
+        boolean forward = Math.abs(remaining) < 35.0F
+                && motion.walk(smoothness, levelGround, brakeDistance, remaining);
+        boolean jump = forward && player.onGround() && target.y - player.getY() > player.maxUpStep()
+                && dx * dx + dz * dz < 2.7;
         holdKeys(client, forward, jump);
+    }
+
+    private boolean openBend(Minecraft client, Step previous, Step target, Step next) {
+        if (Math.abs(previous.y - target.y) > .05 || Math.abs(next.y - target.y) > .05) return false;
+        Step corner = sample(client, previous.x + next.x - target.x, target.supportY,
+                previous.z + next.z - target.z);
+        if (corner == null || Math.abs(corner.y - target.y) > .05
+                || (boundary != null && !boundary.contains(corner))) return false;
+        Step exit = sample(client, next.x, next.supportY, next.z);
+        // A clear cell at each corner does not guarantee that cutting the corner
+        // is safe. Reject early turning across partial blocks or a failed crossing.
+        return exit != null && Math.abs(exit.y - target.y) <= .05
+                && (boundary == null || boundary.contains(exit))
+                && (blockedSegment == null || (!blockedSegment.excludes(previous, corner)
+                        && !blockedSegment.excludes(corner, next)))
+                && loaded(ownerLevel, previous.x, previous.z)
+                && clear(ownerLevel, ownerPlayer, body(previous.x, previous.y, previous.z, 0)
+                        .expandTowards(next.x - previous.x, 0, next.z - previous.z));
     }
 
     void turn(LocalPlayer player, float yaw, float pitch, boolean chest) {
@@ -325,11 +405,6 @@ public final class WardenNavigator implements AutoCloseable {
         player.setYRot(player.getYRot() + motion.yawStep());
         if (chest) player.setXRot(Mth.clamp(player.getXRot() + motion.pitchStep(), -90f, 90f));
         player.yHeadRot = player.getYRot();
-    }
-
-    float inputScale(LocalPlayer player) {
-        return ownsKeys && ownerPlayer == player && status == Status.MOVING && motion.forward() > 0
-                ? motion.forward() : 1;
     }
 
     float cameraOffset(int tick, float partialTick, boolean yaw) {
@@ -342,8 +417,22 @@ public final class WardenNavigator implements AutoCloseable {
         status = Status.UNREACHABLE;
     }
 
+    private void blocked(Minecraft client, String reason) {
+        blocked(client, reason, true);
+    }
+
+    private void blocked(Minecraft client, String reason, boolean invalidFooting) {
+        // An obstructed final edge can still lead to a valid destination from another side.
+        int index = Math.min(pathIndex, path.size() - 1);
+        BlockedSegment failed = new BlockedSegment(index > 0 ? path.get(index - 1) : null,
+                path.get(index), invalidFooting && index == path.size() - 1);
+        fail(client, reason);
+        blockedSegment = failed;
+    }
+
     private void holdKeys(Minecraft client, boolean forward, boolean jump) {
         ownsKeys = true;
+        walking = forward;
         if (!forward) motion.release();
         client.options.keyUp.setDown(forward);
         client.options.keyDown.setDown(false);
@@ -355,6 +444,7 @@ public final class WardenNavigator implements AutoCloseable {
     }
 
     private void restoreKeys(Minecraft client) {
+        walking = false;
         if (!ownsKeys || client == null || client.options == null) return;
         ownsKeys = false;
         KeyMapping[] keys = {client.options.keyUp, client.options.keyDown, client.options.keyLeft,
@@ -431,6 +521,17 @@ public final class WardenNavigator implements AutoCloseable {
     }
 
     private record Step(int x, int supportY, int z, double y, int clearance) {}
+    private record BlockedSegment(Step from, Step to, boolean finalApproach) {
+        // Compare physical supports, even if their headroom changed between snapshots.
+        static boolean same(Step a, Step b) {
+            return a.x == b.x && a.supportY == b.supportY && a.z == b.z;
+        }
+
+        boolean excludes(Step a, Step b) {
+            if (from == null) return same(b, to);
+            return (same(a, from) && same(b, to)) || (same(a, to) && same(b, from));
+        }
+    }
     private record Goal(int x, int y, int z) {}
     private record Boundary(Vec3 center, double radiusSquared) {
         boolean contains(Vec3 position) {
@@ -453,7 +554,10 @@ public final class WardenNavigator implements AutoCloseable {
         }
     }
     private record Snapshot(List<Step> cells, double startX, double startY, double startZ,
-                            List<Goal> goals) {
+                            List<Goal> goals, BlockedSegment avoid) {
+        Snapshot(List<Step> cells, double x, double y, double z, List<Goal> goals) {
+            this(cells, x, y, z, goals, null);
+        }
         Snapshot(List<Step> cells, double x, double y, double z, int goalX, int goalY, int goalZ) {
             this(cells, x, y, z, List.of(new Goal(goalX, goalY, goalZ)));
         }
@@ -525,8 +629,8 @@ public final class WardenNavigator implements AutoCloseable {
         }
 
         boolean complete() { return x > maxX; }
-        Snapshot freeze() {
-            return new Snapshot(List.copyOf(cells), startX, startY, startZ, goals);
+        Snapshot freeze(BlockedSegment avoid) {
+            return new Snapshot(List.copyOf(cells), startX, startY, startZ, goals, avoid);
         }
     }
 
@@ -556,6 +660,8 @@ public final class WardenNavigator implements AutoCloseable {
             if (column == null) continue;
             for (Step step : column) {
                 if (Math.abs(step.y - goal.y) > GOAL_HEIGHT_TOLERANCE) continue;
+                if (snapshot.avoid != null && snapshot.avoid.finalApproach
+                        && BlockedSegment.same(step, snapshot.avoid.to)) continue;
                 destinations.putIfAbsent(step, goal);
                 minX = Math.min(minX, goal.x);
                 maxX = Math.max(maxX, goal.x);
@@ -590,6 +696,7 @@ public final class WardenNavigator implements AutoCloseable {
                 List<Step> candidates = columns.get(column(current.step.x + direction[0], current.step.z + direction[1]));
                 if (candidates == null) continue;
                 for (Step next : candidates) {
+                    if (snapshot.avoid != null && snapshot.avoid.excludes(current.step, next)) continue;
                     double delta = next.y - current.step.y;
                     if (delta > 1.001 || delta < -2.001) continue;
                     if (delta > 0.45 && current.step.clearance < Math.ceil(delta - 0.001)) continue;

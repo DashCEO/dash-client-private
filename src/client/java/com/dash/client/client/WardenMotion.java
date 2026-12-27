@@ -4,31 +4,27 @@ package com.dash.client.client;
 final class WardenMotion {
     static final int DEFAULT_MOVEMENT = 55;
     static final int DEFAULT_CAMERA = 65;
-    private float forward;
+    private boolean advancing;
     private float yawStep, pitchStep;
     private int turnTick = Integer.MIN_VALUE;
 
     void reset() {
-        forward = yawStep = pitchStep = 0;
+        advancing = false;
+        yawStep = pitchStep = 0;
         turnTick = Integer.MIN_VALUE;
     }
 
-    float forward() { return forward; }
-    void release() { forward = 0; }
+    void release() { advancing = false; }
 
-    void walk(int percent, boolean levelGround, double distanceToBend, float headingError) {
-        if (percent == 0 || !levelGround) {
-            forward = 1;
-            return;
-        }
-        float strength = percent / 100f;
-        // Ease in after a stop. Slow before a bend or the final braking zone only,
-        // never at each intermediate block of a straight path.
-        float ramp = Math.min(1, forward + 1 / (1 + 5 * strength));
-        float brake = (float) Math.clamp((distanceToBend - .39) / .78, 0, 1);
-        float steer = Math.clamp(1 - Math.abs(headingError) / 35f, 0f, 1f);
-        float ceiling = 1 - .72f * strength * (1 - Math.min(brake, steer));
-        forward = Math.min(ramp, ceiling);
+    /** Use ordinary digital input. Wait for alignment before starting and use a wider
+     * tolerance once moving. Ease off before a sharp bend without pulsing W on straights. */
+    boolean walk(int percent, boolean levelGround, double distanceToBend, float headingError) {
+        float strength = levelGround ? Math.clamp(percent, 0, 100) * .01f : 0f;
+        float tolerance = 35;
+        if (!advancing) tolerance -= 18 * strength;
+        else if (distanceToBend < .4 + .35 * strength) tolerance -= 10 * strength;
+        advancing = Math.abs(headingError) < tolerance;
+        return advancing;
     }
 
     void turn(int tick, float yawError, float pitchError, boolean chest, int percent) {

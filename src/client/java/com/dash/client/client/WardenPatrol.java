@@ -54,7 +54,7 @@ final class WardenPatrol {
         interrupt();
     }
 
-    /** Returns true only on the single tick that completes a full tour. */
+    /** Returns true once, when the next tour can actually begin. */
     boolean tick(Minecraft client, WardenNavigator navigator) {
         int tick = client.player.tickCount;
         if (tick < resumeTick) return false;
@@ -68,9 +68,14 @@ final class WardenPatrol {
             return false;
         }
         if (remaining.isEmpty()) {
+            // Keep failed chests deferred during the existing rest between tours.
+            // Scanning for other chests continues even if no sector was reachable.
+            if (resumeTick == 0) {
+                resumeTick = tick + (arrivals == 0 ? 40 : 10);
+                return false;
+            }
+            resumeTick = 0;
             remaining.addAll(sectors);
-            // No navigable ground: leave the controls free and keep the scanner running.
-            resumeTick = tick + (arrivals == 0 ? 40 : 10);
             arrivals = 0;
             return true;
         }

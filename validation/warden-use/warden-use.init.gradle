@@ -33,10 +33,22 @@ gradle.beforeProject { project ->
             vmArg('-Ddash.wardenUse.test=' + isolated.absolutePath)
             vmArg '-Ddash.rtxBorderless=false'
             vmArg '-Ddash.skipStartupIntro=true'
+            if (project.hasProperty('dashDetours')) vmArg '-Ddash.detours=true'
+            if (project.hasProperty('dashRouteOnly')) vmArg '-Ddash.routeOnly=true'
             if (project.hasProperty('dashWalkOnly')) vmArg '-Ddash.walkOnly=true'
             if (project.hasProperty('dashCancelOnly')) vmArg '-Ddash.cancelOnly=true'
             programArgs('--username', 'DashWardenQA', '--width', '854', '--height', '480', '--disableMultiplayer')
-            task { dependsOn(project.tasks.named(tests.classesTaskName)) }
+            def marker = project.hasProperty('dashRouteOnly') ? 'WARDEN_USE ROUTE SUCCESS' :
+                    project.hasProperty('dashWalkOnly') ? 'NO_SLOW WALK_ONLY SUCCESS' : 'WARDEN_USE SUCCESS'
+            task {
+                dependsOn(project.tasks.named(tests.classesTaskName))
+                doLast {
+                    // The integrated client also exits normally on a caught test failure.
+                    def log = new File(isolated, 'logs/latest.log')
+                    if (!log.isFile() || !log.getText('UTF-8').contains(marker))
+                        throw new GradleException("Missing " + marker + " in " + log)
+                }
+            }
         }
     }
 }

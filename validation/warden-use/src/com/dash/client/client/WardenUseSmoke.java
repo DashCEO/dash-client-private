@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.loader.api.FabricLoader;
@@ -63,7 +64,10 @@ public final class WardenUseSmoke implements ClientModInitializer {
     private List<BlockPos> early, late;
     private BlockPos dry;
     private int rounds, visitedSectors;
-    private boolean sawRamp, sawCameraTurn;
+    private boolean sawWalk, sawCameraTurn;
+    public static int corrections;
+    private final WardenDetourChecks detours = new WardenDetourChecks();
+    private final WardenRouteChecks routes = new WardenRouteChecks();
 
     @Override public void onInitializeClient() {
         check(System.getProperty("dash.wardenUse.test") != null, "Isolated directory required");
@@ -81,6 +85,16 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     commands++;
                     return 1;
                 })));
+        // A test END_CLIENT_TICK listener may run before the production listener.
+        // Observe the interpolation in the render pass after both have completed.
+        WorldRenderEvents.AFTER_ENTITIES.register(context -> {
+            if (phase != 2 || done || sawCameraTurn) return;
+            var player = Minecraft.getInstance().player;
+            if (player == null) return;
+            sawCameraTurn = Math.abs(WardenModule.cameraOffset(player, .5f, true)) > .1f
+                    || Math.abs(WardenModule.cameraOffset(player, .5f, false)) > .1f;
+            if (sawCameraTurn) pass("camera interpolation during world rendering");
+        });
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -110,6 +124,15 @@ public final class WardenUseSmoke implements ClientModInitializer {
             grabbed.setAccessible(true);
             grabbed.setBoolean(client.mouseHandler, true);
             ticks++;
+            if (Boolean.getBoolean("dash.routeOnly")) {
+                if (ticks >= 35 && (Boolean.getBoolean("dash.detours") ? detours.tick(client) : routes.tick(client))) {
+                    check(commands == 0 && !WardenModule.isRunning(), "Unexpected command or active route");
+                    System.out.println(ID + "ROUTE SUCCESS");
+                    done = true;
+                    client.execute(client::stop);
+                }
+                return;
+            }
             if (ticks % 100 == 0) System.out.println(ID + phase + " " + ticks + " " + client.player.blockPosition()
                     + " " + WardenModule.state() + " " + WardenModule.detail() + " opens=" + opens + " commands=" + commands);
             check(ticks < (phase == 18 ? 4500 : 1800), "Stuck job");
@@ -143,15 +166,12 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     advance();
                 }
                 case 2 -> {
-                    float scale = WardenModule.inputScale(client.player);
-                    check(scale > 0 && scale <= 1, "Invalid movement scale");
-                    sawRamp |= client.options.keyUp.isDown() && scale < .99f;
-                    sawCameraTurn |= Math.abs(WardenModule.cameraOffset(client.player, .5f, true)) > .1f
-                            || Math.abs(WardenModule.cameraOffset(client.player, .5f, false)) > .1f;
+                    sawWalk |= client.player.input.keyPresses.forward() && client.player.zza > .9f;
                     if (!finishedAfterWait(client, 1, 2)) return;
-                    check(sawRamp && sawCameraTurn && WardenModule.inputScale(client.player) == 1
-                            && WardenModule.cameraOffset(client.player, 0, true) == 0, "Motion and camera easing or reset");
-                    pass("forward ramp, camera interpolation, release after collection");
+                    check(sawWalk && sawCameraTurn && !client.options.keyUp.isDown()
+                            && WardenModule.cameraOffset(client.player, 0, true) == 0, "Motion and camera easing or reset: movement=" + sawWalk
+                            + ", interpolation=" + sawCameraTurn + ", W=" + client.options.keyUp.isDown());
+                    pass("walking, camera interpolation, release after collection");
                     check(WardenModule.lootedCount() == 2 && WardenModule.skippedCount() == 1
                             && opens.size() == 3 && opens.get(0).equals(empty)
                             && (opens.get(1).equals(near) || opens.get(1).equals(near.east()))
@@ -471,7 +491,7 @@ public final class WardenUseSmoke implements ClientModInitializer {
         }
     }
 
-    private static void placeLoot(ServerPlayer p, List<BlockPos> positions) {
+    static void placeLoot(ServerPlayer p, List<BlockPos> positions) {
         for (BlockPos pos : positions) {
             p.level().setBlock(pos, Blocks.CHEST.defaultBlockState(), 3);
             chest(p, pos).setItem(0, new ItemStack(Items.DIAMOND));
@@ -570,11 +590,11 @@ public final class WardenUseSmoke implements ClientModInitializer {
     }
     private void advance() { phase++; ticks = 0; }
     private static void pass(String text) { System.out.println(ID + "PASS " + text); }
-    private static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
-    private static void server(Minecraft client, Runnable command) throws Exception {
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+    static void server(Minecraft client, Runnable command) throws Exception {
         client.getSingleplayerServer().submit(command).get(10, TimeUnit.SECONDS);
     }
-    private static ServerPlayer player(Minecraft client) {
+    static ServerPlayer player(Minecraft client) {
         return client.getSingleplayerServer().getPlayerList().getPlayer(client.player.getUUID());
     }
     private void teleport(ServerPlayer p) {

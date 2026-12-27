@@ -49,6 +49,7 @@ public final class WardenModule {
     private static WardenChestScanner scanner;
     private static WardenPatrol patrol;
     private static int rounds;
+    private static int retries;
     // Failed approaches may become reachable on a later tour. Empty containers cannot
     // be inferred from a failed route, a missing chunk or an unconfirmed transaction.
     private static final Set<BlockPos> deferred = new HashSet<>();
@@ -81,6 +82,7 @@ public final class WardenModule {
     private static WardenSettings runSettings;
     private static List<BlockPos> requested = List.of();
     private static BlockPos targetKey;
+    private static BlockPos targetPartner;
     private static boolean retriedApproach;
     private static long lastOpenNanos;
     private static String spawnReason;
@@ -108,10 +110,12 @@ public final class WardenModule {
     public static int lootedCount() { return looted; }
     public static int completedRounds() { return rounds; }
     public static int foundCount() { return seen.size(); }
-
-    public static float inputScale(LocalPlayer player) {
-        return navigator != null && player == runPlayer ? navigator.inputScale(player) : 1;
+    static int retryCount() { return retries; }
+    static boolean isDeferred(BlockPos pos) { return deferred.contains(pos); }
+    static WardenNavigator.Status navigationStatus() {
+        return navigator == null ? WardenNavigator.Status.IDLE : navigator.status();
     }
+    static BlockPos nextWaypoint() { return navigator == null ? null : navigator.nextWaypoint(); }
 
     public static float cameraOffset(Entity entity, float partialTick, boolean yaw) {
         return navigator != null && entity == runPlayer && !entity.isPassenger()
@@ -163,7 +167,7 @@ public final class WardenModule {
         discovered.clear();
         candidates.clear();
         seen.clear();
-        skipped = looted = rounds = 0;
+        skipped = looted = rounds = retries = 0;
         loadedChunks = unavailableChunks = scanPasses = 0;
         runLevel = client.level;
         runPlayer = client.player;
@@ -272,7 +276,8 @@ public final class WardenModule {
             seen.add(key);
             BlockPos other = pairedHalf(client, key);
             if (!processed.contains(key) && !emptiedHalves.contains(key) && !emptiedHalves.contains(other)
-                    && !deferred.contains(key) && discovered.add(key)) candidates.add(new Candidate(key, other));
+                    && !deferred.contains(key) && !deferred.contains(other) && discovered.add(key))
+                candidates.add(new Candidate(key, other));
         }
         scanPasses++;
         scanResultsConsumed = true;
@@ -326,12 +331,14 @@ public final class WardenModule {
             if (nearest < candidates.size()) candidates.set(nearest, last);
             if (!client.level.hasChunkAt(pos) || !(client.level.getBlockState(pos).getBlock() instanceof ChestBlock)) continue;
             BlockPos key = chestKey(client, pos);
-            if (processed.contains(key) || deferred.contains(key) || emptiedHalves.contains(key)
-                    || emptiedHalves.contains(pairedHalf(client, key))) continue;
+            BlockPos other = pairedHalf(client, key);
+            if (processed.contains(key) || deferred.contains(key) || deferred.contains(other)
+                    || emptiedHalves.contains(key) || emptiedHalves.contains(other)) continue;
             targetKey = target = key;
+            targetPartner = other;
             retriedApproach = false;
             approaches.clear();
-            if (ChestBlock.isChestBlockedAt(client.level, pos) || ChestBlock.isChestBlockedAt(client.level, pairedHalf(client, pos))) {
+            if (ChestBlock.isChestBlockedAt(client.level, key) || ChestBlock.isChestBlockedAt(client.level, other)) {
                 skip(client, "Chest lid is blocked");
                 continue;
             }
@@ -347,7 +354,7 @@ public final class WardenModule {
             return;
         }
         if (patrol != null) {
-            targetKey = target = null;
+            targetPartner = targetKey = target = null;
             nextScanAt = System.nanoTime() + RESCAN_INTERVAL_NANOS;
             transition(State.Exploring, "Searching the starting area for new chests");
         } else if (!processed.isEmpty()) {
@@ -386,9 +393,23 @@ public final class WardenModule {
         if (approaches.isEmpty()) return false;
         var goals = new ArrayList<>(approaches);
         goals.sort(Comparator.comparingDouble(pos -> pos.distToCenterSqr(client.player.position())));
-        navigator.startAny(client, goals, origin, SEARCH_RADIUS);
+        navigator.startAny(client, goals, origin, SEARCH_RADIUS, retriedApproach);
         approaches.clear();
         transition(State.Moving, "Moving to chest " + coordinates(target));
+        return true;
+    }
+
+    // A moving obstruction and a lost opening ray share one retry for this chest.
+    // Keep it out of the pending queue until this attempt has actually finished.
+    private static boolean retryApproach(Minecraft client, BlockPos failedGoal) {
+        if (retriedApproach || !client.level.hasChunkAt(targetKey)
+                || !(client.level.getBlockState(targetKey).getBlock() instanceof ChestBlock)
+                || ChestBlock.isChestBlockedAt(client.level, targetKey)
+                || ChestBlock.isChestBlockedAt(client.level, pairedHalf(client, targetKey))) return false;
+        retriedApproach = true;
+        if (!planApproach(client, failedGoal)) return false;
+        retries++;
+        LOGGER.info("Warden planned one alternative approach to chest {}", targetKey);
         return true;
     }
 
@@ -414,13 +435,13 @@ public final class WardenModule {
         switch (navigator.tick(client)) {
             case ARRIVED -> {
                 if (selectVisibleHalf(client)) beginLoot(client);
-                else if (!retriedApproach && planApproach(client, navigator.destination())) retriedApproach = true;
-                else {
+                else if (!retryApproach(client, navigator.destination())) {
                     skip(client, "No reachable line of sight to chest");
                     chooseNext(client);
                 }
             }
             case UNREACHABLE -> {
+                if (navigator.canRetry() && retryApproach(client, null)) return;
                 skip(client, navigator.failureReason());
                 chooseNext(client);
             }
@@ -447,10 +468,10 @@ public final class WardenModule {
         }
         if (!selectVisibleHalf(client)) {
             preparingOpen = false;
-            if (retriedApproach || !planApproach(client, null)) {
+            if (!retryApproach(client, null)) {
                 skip(client, "No safe opening position within 3.5 blocks");
                 chooseNext(client);
-            } else retriedApproach = true;
+            }
             return;
         }
         Vec3 direction = aimPoint.subtract(client.player.getEyePosition());
@@ -505,6 +526,7 @@ public final class WardenModule {
 
     private static void skip(Minecraft client, String reason) {
         if (targetKey != null) deferred.add(targetKey);
+        if (targetPartner != null) deferred.add(targetPartner);
         skipped++;
         preparingOpen = opening = transferring = false;
         if (navigator != null) navigator.stop(client);
@@ -603,7 +625,8 @@ public final class WardenModule {
         runSettings = null;
         origin = null;
         requested = List.of();
-        targetKey = target = null;
+        targetPartner = targetKey = target = null;
+        retriedApproach = false;
         aimPoint = null;
         candidates.clear();
         discovered.clear();
