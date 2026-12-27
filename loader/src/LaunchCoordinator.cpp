@@ -229,6 +229,16 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     diagnostics.hashVerified = true;
     diagnostics.step = LaunchStep::Session;
     core.ensureControl(outcome.instance.directory);
+    GraphicsPlan graphics;
+    if (release.edition == Edition::Client && release.requirements.minecraft == "1.21.11"
+            && fabricVersionAtLeast(runtimeVersion, "1.0.52")) {
+        if (!findRunningMinecraft().empty())
+            throw CoreError("Minecraft уже запущено. Закрийте гру перед встановленням графічних компонентів.");
+        diagnostics.step = LaunchStep::Download;
+        stage("runtime", "Перевіряю сумісність графічних модів профілю.");
+        graphics = core.prepareGraphics(outcome.instance.directory, automatic);
+        diagnostics.step = LaunchStep::Session;
+    }
     if (reinstallOnly) return outcome;
     if (!findRunningMinecraft().empty()) throw CoreError("Minecraft запущено під час підготовки. Закрийте його та повторіть запуск.");
     RuntimeExpectation expected{outcome.instance.directory, release.requirements.minecraft, release.requirements.fabricLoader,
@@ -243,7 +253,7 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     std::unique_ptr<FabricSessionFiles> fabricFiles;
     if (automatic && fabricVersionAtLeast(runtimeVersion, "1.0.38")) {
         stage("launching", "Fabric відкриє перевірений Runtime з кешу Loader. Файл у mods залишиться доступним для видалення після паузи.");
-        fabricFiles = core.prepareFabricSession(outcome.instance.directory, release, session.sessionId());
+        fabricFiles = core.prepareFabricSession(outcome.instance.directory, release, session.sessionId(), graphics);
         request.fabricSessionId = session.sessionId();
     }
     diagnostics.step = LaunchStep::Dispatch;

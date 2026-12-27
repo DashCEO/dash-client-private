@@ -17,6 +17,8 @@
     "CosmicCloudMixin",
     "CosmicGrassMixin",
     "AtmosphereLightmapMixin",
+    "IrisCelestialMixin",
+    "IrisDaylightMixin",
     "GothSkinMixin",
     "ClientPacketListenerMixin",
     "WardenSyncMixin",

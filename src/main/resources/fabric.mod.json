@@ -3,7 +3,7 @@
   "id": "dash-client",
   "version": "${version}",
   "name": "Dash Client",
-  "description": "Dash Client",
+  "description": "Dash Client. First-run shaders: Complementary Reimagined by EminGTR / Complementary Development (complementary.dev), with Iris and Sodium. Shader integration support: DashClient.",
   "authors": [
     "Me!"
   ],
@@ -15,6 +15,9 @@
   "icon": "assets/dash-client/icon.png",
   "environment": "*",
   "entrypoints": {
+    "preLaunch": [
+      "com.dash.client.client.render.ShaderPackDefaults"
+    ],
     "main": [
       "com.dash.client.DashClient"
     ],

@@ -15,6 +15,21 @@ gradle.beforeProject { project ->
         tests.resources.setSrcDirs([new File(suite, 'resources')])
         tests.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        def smokeJar = project.tasks.register('packageAtmosphereSmoke', org.gradle.jvm.tasks.Jar) {
+            from(tests.output)
+            archiveFileName.set('atmosphere-qa-named.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('atmosphere-qa'))
+        }
+        def loader = project.plugins.getPlugin('net.fabricmc.fabric-loom-remap').class.classLoader
+        def remap = loader.loadClass('net.fabricmc.loom.task.RemapJarTask')
+        project.tasks.register('remapAtmosphereSmoke', remap) {
+            inputFile.set(smokeJar.flatMap { it.archiveFile })
+            archiveFileName.set('atmosphere-qa.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('atmosphere-qa'))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
         client.runtimeClasspath += tests.output
         def loom = project.extensions.getByName('loom')
         loom.mods.create('dash-atmosphere-test') { sourceSet(tests) }

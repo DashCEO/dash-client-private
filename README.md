@@ -2,6 +2,12 @@
 
 Клієнтський мод для Minecraft Java Edition 1.21.11. Меню Dash відкривається клавішею **Right Shift**.
 
+## Графіка v1.0.52
+
+Для чистого профілю Loader або Modrinth встановлює [Complementary Reimagined r5.8.1](https://modrinth.com/shader/complementary-reimagined/version/yCCduG44) від **EminGTR / Complementary Development** разом із Iris та Sodium. За інтеграцію й підтримку комплекту відповідає DashClient. У профілях із налаштуваннями Iris зберігається власний вибір користувача.
+
+Увімкнути відбиття на поверхнях можна в **Atmosphere → Wet World**. [Встановлення, сумісність і перевірка графіки](docs/graphics.md).
+
 ## Стабільність після Pause — v1.0.39
 
 Для видалення з профілю виберіть **Призупинити Dash → Remove DashClient → Видалити**. Дочекайтеся підтвердження й закрийте Minecraft звичайним способом після збереження світу. Якщо файл зайнятий, дайте Loader завершити запит після виходу. Уже завантажені класи залишаються в пам’яті до завершення гри.

@@ -944,6 +944,11 @@ final class DashModuleSettings {
                     Atmosphere.setCommandMode(v);
                     Atmosphere.save(); return true;
                 }, List.of(text("Вимкнено", "Выключено", "Off"), "Lighting", "Cosmic Sky", "Sunset", "Sunrise", "Midnight")));
+        out.add(toggle("atmosphere.wetWorld", "Wet World",
+                text("Вологі поверхні, відбиття та брижі під дощем",
+                        "Влажные поверхности, отражения и рябь под дождём",
+                        "Wet surfaces, reflections and rain ripples"),
+                Atmosphere::wetWorld, Atmosphere::setWetWorld));
         Mode mode = Atmosphere.selected();
         if (mode == Mode.SUNRISE || mode == Mode.MIDNIGHT) {
             if (!Atmosphere.isEnabled()) return;

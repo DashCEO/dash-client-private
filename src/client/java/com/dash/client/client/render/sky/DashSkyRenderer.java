@@ -3,6 +3,7 @@ package com.dash.client.client.render.sky;
 import com.dash.client.DashClient;
 import com.dash.client.client.SaveMode;
 import com.dash.client.client.Atmosphere;
+import com.dash.client.client.render.ShaderPackDefaults;
 import com.dash.client.client.render.DashGraphicsSettings;
 import com.dash.client.client.render.DashGraphicsSettings.Values;
 import com.dash.client.client.render.threed.DashGlState;
@@ -34,6 +35,8 @@ public final class DashSkyRenderer {
     private static boolean drawnSky;
     private static boolean drawnClouds;
     private static boolean drawnShadows;
+    private static boolean packActive;
+    private static final SkyRenderState deferredSky = new SkyRenderState();
     private static Values failedSettings;
     private static int vao;
 
@@ -48,6 +51,8 @@ public final class DashSkyRenderer {
 
     public static void beginFrame(ClientLevel level, Camera camera, Matrix4fc view, Matrix4fc projection,
                                   float partialTick, boolean skyAllowed) {
+        deferredSky.reset();
+        packActive = ShaderPackDefaults.active();
         drawnSky = false;
         drawnClouds = false;
         drawnShadows = false;
@@ -56,7 +61,8 @@ public final class DashSkyRenderer {
         if (failedSettings != requested) {
             failedSettings = null;
         }
-        if (!skyAllowed || failedSettings != null || !isRequested(level, requested)
+        if (!skyAllowed || (packActive && !Atmosphere.forcesCustomSky())
+                || failedSettings != null || !isRequested(level, requested)
                 || camera.getFluidInCamera() != FogType.NONE) {
             CLOUDS.releaseTarget();
             SHADOWS.reset();
@@ -66,7 +72,7 @@ public final class DashSkyRenderer {
         if (!settings.clouds()) {
             CLOUDS.releaseTarget();
         }
-        if (settings.clouds() && settings.shadows()) {
+        if (!packActive && settings.clouds() && settings.shadows()) {
             FRAME.skyLight = level.getBrightness(LightLayer.SKY, camera.blockPosition());
             INVERSE.set(projection).mul(view).invert().get(FRAME.inverseTerrainClip);
         } else {
@@ -82,7 +88,22 @@ public final class DashSkyRenderer {
     }
 
     public static boolean prepared() {
-        return settings != null;
+        return settings != null && !packActive;
+    }
+
+    public static boolean shaderPackActive() { return packActive; }
+
+    /** Minecraft clears the live SkyRenderState before LevelRenderer returns. */
+    public static void captureSky(SkyRenderState state) {
+        if (!packActive || settings == null) return;
+        deferredSky.skybox = state.skybox;
+        deferredSky.sunAngle = state.sunAngle;
+        deferredSky.rainBrightness = state.rainBrightness;
+    }
+
+    /** Leave Iris' geometry buffers alone. Explicit Dash presets use only far-plane pixels. */
+    public static void finishShaderSky() {
+        if (packActive && settings != null && !SaveMode.isPaused()) render(deferredSky);
     }
 
     public static boolean usesCustomSky() {
@@ -152,6 +173,13 @@ public final class DashSkyRenderer {
             int liveFramebuffer = view.getFbo(device.directStateAccess(), target.getDepthTexture());
             GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, liveFramebuffer);
             GlStateManager._viewport(0, 0, target.width, target.height);
+            if (packActive) {
+                if (target.getDepthTexture() == null) return false;
+                // fullscreen.vert uses z=w, so neither terrain nor entities can be overdrawn.
+                GlStateManager._enableDepthTest();
+                GlStateManager._depthFunc(GL33C.GL_EQUAL);
+                GlStateManager._depthMask(false);
+            }
             if (usesCustomSky()) {
                 ATMOSPHERE.render(FRAME, settings, cloudsTexture);
                 drawnSky = true;
@@ -170,6 +198,8 @@ public final class DashSkyRenderer {
     }
 
     public static void resetWorld() {
+        packActive = false;
+        deferredSky.reset();
         settings = null;
         FRAME.cloudSunDelta = Float.NaN;
         drawnSky = false;

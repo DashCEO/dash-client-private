@@ -1,6 +1,7 @@
 package com.dash.client.client;
 
 import com.mojang.logging.LogUtils;
+import com.dash.client.client.render.sky.DashSkyRenderer;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -64,6 +65,7 @@ public final class Atmosphere {
     private static final int COSMIC_GLOW = 0xFFEF83FF;
     private static Mode selected = Mode.COSMIC_SKY;
     private static boolean enabled;
+    private static boolean wetWorld;
     private static boolean dirty;
     private static long burstOrigin = System.nanoTime();
     private static final float[] FROM = new float[MODES.length];
@@ -159,7 +161,8 @@ public final class Atmosphere {
     private static void setMode(Mode mode, boolean active, boolean vanilla) {
         // Resume from the last rendered mixture, including interrupted fades.
         System.arraycopy(WEIGHTS, 0, FROM, 0, FROM.length);
-        skyFrom = skyOpacity;
+        skyFrom = transitionTarget == null && !vanillaSky && DashSkyRenderer.shaderPackActive()
+                ? 0F : skyOpacity;
         Mode timing = active ? mode : selected;
         transitionDuration = Parameter.TRANSITION.available(timing)
                 ? (long) (value(timing, Parameter.TRANSITION) * 1_000_000_000D) : 650_000_000L;
@@ -225,6 +228,7 @@ public final class Atmosphere {
     }
 
     private static void readParameters(Properties properties, String prefix) {
+        wetWorld = Boolean.parseBoolean(properties.getProperty(prefix + "wetWorld", "false"));
         for (Mode mode : MODES) {
             String base = prefix + mode.name() + ".";
             if (Parameter.SKY.available(mode)) {
@@ -244,6 +248,7 @@ public final class Atmosphere {
         properties.setProperty(prefix + "mode", selected.name());
         properties.setProperty(prefix + "enabled", Boolean.toString(isEnabled()));
         properties.setProperty(prefix + "vanillaSky", Boolean.toString(vanillaSky));
+        properties.setProperty(prefix + "wetWorld", Boolean.toString(wetWorld));
         for (Mode mode : MODES) {
             String base = prefix + mode.name() + ".";
             if (Parameter.SKY.available(mode)) {
@@ -288,6 +293,17 @@ public final class Atmosphere {
     }
 
     static Mode selected() { return selected; }
+
+    // Surface treatment is independent of the sky preset, including the Iris sky.
+    static boolean wetWorld() { return wetWorld; }
+
+    static boolean setWetWorld(boolean value) {
+        if (wetWorld == value && !dirty) return true;
+        wetWorld = value;
+        dirty = true;
+        save();
+        return !dirty;
+    }
 
     static boolean isEnabled() {
         return selected == Mode.COSMIC_SKY ? HudSettings.cosmicSky() : enabled;
@@ -433,6 +449,35 @@ public final class Atmosphere {
 
     public static float sunriseWeight() { return modeWeight(Mode.SUNRISE.ordinal()); }
     public static float midnightWeight() { return modeWeight(Mode.MIDNIGHT.ordinal()); }
+
+    // Iris consumes visual time and solar rotation through separate uniforms. Keep the
+    // light direction, shadow map and sky in phase without touching the level clock.
+    private static float shaderDayPhase(float currentDegrees) {
+        float dawn = sunriseWeight(), night = midnightWeight();
+        float cosmic = modeWeight(Mode.COSMIC_SKY.ordinal());
+        float evening = modeWeight(Mode.SUNSET.ordinal());
+        float total = dawn + night + cosmic + evening;
+        if (total <= .0001F || !affects(Minecraft.getInstance().level)) return currentDegrees;
+        // Express sunrise just beyond a full revolution so night -> dawn crosses zero.
+        float target = (364F * dawn + 270F * (night + cosmic)
+                + (171.36F + 8.02F * sunsetPhase(System.nanoTime())) * evening) / total;
+        float result = currentDegrees + Mth.wrapDegrees(target - currentDegrees) * Math.min(total, 1F);
+        return result - 360F * (float) Math.floor(result / 360F);
+    }
+
+    public static float shaderCelestialAngle(float original, boolean sun) {
+        float offset = sun ? 90F : -90F;
+        float phase = shaderDayPhase(original + offset);
+        if (phase == original + offset) return original;
+        float angle = phase - offset;
+        return angle - 360F * (float) Math.floor(angle / 360F);
+    }
+
+    public static int shaderDayTime(int original) {
+        float angle = original * (360F / 24000F);
+        float phase = shaderDayPhase(angle);
+        return phase == angle ? original : Math.round(phase * (24000F / 360F)) % 24000;
+    }
 
     public static float fogIntensity() {
         return sunriseWeight() * Parameter.FOG.sunrise + midnightWeight() * Parameter.FOG.midnight;

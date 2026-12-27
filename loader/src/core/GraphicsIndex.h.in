@@ -1,0 +1,5 @@
+#pragma once
+// Data compiled into the authenticated loader, never parsed from a user's game directory.
+namespace dash::graphics {
+inline constexpr char Catalog[] = R"dashindex(@DASH_GRAPHICS_INDEX@)dashindex";
+}

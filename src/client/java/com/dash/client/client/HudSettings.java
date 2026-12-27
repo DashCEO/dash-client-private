@@ -1,5 +1,6 @@
 package com.dash.client.client;
 
+import com.dash.client.client.render.ShaderPackDefaults;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -35,6 +36,8 @@ final class HudSettings {
     private HudSettings() {}
 
     static void load() {
+        // A fresh Iris installation owns the sky. Explicit Dash selections still win.
+        cosmicSky = !ShaderPackDefaults.installed();
         Path file = file();
         if (!Files.isRegularFile(file)) return;
 
@@ -45,7 +48,7 @@ final class HudSettings {
             opacity = readFloat(properties, "opacity", 1.0F, MIN_OPACITY, 1.0F);
             hideEmpty = Boolean.parseBoolean(properties.getProperty("hideEmpty", "true"));
             blur = Boolean.parseBoolean(properties.getProperty("blur", "false"));
-            cosmicSky = Boolean.parseBoolean(properties.getProperty("cosmicSky", "true"));
+            cosmicSky = Boolean.parseBoolean(properties.getProperty("cosmicSky", Boolean.toString(cosmicSky)));
             autoChunkReload = Boolean.parseBoolean(properties.getProperty("autoChunkReload", "true"));
             hitFeedback = Boolean.parseBoolean(properties.getProperty("hitFeedback", "true"));
             boolean migrateWatermark = !"2".equals(properties.getProperty("watermarkVersion"));

@@ -57,6 +57,10 @@ public final class AtmosphereSmoke implements ClientModInitializer {
     @Override public void onInitializeClient() {
         Path fixture = Path.of(System.getProperty("dash.atmosphere.test")).toAbsolutePath().normalize();
         require(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().equals(fixture), "Wrong test directory");
+        if (Boolean.getBoolean("dash.wet.test")) {
+            new WetWorldSmoke().start();
+            return;
+        }
         WorldRenderEvents.AFTER_ENTITIES.register(context -> frame());
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
@@ -237,7 +241,9 @@ public final class AtmosphereSmoke implements ClientModInitializer {
             Atmosphere.setCommandMode(mode.ordinal() + 1);
             var controls = new ArrayList<DashModuleSettings.Control>();
             DashModuleSettings.atmosphere(controls);
-            require(controls.size() == (mode == Mode.SUNRISE ? 8 : 7), "Incorrect slider count");
+            require(controls.size() == (mode == Mode.SUNRISE ? 9 : 8), "Incorrect Atmosphere control count");
+            require(controls.stream().filter(c -> c.id().equals("atmosphere.wetWorld")).count() == 1,
+                    "Wet World control missing or duplicated");
             require(controls.getFirst().options().size() == 6, "Missing mode choices");
             for (Parameter p : Parameter.values()) {
                 String id = "atmosphere." + p.name().toLowerCase(Locale.ROOT);

@@ -20,6 +20,9 @@ uniform vec2 uDawnDirection;
 uniform vec4 uSkyPresets; // sunrise/night weights, sunrise/night colour saturation
 uniform vec3 uHazeStars;  // sunrise haze, night haze, night star intensity
 uniform float uLightning;
+uniform vec3 uBolt;
+uniform vec4 uBoltLines[22];
+uniform vec2 uBoltShape[22];
 uniform float uOpacity;
 
 const float PI = 3.14159265;
@@ -245,6 +248,31 @@ vec3 midnightSky(vec3 ray) {
     return rainySky(sky, 0.0, horizon);
 }
 
+// Project the existing world-space lightning path onto the sky. The near geometry
+// has already been depth-tested by the far-plane pass, including in shader packs.
+vec3 boltLight(vec3 ray) {
+    const float elevation = 0.47;
+    vec3 facing = vec3(uBolt.x * cos(elevation), sin(elevation), uBolt.y * cos(elevation));
+    vec3 side = vec3(uBolt.y, 0.0, -uBolt.x);
+    float depth = dot(ray, facing);
+    if (depth < 0.65) return vec3(0);
+    vec2 p = vec2(dot(ray, side), dot(ray, cross(facing, side))) / depth;
+    if (abs(p.y) > 0.40 || abs(p.x) > 0.75) return vec3(0);
+    vec2 bloom = (p - vec2(0.0, 0.07)) / vec2(0.36, 0.17);
+    vec3 light = vec3(0.07, 0.10, 0.22) * max(0.0, 1.0 - dot(bloom,bloom));
+    float filament = 0.0;
+    float halo = 0.0;
+    for (int i = 0; i < 22; ++i) {
+        vec2 delta = uBoltLines[i].zw - uBoltLines[i].xy;
+        vec2 rel = p - uBoltLines[i].xy;
+        float along = clamp(dot(rel, delta) / max(dot(delta, delta), 1e-9), 0.0, 1.0);
+        float d = length(rel - delta * along) / uBoltShape[i].y;
+        filament = max(filament, (1.0 - smoothstep(0.4, 1.85, d)) * uBoltShape[i].x);
+        halo = max(halo, (1.0 - smoothstep(0.0, 6.5, d)) * uBoltShape[i].x);
+    }
+    return uBolt.z * (light + vec3(4.6, 5.5, 6.6) * filament + vec3(0.22, 0.49, 1.4) * halo);
+}
+
 void main() {
     vec3 ray = viewRay();
     float base = max(0.0, 1.0 - uSkyPresets.x - uSkyPresets.y);
@@ -256,6 +284,7 @@ void main() {
         vec4 cloud = texture(uCloudTexture, vUv);
         color = cloud.rgb + color * (1.0 - cloud.a);
     }
+    if (uBolt.z > 0.0) color += boltLight(ray);
     // The scene target expects display-encoded RGB. Tonemap both light paths together.
     color = 1.0 - exp(-max(color, vec3(0.0)) * max(uExposure, 0.05));
     FragColor = vec4(pow(color, vec3(1.0 / 2.2)), uOpacity);

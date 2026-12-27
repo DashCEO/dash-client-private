@@ -6,8 +6,8 @@
 FILEVERSION 1,0,47,0
 PRODUCTVERSION 1,0,47,0
 #else
-FILEVERSION 1,0,51,0
-PRODUCTVERSION 1,0,51,0
+FILEVERSION 1,0,52,0
+PRODUCTVERSION 1,0,52,0
 #endif
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
@@ -29,11 +29,11 @@ BEGIN
 #else
    VALUE "CompanyName", "DashClient\0"
    VALUE "FileDescription", "DashClient Loader\0"
-   VALUE "FileVersion", "1.0.51\0"
+   VALUE "FileVersion", "1.0.52\0"
    VALUE "InternalName", "DashClientLoader\0"
    VALUE "OriginalFilename", "DashClientLoader.exe\0"
    VALUE "ProductName", "DashClient Loader\0"
-   VALUE "ProductVersion", "1.0.51\0"
+   VALUE "ProductVersion", "1.0.52\0"
 #endif
   END
  END
