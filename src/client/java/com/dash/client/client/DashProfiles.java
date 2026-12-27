@@ -195,6 +195,9 @@ final class DashProfiles {
         Properties profile = new Properties();
         profile.setProperty("format", VERSION);
         JumpCircles.capture(profile);
+        RadiusVisualizer.capture(profile);
+        TntTimer.capture(profile);
+        profile.setProperty("helper.config", com.dash.client.client.helper.HelperConfig.encoded());
         NoRender.capture(profile);
         MotionBlur.capture(profile);
         TargetEsp.capture(profile);
@@ -223,6 +226,8 @@ final class DashProfiles {
         if (!VERSION.equals(profile.getProperty("format"))) {
             throw new IllegalArgumentException("Unsupported profile format");
         }
+        var helper = profile.containsKey("helper.config")
+                ? com.dash.client.client.helper.HelperConfig.decode(profile.getProperty("helper.config")) : null;
         HudSettings.Profile hud = new HudSettings.Profile(
                 Float.parseFloat(profile.getProperty("hud.scale", "")),
                 Float.parseFloat(profile.getProperty("hud.opacity", "")),
@@ -235,6 +240,9 @@ final class DashProfiles {
         for (String label : DashClientClient.profileModules().keySet()) {
             if (label.equals("Atmosphere") && profile.containsKey("atmosphere.mode")) continue;
             String key = "module." + label;
+            if (label.equals("FTHelper") && !profile.containsKey(key) && profile.containsKey("module.Trap Preview")) {
+                key = "module.Trap Preview";
+            }
             if (profile.containsKey(key)) modules.put(label, readBoolean(profile, key));
         }
         Map<KeyMapping, InputConstants.Key> bindings = new LinkedHashMap<>();
@@ -248,10 +256,12 @@ final class DashProfiles {
         }
 
         if (!JumpCircles.apply(profile) || !MotionBlur.apply(profile)
+                || !RadiusVisualizer.apply(profile) || !TntTimer.apply(profile)
                 || !NoRender.apply(profile) || !TargetEsp.apply(profile)) {
             throw new IllegalArgumentException("Could not apply ported module settings");
         }
         HudSettings.applyProfile(hud);
+        if (helper != null) com.dash.client.client.helper.HelperConfig.apply(helper);
         DashClientClient.applyProfileModules(modules);
         Atmosphere.applyProfile(profile);
         DashAppearance.applyProfile(profile);

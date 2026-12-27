@@ -15,6 +15,21 @@ gradle.beforeProject { project ->
         tests.resources.setSrcDirs([new File(suite, 'resources')])
         tests.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        def smokeJar = project.tasks.register('packageVisualsSmoke', org.gradle.jvm.tasks.Jar) {
+            from(tests.output)
+            archiveFileName.set('visuals-qa-named.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('visuals-qa'))
+        }
+        def loader = project.plugins.getPlugin('net.fabricmc.fabric-loom-remap').class.classLoader
+        def remap = loader.loadClass('net.fabricmc.loom.task.RemapJarTask')
+        project.tasks.register('remapVisualsSmoke', remap) {
+            inputFile.set(smokeJar.flatMap { it.archiveFile })
+            archiveFileName.set('visuals-qa.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('visuals-qa'))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
         client.runtimeClasspath += tests.output
         def loom = project.extensions.getByName('loom')
         loom.mods.create('dash-visuals-test') { sourceSet(tests) }
@@ -23,6 +38,9 @@ gradle.beforeProject { project ->
             if (getRunDirectory().get().asFile.canonicalFile != isolated) throw new GradleException('Isolated game directory required')
             ideConfigGenerated(false)
             vmArg('-Ddash.visuals.test=' + isolated.absolutePath)
+            // The dev Runtime is on Loom's classpath. Limit external mods to the
+            // Visuals-only folder just like a manual launch with DashClient installed.
+            vmArg '-Dfabric.modsFolder=.dash-visuals/mods'
 
             vmArg '-Ddash.rtxBorderless=false'
 

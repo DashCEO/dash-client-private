@@ -1095,6 +1095,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private static Icon moduleIcon(String category) {
         return switch (category) {
             case "Render" -> Icon.RENDER;
+            case "FT Helper" -> Icon.PIN;
             case "Visuals", "Cosmetics" -> Icon.VISUAL;
             default -> Icon.ELEMENTS;
         };
@@ -1104,6 +1105,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         ALL("All", "Усе", "Все", Icon.GRID),
         VISUAL("Visuals", "Візуали", "Визуалы", Icon.VISUAL), RENDER("Render", "Рендер", "Рендер", Icon.RENDER),
         COSMETICS("Cosmetics", "Косметика", "Косметика", Icon.PALETTE), HUD("HUD", "HUD", "HUD", Icon.ELEMENTS),
+        FT_HELPER("FT Helper", "FT Helper", "FT Helper", Icon.PIN),
         CONFIGS("Configs", "Конфіги", "Конфиги", Icon.CONFIG),
         SETTINGS("Settings", "Налаштування", "Настройки", Icon.SLIDERS), SEARCH("Search", "Пошук", "Поиск", Icon.SEARCH);
         final String key, uk, ru; final Icon icon;

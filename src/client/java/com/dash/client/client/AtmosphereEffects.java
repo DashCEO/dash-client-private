@@ -1,6 +1,7 @@
 package com.dash.client.client;
 
 import com.dash.client.client.render.sky.DashSkyRenderer;
+import com.dash.client.client.render.threed.DashShader;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.minecraft.client.Camera;
@@ -11,13 +12,19 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
 import org.joml.Vector3fc;
+import org.lwjgl.opengl.GL33C;
 
-final class AtmosphereEffects {
+public final class AtmosphereEffects {
     private static final int SEGMENTS = 32;
     private static final float[] COS = new float[SEGMENTS];
     private static final float[] SIN = new float[SEGMENTS];
     private static final float[] STORM_X = new float[11];
     private static final float[] STORM_Y = new float[11];
+    // One immutable path per burst, shared by vanilla quads and the late sky composite.
+    private static final int BOLT_SEGMENTS = STORM_X.length - 1 + 4 + 5 + 3;
+    private static final float[] BOLT_LINES = new float[BOLT_SEGMENTS * 4];
+    private static final float[] BOLT_SHAPE = new float[BOLT_SEGMENTS * 2];
+    private static int boltCount;
     private static final Star[] STARS = new Star[56];
     private static final Matrix4f POSE = new Matrix4f();
     private static long lastBurst = Long.MIN_VALUE;
@@ -43,7 +50,8 @@ final class AtmosphereEffects {
         if (mode == null || context.consumers() == null) return;
         // Sunrise and Midnight are drawn exclusively by the world sky pass.
         if (mode == Atmosphere.Mode.SUNRISE || mode == Atmosphere.Mode.MIDNIGHT) return;
-        if (mode != Atmosphere.Mode.LIGHTING && DashSkyRenderer.skyRenderedThisFrame()) return;
+        if (DashSkyRenderer.shaderPackActive() ||
+                mode != Atmosphere.Mode.LIGHTING && DashSkyRenderer.skyRenderedThisFrame()) return;
         Camera camera = client.gameRenderer.getMainCamera();
         if (!camera.isInitialized() || camera.getFluidInCamera() != FogType.NONE) return;
 
@@ -52,35 +60,75 @@ final class AtmosphereEffects {
         if (fade <= 0.002F) return;
         float distance = Mth.clamp(client.options.getEffectiveRenderDistance() * 13.6F, 24F, 272F);
         Vector3fc forward = camera.forwardVector();
+        if (mode == Atmosphere.Mode.LIGHTING) {
+            float flash = Atmosphere.flash(now);
+            if (flash >= .014F) {
+                renderStorm(context.consumers().getBuffer(RenderTypes.debugQuads()), forward, distance, now, flash);
+            }
+            return;
+        }
         VertexConsumer out = context.consumers().getBuffer(RenderTypes.debugQuads());
         switch (mode) {
-            case LIGHTING -> renderStorm(out, forward, distance, now);
             case COSMIC_SKY -> renderCosmos(out, forward, distance, now, fade * Atmosphere.intensity(mode));
             case SUNSET -> renderSunset(out, forward, distance, now, fade * Atmosphere.intensity(mode));
         }
     }
 
-    private static void renderStorm(VertexConsumer out, Vector3fc forward, float distance, long now) {
+    /** Iris has already composited the world here. Draw only on the sky's far-plane pixels. */
+    public static void bindSkyBolt(DashShader shader) {
+        int location = shader.uniform("uBolt");
+        GL33C.glUniform3f(location, 0, 0, 0);
+        if (!DashSkyRenderer.shaderPackActive()) return;
+        Minecraft client = Minecraft.getInstance();
+        if (Atmosphere.activeMode(client.level) != Atmosphere.Mode.LIGHTING) return;
+        long now = System.nanoTime();
         float flash = Atmosphere.flash(now);
         if (flash < .014F) return;
+        Camera camera = client.gameRenderer.getMainCamera();
+        if (!camera.isInitialized() || camera.getFluidInCamera() != FogType.NONE) return;
+        prepareStorm(camera.forwardVector(), now);
+        GL33C.glUniform4fv(shader.uniform("uBoltLines[0]"), BOLT_LINES);
+        GL33C.glUniform2fv(shader.uniform("uBoltShape[0]"), BOLT_SHAPE);
+        GL33C.glUniform3f(location, (float) Math.sin(stormYaw), (float) Math.cos(stormYaw), flash);
+    }
+
+    private static void prepareStorm(Vector3fc forward, long now) {
         long burst = Atmosphere.burstKey(now);
+        if (burst == lastBurst) return;
+        lastBurst = burst;
         long seed = burst + 601L;
-        if (burst != lastBurst) {
-            lastBurst = burst;
-            stormYaw = (float) Math.atan2(forward.x(), forward.z()) + (Atmosphere.noise(seed + 1) - .5F) * .72F;
-            makeStormPath(seed);
+        stormYaw = (float) Math.atan2(forward.x(), forward.z()) + (Atmosphere.noise(seed + 1) - .5F) * .72F;
+        makeStormPath(seed);
+        boltCount = 0;
+        for (int i = 1; i < STORM_X.length; i++) {
+            segment(STORM_X[i - 1], STORM_Y[i - 1], STORM_X[i], STORM_Y[i],
+                    1F - .028F * i, .0023F - .00011F * i);
         }
+        branch(seed + 23, 2, -1, 4);
+        branch(seed + 43, 4, 1, 5);
+        branch(seed + 71, 6, -1, 3);
+    }
+
+    private static void segment(float ax, float ay, float bx, float by, float intensity, float width) {
+        int i = boltCount++;
+        BOLT_LINES[i * 4] = ax;
+        BOLT_LINES[i * 4 + 1] = ay;
+        BOLT_LINES[i * 4 + 2] = bx;
+        BOLT_LINES[i * 4 + 3] = by;
+        BOLT_SHAPE[i * 2] = intensity;
+        BOLT_SHAPE[i * 2 + 1] = width;
+    }
+
+    private static void renderStorm(VertexConsumer out, Vector3fc forward, float distance, long now, float flash) {
+        prepareStorm(forward, now);
         if (!plane(forward, stormYaw, .47F, distance)) return;
         disc(out, 0, .07F, .05F, .36F, .17F,
                 Atmosphere.alpha(flash * 42F, 0xA8C9FF), 0x00A8C9FF);
 
-        for (int i = 1; i < STORM_X.length; i++) {
-            electricLine(out, STORM_X[i - 1], STORM_Y[i - 1], STORM_X[i], STORM_Y[i],
-                    flash * (1F - .028F * i), .0023F - .00011F * i);
+        for (int i = 0; i < boltCount; i++) {
+            electricLine(out, BOLT_LINES[i * 4], BOLT_LINES[i * 4 + 1], BOLT_LINES[i * 4 + 2],
+                    BOLT_LINES[i * 4 + 3], flash * BOLT_SHAPE[i * 2], BOLT_SHAPE[i * 2 + 1]);
         }
-        branch(out, seed + 23, 2, -1, 4, flash);
-        branch(out, seed + 43, 4, 1, 5, flash);
-        branch(out, seed + 71, 6, -1, 3, flash);
     }
 
     private static void makeStormPath(long seed) {
@@ -93,14 +141,14 @@ final class AtmosphereEffects {
         }
     }
 
-    private static void branch(VertexConsumer out, long seed, int from, int side, int segments, float flash) {
+    private static void branch(long seed, int from, int side, int segments) {
         float x = STORM_X[from];
         float y = STORM_Y[from];
         for (int i = 1; i <= segments; i++) {
             float nextX = x + side * (.025F + Atmosphere.noise(seed + 7L * i) * .026F);
             float nextY = y - .022F + signedNoise(seed + 11L * i) * .030F;
             float taper = 1F - i / (segments + 1F);
-            electricLine(out, x, y, nextX, nextY, flash * (.31F + taper * .46F), .00135F * taper + .00032F);
+            segment(x, y, nextX, nextY, .31F + taper * .46F, .00135F * taper + .00032F);
             x = nextX;
             y = nextY;
         }

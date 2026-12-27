@@ -42,7 +42,8 @@ public final class DashHudLayout {
         POTIONS("Ефекти зілля", "Эффекты зелий", "Potions", 104, 28, .00F, .48F),
         TARGET("Панель цілі", "Панель цели", "Target HUD", 150, 34, .55F, .63F),
         TOTEMS("Тотеми", "Тотемы", "Totems", 104, 13, .00F, .58F),
-        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F);
+        HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F),
+        HELPER("FT Helper", "FT Helper", "FT Helper", 180, 55, .00F, .76F);
 
         final String uk;
         final String ru;

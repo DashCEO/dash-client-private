@@ -3,7 +3,7 @@
   "id": "dash-visuals",
   "version": "${version}",
   "name": "DashVisuals",
-  "description": "Visual effects, rendering, cosmetics and HUD for Fabric 1.21.11",
+  "description": "Independent DashVisuals for Fabric 1.21.11 with Atmosphere, HUD, Zoom, Freelook and FT Helper",
   "authors": [
     "DashClient"
   ],
@@ -16,6 +16,9 @@
     ],
     "client": [
       "com.dash.client.client.DashClientClient"
+    ],
+    "preLaunch": [
+      "com.dash.client.client.render.ShaderPackDefaults"
     ]
   },
   "mixins": [

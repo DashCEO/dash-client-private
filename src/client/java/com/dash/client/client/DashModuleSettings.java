@@ -81,6 +81,10 @@ final class DashModuleSettings {
             case "No Render" -> noRender(result);
             case "Motion Blur" -> motionBlur(result);
             case "Atmosphere" -> atmosphere(result);
+            case "FTHelper" -> helper(result);
+            case "RadiusVisualizer" -> radiusVisualizer(result);
+            case "TNT Timer" -> result.add(slider("tnt.scale", text("Масштаб плашки", "Масштаб плашки", "Label scale"), "",
+                    TntTimer::scale, v -> TntTimer.setScale(v.doubleValue()), .1, 1, .1));
             case "Target ESP" -> result.addAll(targetEspControls());
             default -> { }
         }
@@ -101,6 +105,108 @@ final class DashModuleSettings {
             result.add(toggle("noRender." + effect.name().toLowerCase(java.util.Locale.ROOT), label, "",
                     () -> NoRender.selected(effect), enabled -> NoRender.setSelected(effect, enabled)));
         }
+    }
+
+    private static void radiusVisualizer(List<Control> result) {
+        result.add(toggle("radius.enabled", text("Увімкнути візуалізацію радіуса", "Включить визуализацию радиуса", "Enable Radius Visualizer"),
+                text("Локальне коло біля гравця. Не підтверджує серверну зону або місце встановлення.",
+                        "Локальный круг около игрока. Не подтверждает серверную зону или место установки.",
+                        "Local player-centered display. Does not confirm server range or placement."),
+                RadiusVisualizer::isEnabled, RadiusVisualizer::setEnabled));
+        result.add(toggle("radius.measure", text("Виміряти радіус", "Измерить радиус", "Measure radius"),
+                text("Позначити центр і виміряти всі 360 точок контуру в блоках.",
+                        "Отметить центр и измерить все 360 точек контура в блоках.",
+                        "Mark the center and measure all 360 rim vertices in blocks."),
+                RadiusVisualizer::isMeasuring, RadiusVisualizer::setMeasuring));
+        for (var kind : RadiusVisualizer.ItemKind.values()) {
+            String id = "radius." + kind.id();
+            String label = kind.label() + (kind.fixedRadius() ? text(" · 10 блоків", " · 10 блоков", " · 10 blocks") : "");
+            result.add(toggle(id + ".show", label, text("Показувати, тримаючи предмет у будь-якій руці",
+                    "Показывать при удержании предмета в любой руке", "Show while holding this item in either hand"),
+                    () -> RadiusVisualizer.settings(kind).show(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(v, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color()));
+                    }));
+            if (!kind.fixedRadius()) {
+                result.add(slider(id + ".scale", kind.label() + " · " + text("Масштаб радіуса", "Масштаб радиуса", "Radius scale"),
+                        text("Базовий радіус прикладу: ", "Базовый радиус примера: ", "Source display radius: ") + kind.defaultRadius(),
+                        () -> RadiusVisualizer.settings(kind).radiusScale(), v -> {
+                            var s = RadiusVisualizer.settings(kind);
+                            return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), v.doubleValue(), s.fillOpacity(), s.outlineThickness(), s.color()));
+                        }, .1, 3, .05));
+            }
+            result.add(slider(id + ".opacity", kind.label() + " · " + text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), "",
+                    () -> RadiusVisualizer.settings(kind).fillOpacity(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), v.doubleValue(), s.outlineThickness(), s.color()));
+                    }, 0, 1, .01));
+            result.add(slider(id + ".thickness", kind.label() + " · " + text("Товщина контуру", "Толщина контура", "Outline thickness"), "",
+                    () -> RadiusVisualizer.settings(kind).outlineThickness(), v -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), v.doubleValue(), s.color()));
+                    }, .5, 6, .1));
+            result.add(new Control(id + ".color", Kind.COLOR, kind.label() + " · " + text("Колір", "Цвет", "Color"), "",
+                    () -> RadiusVisualizer.settings(kind).color(), value -> {
+                        var s = RadiusVisualizer.settings(kind);
+                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), s.outlineThickness(), ((Number) value).intValue()));
+                    }, List.of(), 0, 0, 0));
+        }
+    }
+
+    private static void helper(List<Control> result) {
+        result.add(helperText("mode", text("Режим сервера (як у реєстрі)", "Режим сервера (как в реестре)", "Server mode (registry name)")));
+        result.add(helperToggle("detector", text("Розпізнавання предметів", "Распознавание предметов", "Item recognition")));
+        result.add(helperToggle("cooldowns", text("Підтверджені перезарядки", "Подтверждённые перезарядки", "Confirmed cooldowns")));
+        result.add(helperToggle("radius", text("3D-зони", "3D-зоны", "3D zones")));
+        result.add(helperToggle("showTrap", text("Зона трапки", "Зона трапки", "Trap zone")));
+        result.add(helperToggle("showSlab", text("Зона пласта", "Зона пласта", "Slab zone")));
+        result.add(helperSlider("opacity", text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), 0, .8, .01));
+        result.add(helperSlider("thickness", text("Товщина контуру", "Толщина контура", "Outline thickness"), .5, 5, .1));
+        result.add(helperSlider("renderDistance", text("Дальність зон", "Дальность зон", "Zone render distance"), 4, 128, 1));
+        result.add(new Control("helper.color", Kind.COLOR, text("Колір зони", "Цвет зоны", "Zone color"), "",
+                () -> com.dash.client.client.helper.HelperConfig.value("color"),
+                v -> com.dash.client.client.helper.HelperConfig.set("color", v), List.of(), 0, 0, 0));
+        result.add(helperToggle("hud", "HUD"));
+        result.add(helperToggle("names", text("Назви предметів", "Названия предметов", "Item names")));
+        result.add(helperToggle("times", text("Час перезарядки", "Время перезарядки", "Cooldown time")));
+        result.add(helperToggle("ready", text("Статус готовності", "Статус готовности", "Ready status")));
+        result.add(helperSlider("hudScale", text("Масштаб HUD", "Масштаб HUD", "HUD scale"), .5, 2, .05));
+        result.add(helperSlider("hudOpacity", text("Непрозорість HUD", "Непрозрачность HUD", "HUD opacity"), .2, 1, .05));
+        result.add(helperToggle("diagnostics", text("Діагностика власних предметів", "Диагностика своих предметов", "Own-item diagnostics")));
+        for (String item : List.of("trap", "slab")) {
+            String name = item.equals("trap") ? text("Трапка", "Трапка", "Trap") : text("Пласт", "Пласт", "Slab");
+            result.add(helperText(item + ".source", name + " · " + text("джерело перевірених даних", "источник проверенных данных", "verified data source")));
+            result.add(choice("helper." + item + ".anchor", name + " · " + text("центр зони", "центр зоны", "zone center"),
+                    text("Без перевірених параметрів зона не відображається", "Без проверенных параметров зона не отображается", "Unknown geometry is never guessed"),
+                    () -> ((Number) com.dash.client.client.helper.HelperConfig.value(item + ".anchor")).intValue(),
+                    v -> com.dash.client.client.helper.HelperConfig.set(item + ".anchor", com.dash.client.client.helper.HelperConfig.Anchor.values()[v].name()),
+                    List.of(text("Невідомо", "Неизвестно", "Unknown"), text("Гравець", "Игрок", "Player"), text("Вибраний блок", "Выбранный блок", "Target block"))));
+            result.add(choice("helper." + item + ".shape", name + " · " + text("форма", "форма", "shape"), "",
+                    () -> ((Number) com.dash.client.client.helper.HelperConfig.value(item + ".shape")).intValue(),
+                    v -> com.dash.client.client.helper.HelperConfig.set(item + ".shape", com.dash.client.client.helper.HelperConfig.Shape.values()[v].name()),
+                    List.of(text("Коло", "Круг", "Circle"), text("Область", "Область", "Box"))));
+            result.add(helperSlider(item + ".radius", name + " · " + text("радіус", "радиус", "radius"), 0, 64, .5));
+            result.add(helperSlider(item + ".width", name + " · " + text("ширина", "ширина", "width"), 0, 64, .5));
+            result.add(helperSlider(item + ".depth", name + " · " + text("глибина", "глубина", "depth"), 0, 64, .5));
+            result.add(helperSlider(item + ".height", name + " · " + text("висота", "высота", "height"), 0, 32, .5));
+            result.add(helperSlider(item + ".cooldownSeconds", name + " · " + text("перевірений cooldown (с)", "проверенный cooldown (с)", "verified cooldown (s)"), 0, 3600, .5));
+            result.add(helperText(item + ".confirmationMessage", name + " · " + text("повідомлення активації", "сообщение активации", "activation confirmation")));
+        }
+    }
+
+    private static Control helperToggle(String field, String label) {
+        return toggle("helper." + field, label, "", () -> Boolean.TRUE.equals(com.dash.client.client.helper.HelperConfig.value(field)),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v));
+    }
+
+    private static Control helperSlider(String field, String label, double min, double max, double step) {
+        return slider("helper." + field, label, "", () -> (Number) com.dash.client.client.helper.HelperConfig.value(field),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v), min, max, step);
+    }
+
+    private static Control helperText(String field, String label) {
+        return new Control("helper." + field, Kind.TEXT, label, "", () -> com.dash.client.client.helper.HelperConfig.value(field),
+                v -> com.dash.client.client.helper.HelperConfig.set(field, v), List.of(), 0, 0, 0);
     }
 
     private static void jumpCircles(List<Control> result) {
@@ -252,6 +358,17 @@ final class DashModuleSettings {
 
     static String description(DashClientClient.DashboardModule module) {
         return switch (module.id()) {
+            case "RadiusVisualizer" -> text("Коло прикладу навколо гравця для предметів у руках; не серверний радіус чи прогноз встановлення.",
+                    "Круг примера вокруг игрока для предметов в руках; не серверный радиус или прогноз установки.",
+                    "Player-relative item display presets, not server ranges or placement predictions.");
+            case "FTHelper" -> text("Розпізнавання предметів, підтверджені перезарядки та 3D-зони з перевірених даних.",
+                    "Распознавание предметов, подтверждённые перезарядки и 3D-зоны по проверенным данным.",
+                    "Item recognition, confirmed cooldowns and 3D zones from verified data.");
+            case "TNT Timer" -> text("Секунди до вибуху над підпаленим TNT.",
+                    "Секунды до взрыва над подожжённым TNT.",
+                    "Show seconds until detonation above primed TNT.");
+            case "Freelook" -> text("Вільний огляд навколо персонажа", "Свободный обзор вокруг персонажа", "Look freely around your character");
+            case "Zoom" -> text("Наближення з керуванням колесом", "Приближение с управлением колесом", "Zoom with mouse-wheel adjustment");
             case "Atmosphere" -> text("Небо, хмари, імла й освітлення", "Небо, облака, дымка и освещение", "Sky, clouds, haze and lighting");
             case "No Render" -> text("Приховує лише візуальні ознаки вибраних ефектів.",
                     "Скрывает только визуальные признаки выбранных эффектов.",
@@ -288,6 +405,11 @@ final class DashModuleSettings {
                     Atmosphere.setCommandMode(v);
                     Atmosphere.save(); return true;
                 }, List.of(text("Вимкнено", "Выключено", "Off"), "Lighting", "Cosmic Sky", "Sunset", "Sunrise", "Midnight")));
+        out.add(toggle("atmosphere.wetWorld", "Wet World",
+                text("Вологі поверхні, відбиття та брижі під дощем",
+                        "Влажные поверхности, отражения и рябь под дождём",
+                        "Wet surfaces, reflections and rain ripples"),
+                Atmosphere::wetWorld, Atmosphere::setWetWorld));
         Mode mode = Atmosphere.selected();
         if (mode == Mode.SUNRISE || mode == Mode.MIDNIGHT) {
             if (!Atmosphere.isEnabled()) return;

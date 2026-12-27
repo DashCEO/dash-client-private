@@ -142,24 +142,37 @@ tasks.register('verifyVisualsJar') {
             }
             def forbidden = ['XRay', 'DashCombat', 'AimAssist', 'TriggerBot', 'KillAura', 'WardenModule',
                     'WardenNavigator', 'AutoBuy', 'AutoSell', 'AutoTotem', 'AutoSwap', 'NoSlow',
-                    'FTHelper', 'DashRotationController', 'VisualsSmoke', 'MinecraftAttackInvoker']
+                    'DashRotationController', 'VisualsSmoke', 'VisualsControlsProbe', 'MinecraftAttackInvoker']
             def classes = names.findAll { it.endsWith('.class') }
+            def root = 'com/dash/client/client/'
+            def helpers = ['CooldownTracker','FTHelper','HelperConfig','ItemData','ItemDetector','ItemRegistry','RadiusVisualizer'] as Set
+            def installed = classes.findAll { it.startsWith(root + 'helper/') }
+                    .collect { it.substring((root + 'helper/').length()).split('\\$')[0].replace('.class', '') } as Set
+            if (installed != helpers) throw new GradleException("Invalid FT Helper contents: " + installed)
+            ['Zoom','Freelook','TntTimer','HelperHUD','RadiusVisualizer','render/ShaderPackDefaults'].each { component ->
+                if (!classes.contains(root + component + '.class')) throw new GradleException('Missing ' + component)
+            }
+            ['wet_world.fsh','wet_world.vsh'].each { shader ->
+                if (!names.contains('assets/dash-client/shaders/ported/' + shader)) throw new GradleException('Missing ' + shader)
+            }
             classes.each { name ->
                 String data = archive.getInputStream(archive.getEntry(name)).withCloseable {
                     new String(it.bytes, java.nio.charset.StandardCharsets.ISO_8859_1)
                 }
                 if (forbidden.any { name.contains(it) || data.contains(it) } ||
-                    name.startsWith('com/dash/client/client/core/') || name.startsWith('com/dash/client/client/helper/')) {
+                    name.startsWith('com/dash/client/client/core/')) {
                     throw new GradleException('Non-visual code in ' + name)
                 }
             }
             ['uk_ua', 'ru_ru', 'en_us'].each { language ->
                 def strings = json('assets/dash-client/lang/' + language + '.json')
-                if (strings.keySet().count { it.startsWith('key.dash-visuals.module.') } != 24)
+                if (strings.keySet().count { it.startsWith('key.dash-visuals.module.') } != 27 ||
+                        !['zoom','freelook','module.fthelper','module.radiusvisualizer','module.tnt_timer']
+                                .every { strings['key.dash-visuals.' + it] })
                     throw new GradleException('Incorrect shortcut translation count in ' + language)
             }
             logger.lifecycle("Visuals JAR passed: " + classes.size() + " classes, " +
-                    registered.size() + " mixins, 24 shortcuts per locale")
+                    registered.size() + " mixins, 27 shortcuts and 2 held bindings per locale")
         }
     }
 }

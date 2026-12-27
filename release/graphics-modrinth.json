@@ -1,0 +1,42 @@
+[
+  {
+    "id": "iris",
+    "version": "1.10.8+mc1.21.11",
+    "file": "iris-fabric-1.10.8+mc1.21.11.jar",
+    "url": "https://cdn.modrinth.com/data/YL57xq9U/versions/ka9PDlsN/iris-fabric-1.10.8%2Bmc1.21.11.jar",
+    "size": 2807718,
+    "sha256": "5b6b5124c74407ffe4945f8da61491731cbf697f0bba4b14257e0ff977dac087",
+    "sha512": "f0cad4b6af593b6fc25738c4ef5a2b346125f9693d25a0d486858e54798d2ea87b24d1497e1bb4391729d7d9e490f42771f7fb468d4e1420e372d8643f9e2055",
+    "sha1": "acfbe6d065b6c35d85c14da04d35e073363f3acf"
+  },
+  {
+    "id": "sodium",
+    "version": "0.8.14+mc1.21.11",
+    "file": "sodium-fabric-0.8.14+mc1.21.11.jar",
+    "url": "https://cdn.modrinth.com/data/AANobbMI/versions/rkdTcxoT/sodium-fabric-0.8.14%2Bmc1.21.11.jar",
+    "size": 1909150,
+    "sha256": "fd2619eff5da6b9ba6304b8b72ac3fe132c30e0bd5d675e4581eda417a272f5d",
+    "sha512": "04c43f9e8534b87a52c42ffd51b0e344d4ef92dc9cc52da33d13af6a18bf74b05380d2027f1e0db982698d0aff274c42741c1e21b313b0cd75ed3af005fc98d9",
+    "sha1": "4a8733fe544168068d12fa94b2ab03e6c0c7bf91"
+  },
+  {
+    "id": "shaderpack",
+    "version": "r5.8.1",
+    "file": "ComplementaryReimagined_r5.8.1.zip",
+    "url": "https://cdn.modrinth.com/data/HVnmMxH1/versions/yCCduG44/ComplementaryReimagined_r5.8.1.zip",
+    "size": 546925,
+    "sha256": "3f1cd389e717b2e62f58edff222059b9c60de71b14bb49b517eb58318ce35b15",
+    "sha512": "6bd95215755d25812556ce790d976221f7d677d63112e3e4d3e70b08a62ed41348fa3792dd31bbe720d1e46fe2d525cadb4f66e6358118e1f4aa8e0d11f25c39",
+    "sha1": "5a021081f0178ed91dd911194071465ab0a4348b"
+  },
+  {
+    "id": "fabric-api",
+    "version": "0.141.6+1.21.11",
+    "file": "fabric-api-0.141.6+1.21.11.jar",
+    "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/6qAuTtLR/fabric-api-0.141.6%2B1.21.11.jar",
+    "size": 2426039,
+    "sha256": "bdff7fd7e220085cfad2ff9b1f40dde6534ae0b96cf378f97a374bc54cb9ed0f",
+    "sha512": "852d3682c4f353fd0ca86546af8578513e8bcf628377fa9d49c556bc59c5024c69ab56c92fc6dfba11fed19e4316a3f5636e7e07fd3d96f7043b531aef59b637",
+    "sha1": "c98467cbbaf4d197377266795ae015f4130d65b6"
+  }
+]

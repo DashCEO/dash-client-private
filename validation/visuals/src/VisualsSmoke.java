@@ -30,7 +30,8 @@ import org.lwjgl.opengl.GL11;
 public final class VisualsSmoke implements ClientModInitializer {
     private static final Map<String,Set<String>> CATALOG = Map.of(
             "Visuals", Set.of("Jump Circles", "Motion Blur", "Atmosphere", "Cosmic Sky", "No Fire",
-                    "Target ESP", "Target Render", "Hit Particles"),
+                    "Target ESP", "Target Render", "Hit Particles", "Zoom", "Freelook"),
+            "FT Helper", Set.of("FTHelper", "RadiusVisualizer", "TNT Timer"),
             "Render", Set.of("Auto Chunk Reload", "Ore Highlight", "Night Vision", "Background Blur", "No Render"),
             "Cosmetics", Set.of("China Hat", "Wings", "Goth Skin"),
             "HUD", Set.of("Watermark", "Target HUD", "FPS Counter", "Keystrokes", "Totem Counter",
@@ -50,6 +51,10 @@ public final class VisualsSmoke implements ClientModInitializer {
         require(FabricLoader.getInstance().isModLoaded("dash-visuals")
                 && !FabricLoader.getInstance().isModLoaded("dash-client"), "Visuals must load independently");
         System.out.println("VISUALS PASS isolated identity, full client not loaded");
+        if (Boolean.getBoolean("dash.wet.test") && !Boolean.getBoolean("dash.visuals.keys")) {
+            new WetWorldSmoke().start();
+            return;
+        }
         WorldRenderEvents.AFTER_ENTITIES.register(context -> frames++);
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
@@ -59,6 +64,12 @@ public final class VisualsSmoke implements ClientModInitializer {
         require(System.nanoTime() < deadline, "Timed out at tick " + ticks);
         if (c.getOverlay() != null) return;
         if (!created) {
+            if (Boolean.getBoolean("dash.atmosphere.restart")) {
+                VisualsControlsProbe.verifyRestore();
+                done = true;
+                c.stop();
+                return;
+            }
             created = true;
             c.options.pauseOnLostFocus = false;
             c.options.enableVsync().set(false);
@@ -89,9 +100,13 @@ public final class VisualsSmoke implements ClientModInitializer {
             }
             case 50 -> {
                 checkModules(c);
+                VisualsControlsProbe.controls(c);
                 HudSettings.setLanguage(DashLanguage.UKRAINIAN);
                 Atmosphere.setCommandMode(4);
             }
+            case 65 -> VisualsControlsProbe.checkItems(c);
+            case 84 -> VisualsControlsProbe.checkGeometry(c);
+            case 90 -> VisualsControlsProbe.reset(c);
             case 110 -> capture(c, "SUNRISE");
             case 115 -> Atmosphere.setCommandMode(5);
             case 175 -> capture(c, "MIDNIGHT");
@@ -106,7 +121,7 @@ public final class VisualsSmoke implements ClientModInitializer {
             case 340 -> {
                 require(!DashSkyRenderer.skyRenderedThisFrame(), "Expected vanilla sky");
                 done = true;
-                System.out.println("VISUALS SUCCESS modules=24 frames=" + frames);
+                System.out.println("VISUALS SUCCESS modules=29 frames=" + frames);
                 c.stop();
             }
         }
@@ -123,8 +138,8 @@ public final class VisualsSmoke implements ClientModInitializer {
         var registry = DashClientClient.dashboardModules();
         var groups = registry.stream().collect(Collectors.groupingBy(m -> m.category(),
                 Collectors.mapping(m -> m.id(), Collectors.toSet())));
-        require(registry.size() == 24 && groups.equals(CATALOG), "Wrong module set " + groups);
-        require(DashHudLayout.Widget.values().length == 8, "Wrong HUD widgets");
+        require(registry.size() == 29 && groups.equals(CATALOG), "Wrong module set " + groups);
+        require(DashHudLayout.Widget.values().length == 9, "Wrong HUD widgets");
         require(DashConfigSession.root().getFileName().toString().equals("dash-visuals"), "Shared configuration");
         if (java.nio.file.Files.exists(c.gameDirectory.toPath().resolve("config/full-client-sentinel"))) {
             require(HudSettings.profile().scale() == .75F && HudSettings.profile().opacity() == 1.0F,

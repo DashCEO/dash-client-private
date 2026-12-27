@@ -23,5 +23,10 @@
   "key.dash-visuals.module.totem_counter": "DashVisuals · Лічильник тотемів",
   "key.dash-visuals.module.potion_hud": "DashVisuals · Ефекти зілля",
   "key.dash-visuals.module.armor_hud": "DashVisuals · Стан броні",
-  "key.dash-visuals.module.hit_feedback": "DashVisuals · Останній удар"
+  "key.dash-visuals.module.hit_feedback": "DashVisuals · Останній удар",
+  "key.dash-visuals.zoom": "DashVisuals · Наближення",
+  "key.dash-visuals.freelook": "DashVisuals · Вільний огляд",
+  "key.dash-visuals.module.tnt_timer": "DashVisuals · Таймер TNT",
+  "key.dash-visuals.module.fthelper": "DashVisuals · FT Helper",
+  "key.dash-visuals.module.radiusvisualizer": "DashVisuals · Radius"
 }

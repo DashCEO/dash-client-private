@@ -23,5 +23,10 @@
   "key.dash-visuals.module.totem_counter": "DashVisuals · Totem Counter",
   "key.dash-visuals.module.potion_hud": "DashVisuals · Potion HUD",
   "key.dash-visuals.module.armor_hud": "DashVisuals · Armor HUD",
-  "key.dash-visuals.module.hit_feedback": "DashVisuals · Hit Feedback"
+  "key.dash-visuals.module.hit_feedback": "DashVisuals · Hit Feedback",
+  "key.dash-visuals.zoom": "DashVisuals · Zoom",
+  "key.dash-visuals.freelook": "DashVisuals · Freelook",
+  "key.dash-visuals.module.tnt_timer": "DashVisuals · TNT Timer",
+  "key.dash-visuals.module.fthelper": "DashVisuals · FT Helper",
+  "key.dash-visuals.module.radiusvisualizer": "DashVisuals · Radius"
 }

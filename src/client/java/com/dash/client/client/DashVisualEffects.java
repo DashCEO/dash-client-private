@@ -1,6 +1,7 @@
 package com.dash.client.client;
 
 import com.dash.client.DashClient;
+import com.dash.client.client.render.DashGraphicsSettings;
 import com.dash.client.client.render.threed.DashFramebuffer;
 import com.dash.client.client.render.threed.DashGlState;
 import com.dash.client.client.render.threed.DashShader;
@@ -14,6 +15,9 @@ import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.material.FogType;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import org.joml.Matrix4f;
@@ -23,7 +27,7 @@ import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWVidMode;
 import org.lwjgl.opengl.GL33C;
 
-/** World-stage adapters for the supplied jump-circle and motion-blur shader programs. */
+/** World-space visual passes sharing the same camera sample, snapshot, samplers and GL scope. */
 public final class DashVisualEffects {
     private static final String SHADERS = "/assets/dash-client/shaders/ported/";
     private static final DashFramebuffer snapshot = new DashFramebuffer("Dash visual scene snapshot", false);
@@ -38,6 +42,13 @@ public final class DashVisualEffects {
     private static DashShader circleShader;
     private static DashShader waveShader;
     private static DashShader blurShader;
+    private static DashShader wetShader;
+    private static boolean wetFailed;
+    private static boolean wetThisFrame;
+    private static boolean wetRendered;
+    private static float sunAngle;
+    private static float skyExposure, rain, wetTime;
+    private static final Vector3f surfaceOrigin = new Vector3f();
     private static ClientLevel level;
     private static int vao;
     private static int linearSampler;
@@ -63,16 +74,23 @@ public final class DashVisualEffects {
         ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloader(DashClient.id("ported_visual_effects"),
                 (ResourceManagerReloadListener) resources -> reload = true);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            com.dash.client.client.render.PackWorldOverlays.close();
             if (DashRenderManager.ownsCurrentContext(client)) close();
             else resetHistory();
         });
     }
 
-    public static void beginFrame(ClientLevel currentLevel, Camera camera, Matrix4fc modelView, Matrix4fc proj) {
+    public static void beginFrame(ClientLevel currentLevel, Camera camera, Matrix4fc modelView, Matrix4fc proj,
+                                  float partialTick) {
         Minecraft client = Minecraft.getInstance();
         frameReady = false;
+        wetRendered = false;
+        wetThisFrame = Atmosphere.wetWorld() && currentLevel != null && camera != null
+                && camera.isInitialized() && !SaveMode.isPaused()
+                && currentLevel.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD
+                && camera.getFluidInCamera() == FogType.NONE;
         if (currentLevel == null || camera == null || !camera.isInitialized() || SaveMode.isPaused()
-                || (!JumpCircles.isEnabled() && !MotionBlur.isEnabled())
+                || (!wetThisFrame && !JumpCircles.isEnabled() && !MotionBlur.isEnabled())
                 || !(RenderSystem.getDevice() instanceof GlDevice)) {
             if (currentLevel == null || SaveMode.isPaused()) level = null;
             resetHistory();
@@ -89,6 +107,14 @@ public final class DashVisualEffects {
         long elapsed = now - lastFrame;
         lastFrame = now;
         var eye = camera.position();
+        if (wetThisFrame) {
+            sunAngle = (float) Math.PI;
+            // Keep sub-block precision near the world border. Wet noise has a 256-block period.
+            surfaceOrigin.set((float) (eye.x % 256), (float) (eye.y % 256), (float) (eye.z % 256));
+            skyExposure = currentLevel.getBrightness(LightLayer.SKY, camera.blockPosition()) / 15F;
+            rain = currentLevel.getRainLevel(partialTick);
+            wetTime = ((currentLevel.getGameTime() & 8191L) + partialTick) * .05F;
+        }
         previousView.set(view);
         previousProjection.set(projection);
         previousPosition.set(position);
@@ -137,7 +163,8 @@ public final class DashVisualEffects {
         for (int i = JumpCircles.ACTIVE.size() - 1; i >= 0; i--) {
             if (JumpCircles.ACTIVE.get(i).expired(now)) JumpCircles.ACTIVE.remove(i);
         }
-        if (JumpCircles.ACTIVE.isEmpty() && !blurThisFrame) return;
+        boolean wet = wetThisFrame && !wetFailed && Atmosphere.wetWorld();
+        if (JumpCircles.ACTIVE.isEmpty() && !blurThisFrame && !wet) return;
 
         try (var ignored = DashGlState.capture()) {
             allocate();
@@ -149,6 +176,14 @@ public final class DashVisualEffects {
             GL33C.glDisable(GL33C.GL_STENCIL_TEST);
             GL33C.glDisable(GL33C.GL_FRAMEBUFFER_SRGB);
             GL33C.glBlendEquationSeparate(GL33C.GL_FUNC_ADD, GL33C.GL_FUNC_ADD);
+            if (wet) {
+                try {
+                    drawWetWorld(device, color, depth);
+                } catch (RuntimeException error) {
+                    wetFailed = true;
+                    DashClient.LOGGER.error("Wet World disabled until resource reload", error);
+                }
+            }
             if (JumpCircles.isEnabled() && !JumpCircles.ACTIVE.isEmpty()) {
                 int mainFbo = color.getFbo(device.directStateAccess(), target.getDepthTexture());
                 GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, mainFbo);
@@ -211,17 +246,53 @@ public final class DashVisualEffects {
         }
     }
 
-    private static void drawBlur(GlDevice device, GlTextureView color, GlTexture depth) {
-        if (blurShader == null) blurShader = DashShader.load(SHADERS + "fullscreen.vert", SHADERS + "motion_blur.frag");
+    /** Port of the supplied WetWorldPipeline. The depth attachment remains read-only:
+     *  a color-only draw FBO lets us sample it without allocating or copying a second depth texture. */
+    private static void drawWetWorld(GlDevice device, GlTextureView color, GlTexture depth) {
+        if (!projection.isFinite() || !view.isFinite() || Math.abs(projection.determinant()) < 1e-9F) return;
+        if (wetShader == null) wetShader = DashShader.load(SHADERS + "wet_world.vsh", SHADERS + "wet_world.fsh");
+        beginScenePass(device, color, depth, wetShader);
+        matrix(wetShader, "uProjection", projection);
+        matrix(wetShader, "uInvProjection", inverse.set(projection).invert());
+        matrix(wetShader, "uViewRot", inverse.set(view).invert());
+        GL33C.glUniform1i(wetShader.uniform("Sampler0"), 0);
+        GL33C.glUniform1i(wetShader.uniform("Sampler1"), 1);
+        GL33C.glUniform4f(wetShader.uniform("uCameraPos"), surfaceOrigin.x, surfaceOrigin.y,
+                surfaceOrigin.z, skyExposure);
+        GL33C.glUniform2f(wetShader.uniform("uScreen"), frameWidth, frameHeight);
+        float quality = DashGraphicsSettings.current().geometryQuality().ordinal();
+        if ((long) frameWidth * frameHeight > 2_100_000) quality = Math.min(quality, 1F);
+        float fogEnd = Math.clamp(Minecraft.getInstance().options.getEffectiveRenderDistance() * 16F, 16F, 64F);
+        float dawn = Atmosphere.sunriseWeight(), night = Atmosphere.midnightWeight();
+        float angle = sunAngle;
+        GL33C.glUniform4f(wetShader.uniform("uSky"), -(float) Math.sin(angle), (float) Math.cos(angle), dawn, night);
+        GL33C.glUniform4f(wetShader.uniform("uParams"), .70F, .24F, wetTime, fogEnd);
+        GL33C.glUniform2f(wetShader.uniform("uQualityParams"), quality, rain);
+        GL33C.glDrawArrays(GL33C.GL_TRIANGLES, 0, 6);
+        wetRendered = true;
+    }
+
+    static boolean wetRenderedThisFrame() { return wetRendered; }
+
+    public static void captureSun(float radians) {
+        if (wetThisFrame && Float.isFinite(radians)) sunAngle = radians;
+    }
+
+    private static void beginScenePass(GlDevice device, GlTextureView color, GlTexture depth, DashShader shader) {
         copyScene(device, color);
         // Sampling the main depth texture requires a color-only draw alias.
         GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, color.getFbo(device.directStateAccess(), null));
         GlStateManager._viewport(0, 0, frameWidth, frameHeight);
         GlStateManager._disableDepthTest();
         GlStateManager._disableBlend();
-        blurShader.bind();
+        shader.bind();
         bindTexture(0, snapshot.colorTextureId(), linearSampler);
         bindTexture(1, depth.glId(), nearestSampler);
+    }
+
+    private static void drawBlur(GlDevice device, GlTextureView color, GlTexture depth) {
+        if (blurShader == null) blurShader = DashShader.load(SHADERS + "fullscreen.vert", SHADERS + "motion_blur.frag");
+        beginScenePass(device, color, depth, blurShader);
         GL33C.glUniform1i(blurShader.uniform("MainSampler"), 0);
         GL33C.glUniform1i(blurShader.uniform("MainDepthSampler"), 1);
         matrix(blurShader, "MvInverse", inverse.set(view).invert());
@@ -300,6 +371,9 @@ public final class DashVisualEffects {
         if (circleShader != null) circleShader.close();
         if (waveShader != null) waveShader.close();
         if (blurShader != null) blurShader.close();
+        if (wetShader != null) wetShader.close();
+        wetShader = null;
+        wetFailed = false;
         circleShader = waveShader = blurShader = null;
         if (vao != 0) GL33C.glDeleteVertexArrays(vao);
         if (linearSampler != 0) GL33C.glDeleteSamplers(linearSampler);

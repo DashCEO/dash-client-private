@@ -23,11 +23,6 @@ abstract class PortVisualEffectsMixin {
     private void dash$beginVisualFrame(GraphicsResourceAllocator allocator, DeltaTracker ticks, boolean outline,
                                       Camera camera, Matrix4f view, Matrix4f projection, Matrix4f cullProjection,
                                       GpuBufferSlice fog, Vector4f background, boolean skyAllowed, CallbackInfo ci) {
-        DashVisualEffects.beginFrame(level, camera, view, projection);
-    }
-
-    @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void dash$drawVisualFrame(CallbackInfo ci) {
-        DashVisualEffects.renderFrame();
+        DashVisualEffects.beginFrame(level, camera, view, projection, ticks.getGameTimeDeltaPartialTick(false));
     }
 }

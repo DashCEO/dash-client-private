@@ -1,5 +1,6 @@
 #include "dash/Core.h"
 #include "dash/WindowsPath.h"
+#include "GraphicsIndex.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1073,7 +1074,7 @@ void validateDependencies(const Json& metadata, const std::string& id, const Rel
 }
 } // namespace
 
-std::string Core::inspectJar(const fs::path& path, const std::string& expectedModId, const std::string& expectedVersion, const Release* release) {
+static Json readFabricMetadata(const fs::path& path) {
     noReparse(path);
     FILE* input = nullptr;
     if (_wfopen_s(&input, winpath::io(path).c_str(), L"rb") != 0 || !input) throw CoreError("Cannot read JAR.");
@@ -1099,27 +1100,32 @@ std::string Core::inspectJar(const fs::path& path, const std::string& expectedMo
         std::string bytes(static_cast<const char*>(data), count);
         mz_free(data);
         auto metadata = parseJson(bytes, 64 * 1024);
-        if (textField(metadata, "id", 100) != expectedModId) throw CoreError("JAR module ID does not match the signed artifact.");
-        std::string version = textField(metadata, "version", 100);
-        if (!expectedVersion.empty() && version != expectedVersion) throw CoreError("JAR version does not match the signed release.");
-        if (release && (expectedModId == "dash-client" || expectedModId == "dash-visuals")) {
-            if (expectedModId != roleModId("runtime", *release))
-                throw CoreError("Unexpected Fabric product ID.");
-            const bool visuals = metadata.contains("custom") && metadata["custom"].is_object()
-                && metadata["custom"].contains("dash:edition");
-            if ((visuals && metadata["custom"]["dash:edition"] != "visuals") ||
-                visuals != (release->edition == Edition::Visuals))
-                throw CoreError("Fabric edition does not match the signed manifest.");
-        }
-        if (release) validateDependencies(metadata, expectedModId, *release);
         mz_zip_reader_end(&archive);
         fclose(input);
-        return version;
+        return metadata;
     } catch (...) {
         mz_zip_reader_end(&archive);
         fclose(input);
         throw;
     }
+}
+
+std::string Core::inspectJar(const fs::path& path, const std::string& expectedModId, const std::string& expectedVersion, const Release* release) {
+    auto metadata = readFabricMetadata(path);
+    if (textField(metadata, "id", 100) != expectedModId) throw CoreError("JAR module ID does not match the signed artifact.");
+    std::string version = textField(metadata, "version", 100);
+    if (!expectedVersion.empty() && version != expectedVersion) throw CoreError("JAR version does not match the signed release.");
+    if (release && (expectedModId == "dash-client" || expectedModId == "dash-visuals")) {
+        if (expectedModId != roleModId("runtime", *release))
+            throw CoreError("Unexpected Fabric product ID.");
+        const bool visuals = metadata.contains("custom") && metadata["custom"].is_object()
+            && metadata["custom"].contains("dash:edition");
+        if ((visuals && metadata["custom"]["dash:edition"] != "visuals") ||
+            visuals != (release->edition == Edition::Visuals))
+            throw CoreError("Fabric edition does not match the signed manifest.");
+    }
+    if (release) validateDependencies(metadata, expectedModId, *release);
+    return version;
 }
 
 fs::path Core::fetchArtifact(const Artifact& artifact) {
@@ -1488,8 +1494,154 @@ void Core::ensureControl(const fs::path& selected) {
     publishControl(record, instance);
 }
 
+namespace {
+struct GraphicsFile {
+    Artifact asset;
+    std::string version;
+};
+
+const GraphicsFile& graphicsFile(const std::string& id) {
+    static const auto catalog = [] {
+        std::vector<GraphicsFile> entries;
+        for (const auto& row : parseJson(graphics::Catalog)) {
+            Artifact a;
+            a.role = textField(row, "id", 32);
+            a.file = textField(row, "file", 150);
+            a.url = textField(row, "url", 1024);
+            a.sha256 = textField(row, "sha256", 64);
+            a.size = integerField(row, "size", ArtifactLimit);
+            static const std::regex name(R"([a-zA-Z0-9][a-zA-Z0-9_.+-]*\.(jar|zip))");
+            if (!a.size || !validHash(a.sha256) || !std::regex_match(a.file, name) ||
+                    !a.url.starts_with("https://cdn.modrinth.com/data/"))
+                throw CoreError("Invalid graphics catalog.");
+            entries.push_back({a, textField(row, "version", 96)});
+        }
+        return entries;
+    }();
+    for (const auto& file : catalog) if (file.asset.role == id) return file;
+    throw CoreError("Missing graphics component.");
+}
+
+struct RenderMods {
+    std::string iris, sodium;
+    bool conflict = false;
+
+    void inspect(const fs::path& file) {
+        auto metadata = readFabricMetadata(file);
+        auto id = textField(metadata, "id", 100);
+        if (id == "iris" || id == "sodium") {
+            auto& found = id == "iris" ? iris : sodium;
+            if (!found.empty()) conflict = true;
+            found = textField(metadata, "version", 100);
+        } else if (id == "vulkanmod" || id == "optifabric" || id == "canvas" ||
+                id == "embeddium" || id == "colormatic" || id == "immersive_portals" || id == "batchedentityrendering") {
+            conflict = true;
+        }
+        // A bundle can already provide a graphics mod via Fabric's provides list.
+        if (auto it = metadata.find("provides"); it != metadata.end() && it->is_array())
+            for (const auto& item : *it) if (item == "iris" || item == "sodium") conflict = true;
+    }
+};
+
+RenderMods renderMods(const fs::path& mods) {
+    RenderMods result;
+    if (!winpath::exists(mods)) return result;
+    for (const auto& entry : fs::directory_iterator(winpath::io(mods))) {
+        auto name = entry.path().filename().native();
+        if (name.empty() || name.front() == L'.' || !name.ends_with(L".jar") || !entry.is_regular_file()) continue;
+        auto attributes = GetFileAttributesW(entry.path().c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) winError("Cannot inspect renderer");
+        if (attributes & FILE_ATTRIBUTE_HIDDEN) continue;
+        // An unrecognised or malformed archive is not permission to install a competing renderer.
+        try {
+            result.inspect(ownedPath(mods, name));
+        } catch (const CoreError&) {
+            result.conflict = true;
+        }
+        if (result.conflict) break;
+    }
+    return result;
+}
+} // namespace
+
+GraphicsPlan Core::prepareGraphics(const fs::path& selected, bool isolated) {
+    checkCancelled();
+    Lock lock(paths_.root);
+    // Iris reads shaderpacks/ and its own preferences from gameDir. Fabric reads
+    // mods from the active edition only, even when both products share gameDir.
+    const auto instance = productDirectory(selected, paths_.edition);
+    const auto game = paths_.edition == Edition::Visuals ? instance.parent_path() : instance;
+    Lock instanceLock(game);
+    std::optional<Lock> privateLock;
+    if (paths_.edition == Edition::Visuals) privateLock.emplace(instance);
+    auto mods = ownedPath(instance, L"mods");
+    auto existing = renderMods(mods);
+    const auto& iris = graphicsFile("iris");
+    const auto& sodium = graphicsFile("sodium");
+    const auto& shader = graphicsFile("shaderpack");
+    auto skip = [this](const std::string& reason) {
+        report("runtime", reason);
+        return GraphicsPlan{};
+    };
+    // Use installed mods by their Fabric identity. Never rename, replace or duplicate them.
+    if (existing.conflict || (!existing.iris.empty() && existing.iris != iris.version)
+            || (!existing.sodium.empty() && existing.sodium != sodium.version &&
+                existing.sodium != "0.8.15+mc1.21.11"))
+        return skip("Збережено наявний графічний рушій. Автоматичне встановлення Iris пропущено.");
+
+    const bool needIris = existing.iris.empty();
+    const bool needSodium = existing.sodium.empty();
+    const auto irisPath = ownedPath(mods, wide(iris.asset.file));
+    const auto sodiumPath = ownedPath(mods, wide(sodium.asset.file));
+    const auto packPath = ownedPath(game, fs::path(L"shaderpacks") / wide(shader.asset.file));
+    const auto config = ownedPath(game, L"config/iris.properties");
+    if ((needIris && winpath::exists(irisPath)) || (needSodium && winpath::exists(sodiumPath)))
+        return skip("Файли з такими іменами вже існують. Ігровий профіль не змінено.");
+    // User choices belong to Iris. If they switched packs or disabled shaders, keep loading
+    // the renderer for its settings/key bindings without reinstalling the default pack.
+    const bool useDefault = !winpath::exists(config) ||
+        readBounded(config, 64 * 1024).find(shader.asset.file) != std::string::npos;
+    const bool packPresent = winpath::exists(packPath);
+    if (useDefault && packPresent && (!winpath::is_regular_file(packPath) ||
+            winpath::file_size(packPath) != shader.asset.size || sha256File(packPath) != shader.asset.sha256))
+        throw CoreError("Контрольна сума Complementary Reimagined не збігається. Перемістіть змінений ZIP із shaderpacks і повторіть запуск.");
+
+    report("runtime", "Перевіряю Iris, Sodium і Complementary Reimagined від Complementary Development.");
+    auto obtain = [this](const GraphicsFile& spec) {
+        auto local = fetchArtifact(spec.asset);
+        if (spec.asset.role != "shaderpack") inspectJar(local, spec.asset.role, spec.version);
+        return local;
+    };
+    // Stage and verify *all* files before exposing any of them to the game.
+    fs::path irisFile, sodiumFile, shaderFile;
+    if (useDefault && !packPresent) shaderFile = obtain(shader);
+    if (needSodium) sodiumFile = obtain(sodium);
+    if (needIris) irisFile = obtain(iris);
+    checkCancelled();
+    auto current = renderMods(mods);
+    if (current.conflict || current.iris != existing.iris || current.sodium != existing.sodium)
+        throw CoreError("Склад графічних модів змінився під час завантаження.");
+    if (useDefault && !packPresent) atomicCopy(shaderFile, packPath, shader.asset.sha256, shader.asset.size, false);
+    if (isolated) return {needIris, needSodium, true};
+
+    // Manual launchers cannot receive Fabric's session list. Only add missing official files.
+    bool createdSodium = false;
+    try {
+        if (needSodium) {
+            atomicCopy(sodiumFile, sodiumPath, sodium.asset.sha256, sodium.asset.size, false);
+            createdSodium = true;
+        }
+        if (needIris) atomicCopy(irisFile, irisPath, iris.asset.sha256, iris.asset.size, false);
+    } catch (...) {
+        if (createdSodium) checkedDelete(sodiumPath, sodium.asset.sha256);
+        throw;
+    }
+    return {false, false, true};
+}
+
 struct FabricSessionFiles::State {
     WinHandle runtime, list, directory;
+    WinHandle iris, sodium;
     fs::path folder;
     std::string listHash;
 
@@ -1516,7 +1668,7 @@ FabricSessionFiles::FabricSessionFiles() : state_(std::make_unique<State>()) {}
 FabricSessionFiles::~FabricSessionFiles() = default;
 
 std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& selected,
-        const Release& input, const std::string& sessionId) {
+        const Release& input, const std::string& sessionId, GraphicsPlan graphicsPlan) {
     if (!runtime_security::hexString(sessionId, 32)) throw CoreError("Invalid Fabric session identifier.");
     checkCancelled();
     Lock lock(paths_.root);
@@ -1563,6 +1715,25 @@ std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& s
         if (name.find_first_of(L"\n\r") != std::wstring::npos)
             throw CoreError("Invalid line break in a mod path.");
         body += utf8(path.native()) + "\n";
+    }
+    if (graphicsPlan.prepared && (graphicsPlan.addIris || graphicsPlan.addSodium)) {
+        auto current = renderMods(mods);
+        if (current.conflict || graphicsPlan.addIris != current.iris.empty()
+                || graphicsPlan.addSodium != current.sodium.empty())
+            throw CoreError("Перелік графічних модів змінився. Повторіть запуск.");
+        auto append = [&](const std::string& id, WinHandle& handle) {
+            const auto& spec = graphicsFile(id).asset;
+            auto path = ownedPath(paths_.cache, fs::path(wide(spec.sha256)) / wide(spec.file));
+            handle.value = CreateFileW(winpath::io(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (handle.value == INVALID_HANDLE_VALUE || winpath::file_size(path) != spec.size
+                    || hashHandle(handle.value) != spec.sha256)
+                throw CoreError("Файл Iris або Sodium у кеші змінився. Повторіть перевірку.");
+            verifyHandlePath(handle.value, path);
+            body += utf8(path.native()) + "\n";
+        };
+        if (graphicsPlan.addSodium) append("sodium", state.sodium);
+        if (graphicsPlan.addIris) append("iris", state.iris);
     }
     if (body.size() > 4 * 1024 * 1024) throw CoreError("Fabric mod list is too large.");
     PrivateMailbox mailbox(instance);

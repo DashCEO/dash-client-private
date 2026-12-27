@@ -28,6 +28,11 @@ final class DashModuleBindings {
         for (var module : DashClientClient.dashboardModules()) {
             String id = module.id();
             if (BY_MODULE.containsKey(id)) continue;
+            if (id.equals("Freelook") || id.equals("Zoom")) {
+                String held = "key.dash-visuals." + id.toLowerCase(Locale.ROOT);
+                BY_MODULE.put(id, java.util.Objects.requireNonNull(KeyMapping.get(held), held));
+                continue;
+            }
             String name = "key.dash-visuals.module." + id.toLowerCase(Locale.ROOT)
                     .replaceAll("[^a-z0-9]+", "_").replaceAll("^_|_$", "");
             KeyMapping key = KeyMapping.get(name);

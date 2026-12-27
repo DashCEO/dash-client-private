@@ -23,5 +23,10 @@
   "key.dash-visuals.module.totem_counter": "DashVisuals · Счётчик тотемов",
   "key.dash-visuals.module.potion_hud": "DashVisuals · Эффекты зелий",
   "key.dash-visuals.module.armor_hud": "DashVisuals · Состояние брони",
-  "key.dash-visuals.module.hit_feedback": "DashVisuals · Последний удар"
+  "key.dash-visuals.module.hit_feedback": "DashVisuals · Последний удар",
+  "key.dash-visuals.zoom": "DashVisuals · Приближение",
+  "key.dash-visuals.freelook": "DashVisuals · Свободный обзор",
+  "key.dash-visuals.module.tnt_timer": "DashVisuals · Таймер TNT",
+  "key.dash-visuals.module.fthelper": "DashVisuals · FT Helper",
+  "key.dash-visuals.module.radiusvisualizer": "DashVisuals · Radius"
 }

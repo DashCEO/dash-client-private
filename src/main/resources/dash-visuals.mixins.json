@@ -39,7 +39,15 @@
     "NoRenderFogColorMixin",
     "NoRenderLightTextureMixin",
     "PortVisualEffectsMixin",
-    "JumpCirclePlayerMixin"
+    "JumpCirclePlayerMixin",
+    "ZoomRendererMixin",
+    "ZoomMouseMixin",
+    "FreelookCameraMixin",
+    "FreelookMouseMixin",
+    "FreelookRendererMixin",
+    "IrisCelestialMixin",
+    "IrisDaylightMixin",
+    "GameRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

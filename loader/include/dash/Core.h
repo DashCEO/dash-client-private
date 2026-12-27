@@ -27,6 +27,13 @@ public:
 
 enum class Edition { Client, Visuals };
 
+// Only built-in, pinned dependencies can be added to an isolated Fabric session.
+struct GraphicsPlan {
+    bool addIris = false;
+    bool addSodium = false;
+    bool prepared = false;
+};
+
 struct AppPaths {
     fs::path root;
     fs::path downloads;
@@ -201,8 +208,9 @@ public:
     InstalledRuntime verifyInstalled(const fs::path& instanceDir) const;
     InstalledRuntime rollback(const fs::path& instanceDir, bool gameRunning);
     void ensureControl(const fs::path& instanceDir);
+    GraphicsPlan prepareGraphics(const fs::path& instanceDir, bool isolated);
     std::unique_ptr<FabricSessionFiles> prepareFabricSession(const fs::path& instanceDir,
-        const Release& release, const std::string& sessionId);
+        const Release& release, const std::string& sessionId, GraphicsPlan graphics = {});
     std::vector<RuntimeActionResult> processRuntimeRequests();
     bool isUninstalled(const fs::path& instanceDir) const;
     void checkInstallIntent(const fs::path& instanceDir, bool explicitReinstall) const;

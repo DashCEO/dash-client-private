@@ -2,6 +2,7 @@ package com.dash.client.client.mixin;
 
 import com.dash.client.client.Atmosphere;
 import com.dash.client.client.CosmicSky;
+import com.dash.client.client.render.sky.DashSkyRenderer;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
@@ -21,7 +22,9 @@ abstract class CosmicCloudMixin {
                                         long gameTime, float partialTick, int color, float height,
                                         Operation<Void> original) {
         var level = Minecraft.getInstance().level;
-        if (!CosmicSky.isActive(level)) {
+        if (DashSkyRenderer.shaderPackActive()) {
+            original.call(renderer, graph, cloudStatus, cameraPosition, gameTime, partialTick, color, height);
+        } else if (!CosmicSky.isActive(level)) {
             original.call(renderer, graph, cloudStatus, cameraPosition, gameTime, partialTick,
                     Atmosphere.cloudColor(level, color), height);
         }

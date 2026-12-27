@@ -126,6 +126,10 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Target ESP", TargetEsp::clear);
         PauseManager.step("Jump Circles", JumpCircles::reset);
         PauseManager.step("Motion Blur", MotionBlur::reset);
+        PauseManager.step("Freelook", Freelook::reset);
+        PauseManager.step("Zoom", Zoom::reset);
+        PauseManager.step("FT Helper", com.dash.client.client.helper.FTHelper::pause);
+        PauseManager.step("TNT Timer", TntTimer::reset);
         pendingHits.clear();
         PauseManager.step("Hit Feedback", ManualHitFeedback::clear);
         PauseManager.step("Night Vision", () -> tickNightVision(client));
@@ -171,6 +175,7 @@ public class DashClientClient implements ClientModInitializer {
                         };
                         case COSMETICS -> "Cosmetics";
                         case HUD -> "HUD";
+                        case FT_HELPER -> "FT Helper";
                     };
                     choices.add(new DashboardModule(id, category, module::displayName, module.enabledState(),
                             module.activate(), module.configure()));
@@ -193,6 +198,7 @@ public class DashClientClient implements ClientModInitializer {
             case POTIONS -> potionHudEnabled;
             case TARGET -> targetHudEnabled;
             case TOTEMS -> totemCounterEnabled;
+            case HELPER -> com.dash.client.client.helper.HelperConfig.get().hud();
             case HIT_FEEDBACK -> HudSettings.hitFeedback();
         };
     }
@@ -206,6 +212,7 @@ public class DashClientClient implements ClientModInitializer {
             case POTIONS -> potionHudEnabled = enabled;
             case TARGET -> targetHudEnabled = enabled;
             case TOTEMS -> totemCounterEnabled = enabled;
+            case HELPER -> com.dash.client.client.helper.HelperConfig.set("hud", enabled);
             case HIT_FEEDBACK -> {
                 if (HudSettings.hitFeedback() != enabled) HudSettings.toggleHitFeedback();
             }
@@ -240,6 +247,11 @@ public class DashClientClient implements ClientModInitializer {
         Atmosphere.initialize();
         Atmosphere.registerCommands();
         TargetEsp.load();
+        com.dash.client.client.helper.FTHelper.register();
+        TntTimer.register();
+        RadiusVisualizer.register();
+        Freelook.register();
+        Zoom.register();
         JumpCircles.register();
         MotionBlur.register();
         Wings.register();
@@ -247,6 +259,9 @@ public class DashClientClient implements ClientModInitializer {
         DashHudLayout.load();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> NoRender.finishSaving());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            Freelook.reset();
+            Zoom.reset();
+            TntTimer.reset();
             NoRender.clearView();
             ManualHitFeedback.clear();
             TargetEsp.clear();
@@ -366,6 +381,7 @@ public class DashClientClient implements ClientModInitializer {
                     }
 
                     drawHud(graphics, client, showActiveStatus);
+            HelperHUD.render(graphics, client);
                 }
         );
         com.dash.client.client.runtime.LoaderRuntimeBridge.register();
@@ -718,7 +734,7 @@ public class DashClientClient implements ClientModInitializer {
             }
 
             String displayName() {
-                return text(ukrainian, russian, label);
+                return label.equals("RadiusVisualizer") ? "Radius" : text(ukrainian, russian, label);
             }
             boolean isEnabled() {
                 return enabledState.getAsBoolean();
@@ -750,12 +766,19 @@ public class DashClientClient implements ClientModInitializer {
                             () -> hitParticlesEnabled, () -> hitParticlesEnabled = !hitParticlesEnabled),
                     new Module("Night Vision", "Нічне бачення", "Ночное зрение",
                             () -> nightVisionEnabled, () -> nightVisionEnabled = !nightVisionEnabled),
-                    new Module("Background Blur", "Розмиття фону", "Размытие фона", HudSettings::blur, HudSettings::toggleBlur)),
-            COSMETICS(
+                    new Module("Background Blur", "Розмиття фону", "Размытие фона", HudSettings::blur, HudSettings::toggleBlur),
+                    new Module("Zoom", "Наближення", "Приближение", Zoom::isEnabled, Zoom::toggle),
+                    new Module("Freelook", "Вільний огляд", "Свободный обзор", Freelook::isEnabled, Freelook::toggle)),
+        COSMETICS(
                     new Module("China Hat", "Конусний капелюх", "Коническая шляпа", ChinaHat::isEnabled, ChinaHat::toggle),
                     new Module("Wings", "Крила", "Крылья", Wings::isEnabled, Wings::toggle),
                     new Module("Goth Skin", "Готичний скін", "Готический скин", GothSkin::isEnabled, GothSkin::toggle)),
-            HUD(
+            FT_HELPER(
+                new Module("FTHelper", "FT Helper", "FT Helper", com.dash.client.client.helper.FTHelper::isEnabled,
+                        com.dash.client.client.helper.FTHelper::toggle),
+                new Module("RadiusVisualizer", "Radius", "Radius", RadiusVisualizer::isEnabled, RadiusVisualizer::toggle),
+                new Module("TNT Timer", "Таймер TNT", "Таймер TNT", TntTimer::isEnabled, TntTimer::toggle)),
+        HUD(
                     new Module("Watermark", "Логотип Dash", "Логотип Dash", () -> hudEnabled,
                             () -> DashHudLayout.toggle(Widget.WATERMARK), () -> {
                         Minecraft client = Minecraft.getInstance();

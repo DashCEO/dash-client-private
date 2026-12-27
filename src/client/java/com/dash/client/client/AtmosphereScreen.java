@@ -54,8 +54,15 @@ final class AtmosphereScreen extends Screen {
                         top + 100 + i / 2 * 23, full ? contentWidth : half - 4));
             }
         }
+        int half = (contentWidth - 4) / 2;
+        String wet = "Wet World " + (Atmosphere.wetWorld()
+                ? text("• Увімк.", "• Вкл.", "• On") : text("• Вимк.", "• Выкл.", "• Off"));
+        addRenderableWidget(DashButton.create(Component.literal(wet), button -> {
+                    Atmosphere.setWetWorld(!Atmosphere.wetWorld());
+                    rebuildWidgets();
+                }).bounds(left + 12, top + panelHeight - 30, half, 20).build());
         addRenderableWidget(DashButton.create(Component.literal(text("Назад", "Назад", "Back")), button -> onClose())
-                .bounds(left + 12, top + panelHeight - 30, contentWidth, 20).build());
+                .bounds(left + 16 + half, top + panelHeight - 30, contentWidth - half - 4, 20).build());
     }
 
     @Override

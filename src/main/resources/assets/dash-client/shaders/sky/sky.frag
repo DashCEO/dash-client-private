@@ -20,7 +20,12 @@ uniform vec2 uDawnDirection;
 uniform vec4 uSkyPresets; // sunrise/night weights, sunrise/night colour saturation
 uniform vec3 uHazeStars;  // sunrise haze, night haze, night star intensity
 uniform float uLightning;
+uniform vec3 uBolt;
+uniform vec4 uBoltLines[22];
+uniform vec2 uBoltShape[22];
 uniform float uOpacity;
+uniform int uPackLayer;
+uniform vec3 uPackClouds; // sunrise and night colour strength, sunrise warmth
 
 const float PI = 3.14159265;
 // Lengths are in kilometres. These coefficients are spectral, per kilometre.
@@ -245,8 +250,82 @@ vec3 midnightSky(vec3 ray) {
     return rainySky(sky, 0.0, horizon);
 }
 
+// Project the existing world-space lightning path onto the sky. The near geometry
+// has already been depth-tested by the far-plane pass, including in shader packs.
+vec3 boltLight(vec3 ray) {
+    const float elevation = 0.47;
+    vec3 facing = vec3(uBolt.x * cos(elevation), sin(elevation), uBolt.y * cos(elevation));
+    vec3 side = vec3(uBolt.y, 0.0, -uBolt.x);
+    float depth = dot(ray, facing);
+    if (depth < 0.65) return vec3(0);
+    vec2 p = vec2(dot(ray, side), dot(ray, cross(facing, side))) / depth;
+    if (abs(p.y) > 0.40 || abs(p.x) > 0.75) return vec3(0);
+    vec2 bloom = (p - vec2(0.0, 0.07)) / vec2(0.36, 0.17);
+    vec3 light = vec3(0.07, 0.10, 0.22) * max(0.0, 1.0 - dot(bloom,bloom));
+    float filament = 0.0;
+    float halo = 0.0;
+    for (int i = 0; i < 22; ++i) {
+        vec2 delta = uBoltLines[i].zw - uBoltLines[i].xy;
+        vec2 rel = p - uBoltLines[i].xy;
+        float along = clamp(dot(rel, delta) / max(dot(delta, delta), 1e-9), 0.0, 1.0);
+        float d = length(rel - delta * along) / uBoltShape[i].y;
+        filament = max(filament, (1.0 - smoothstep(0.4, 1.85, d)) * uBoltShape[i].x);
+        halo = max(halo, (1.0 - smoothstep(0.0, 6.5, d)) * uBoltShape[i].x);
+    }
+    return uBolt.z * (light + vec3(4.6, 5.5, 6.6) * filament + vec3(0.22, 0.49, 1.4) * halo);
+}
+
+// Iris already supplied sky radiance, cloud shapes, weather and celestial bodies.
+// Output only the incremental light and bounded extinction. Blending computes
+// out = dst * (1 - extinction) + light * (1 - dst), retaining the pack's highlights.
+vec4 packAtmosphere(vec3 ray) {
+    float altitude = max(0.0, ray.y);
+    float horizon = exp(-altitude * 5.0);
+    float clear = 1.0 - 0.72 * uRain;
+    float above = smoothstep(-0.10, 0.08, ray.y);
+    vec3 light = vec3(0.0);
+    float extinction = 0.0;
+    if (uSkyPresets.x > 0.0) {
+        // Broad, directional scatter only. The solar disc and shafts come from Iris.
+        float east = 0.5 + 0.5 * ray.x;
+        float veil = mix(0.44, 1.0, horizon) * (0.62 + 0.38 * east);
+        vec3 peach = mix(vec3(0.13, 0.036, 0.075), vec3(0.255, 0.105, 0.018),
+                east * (0.5 + 0.5 * uPackClouds.z));
+        light += uSkyPresets.x * clear * (peach * veil * uSkyPresets.z * (0.74 + 0.40 * uPackClouds.x)
+                + vec3(0.042, 0.031, 0.037) * horizon * uHazeStars.x);
+    }
+    if (uSkyPresets.y > 0.0) {
+        vec3 navy = mix(vec3(0.005, 0.010, 0.061), vec3(0.021, 0.038, 0.12), horizon);
+        light += uSkyPresets.y * clear * (navy * uSkyPresets.w * (0.77 + 0.45 * uPackClouds.y)
+                + vec3(0.011, 0.022, 0.06) * horizon * uHazeStars.y);
+        extinction += 0.036 * uSkyPresets.y * uSkyPresets.w;
+    }
+    if (uAtmosphere.y > 0.0) {
+        float band = sin(ray.x * 4.0 + sin(ray.z * 3.0) + ray.y * 5.0);
+        float nebula = pow(max(0.0, band), 5.0) * above;
+        light += uAtmosphere.y * clear * (vec3(0.038, 0.008, 0.085)
+                + vec3(0.095, 0.011, 0.107) * (nebula + horizon));
+    }
+    float stars = uSkyPresets.y * uHazeStars.z + uAtmosphere.y * 0.78;
+    if (stars > 0.0 && ray.y > 0.0 && uRain < 0.999) {
+        float sparkle = 1.0 - exp(-angularStars(ray) * 1.65);
+        light += vec3(0.54, 0.72, 1.0) * sparkle * stars * above * (1.0 - uRain);
+    }
+    light += uAtmosphere.z * clear * mix(vec3(0.082, 0.018, 0.099),
+            vec3(0.235, 0.067, 0.018), horizon * (0.66 - 0.34 * ray.x));
+    light += uAtmosphere.x * vec3(0.012, 0.024, 0.054);
+    extinction += uAtmosphere.x * 0.10;
+    light += vec3(0.38, 0.54, 0.81) * uLightning;
+    if (uBolt.z > 0.0) light += 1.0 - exp(-boltLight(ray));
+    return vec4(clamp(light, 0.0, 1.0), extinction);
+}
+
 void main() {
     vec3 ray = viewRay();
+    if (uPackLayer != 0) {
+        FragColor = packAtmosphere(ray);
+        return;
+    }
     float base = max(0.0, 1.0 - uSkyPresets.x - uSkyPresets.y);
     vec3 color = vec3(0.0);
     if (base > 0.00001) color += originalSky(ray) * base;
@@ -256,6 +335,7 @@ void main() {
         vec4 cloud = texture(uCloudTexture, vUv);
         color = cloud.rgb + color * (1.0 - cloud.a);
     }
+    if (uBolt.z > 0.0) color += boltLight(ray);
     // The scene target expects display-encoded RGB. Tonemap both light paths together.
     color = 1.0 - exp(-max(color, vec3(0.0)) * max(uExposure, 0.05));
     FragColor = vec4(pow(color, vec3(1.0 / 2.2)), uOpacity);
