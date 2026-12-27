@@ -18,7 +18,9 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 1. In a world, choose **Auto Warden → Teach** or enter `/ai teach Warden`. The aliases `/ai teach Auto warden` and `/ai teach AutoWarden` do the same thing. These commands and `/ai stop` stay on the client.
 2. The first recording uses Teach1. Later sessions ask whether to add examples to an existing style, resume its draft, or create another style. Opening the chooser stops an active Warden route. Cancelling does not start recording or resume the route.
 3. Walk and turn by hand. Show an open area, a corridor with walls on both sides, a jump onto a one-block rise, and a stop before a chest. Open the chest to confirm the approach. Taking items is optional. Passing by or trying a blocked chest does not teach an opening.
-4. Finish with `/ai stop` or switch off **Teach**. Select the saved style under **Movement style** before starting Auto Warden. Select **Manual** to restore the two sliders. Saving a style never starts a route.
+4. Finish with `/ai stop` or switch off **Teach**. The saved style is selected automatically under **Movement style**. Auto Warden remembers that choice across restarts until you save a different lesson or choose another style. Select **Manual** to restore the two sliders. Saving a style never starts a route.
+
+When upgrading from 1.0.49, a single unfinished Teach1 with no previous style preference is backed up as `Teach1.properties.bak`, saved and selected automatically. New interruptions stay as drafts. If a write fails, resume the draft and retry `/ai stop`. If only the selection failed, choose the saved style in the menu.
 
 Teach stores local per-situation averages and sample counts in `config/dash-warden-teach/TeachN.properties`. The short pre-click history exists only in memory. Styles contain no chat, raw key history or route coordinates. The ordinary coordinates setting for a manual chest list is separate. Movement style controls steering, turn easing, jump timing and braking within the navigator's existing limits. It cannot replay a path or make an unreachable chest reachable.
 

@@ -4,11 +4,13 @@ import static com.dash.client.client.DashLanguage.text;
 
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.Minecraft;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Util;
@@ -27,6 +29,8 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
     private static WardenSettings current = new WardenSettings(Mode.FULL, 5, "",
             WardenMotion.DEFAULT_MOVEMENT, WardenMotion.DEFAULT_CAMERA);
     private static CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
+    private static boolean selecting;
+    private static volatile boolean writeFailed;
 
     WardenSettings(Mode mode, int limit, String coordinates, int movementSmoothness, int cameraSmoothness) {
         this(mode, limit, coordinates, movementSmoothness, cameraSmoothness, 0);
@@ -88,8 +92,11 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
 
     static boolean setStyleId(int id) {
         if (id < 0 || (id != 0 && !WardenTeach.styleIds().contains(id))) return false;
-        return update(new WardenSettings(current.mode, current.limit, current.coordinates,
-                current.movementSmoothness, current.cameraSmoothness, id));
+        return update(current.withStyle(id));
+    }
+
+    private WardenSettings withStyle(int id) {
+        return new WardenSettings(mode, limit, coordinates, movementSmoothness, cameraSmoothness, id);
     }
 
     static String styleLabel() {
@@ -109,22 +116,26 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
     }
 
     static void capture(Properties values) {
-        values.setProperty("warden.mode", current.mode.name());
-        values.setProperty("warden.limit", Integer.toString(current.limit));
-        values.setProperty("warden.targets", current.coordinates);
-        values.setProperty("warden.movementSmoothness", Integer.toString(current.movementSmoothness));
-        values.setProperty("warden.cameraSmoothness", Integer.toString(current.cameraSmoothness));
-        values.setProperty("warden.styleId", Integer.toString(current.styleId));
+        current.writeTo(values);
+    }
+
+    private void writeTo(Properties values) {
+        values.setProperty("warden.mode", mode.name());
+        values.setProperty("warden.limit", Integer.toString(limit));
+        values.setProperty("warden.targets", coordinates);
+        values.setProperty("warden.movementSmoothness", Integer.toString(movementSmoothness));
+        values.setProperty("warden.cameraSmoothness", Integer.toString(cameraSmoothness));
+        values.setProperty("warden.styleId", Integer.toString(styleId));
     }
 
     static boolean apply(Properties values) {
-        try { return update(read(values)); }
+        try { return update(read(values, current.styleId)); }
         catch (IllegalArgumentException invalid) { return false; }
     }
 
-    private static WardenSettings read(Properties values) {
-        // Older settings and profiles imported without their local Teach data use the saved sliders.
-        int style = Integer.parseInt(values.getProperty("warden.styleId", "0"));
+    private static WardenSettings read(Properties values, int defaultStyle) {
+        // Profiles created before Teach have no say over a user's current choice.
+        int style = Integer.parseInt(values.getProperty("warden.styleId", Integer.toString(defaultStyle)));
         if (style > 0 && !WardenTeach.styleIds().contains(style)) style = 0;
         return new WardenSettings(Mode.valueOf(values.getProperty("warden.mode", current.mode.name())),
                 Integer.parseInt(values.getProperty("warden.limit", Integer.toString(current.limit))),
@@ -138,7 +149,11 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
 
     static void load() {
         flush();
-        try { current = read(InventoryBindSupport.load(file())); }
+        try {
+            Properties values = InventoryBindSupport.load(file());
+            current = read(values, 0);
+            if (!values.containsKey("warden.styleId")) WardenTeach.recoverFirstDraft();
+        }
         catch (IOException | IllegalArgumentException invalid) {
             LogUtils.getLogger().warn("Could not load Warden preferences", invalid);
         }
@@ -146,19 +161,43 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
 
     static void flush() { writes.join(); }
 
+    // Queue the preference before returning from /ai stop. Shutdown can drain
+    // both disk writes without waiting for the next Minecraft client tick.
+    static CompletableFuture<Void> selectAfterSave(int id, CompletableFuture<Void> saved) {
+        WardenSettings next = current.withStyle(id);
+        selecting = true;
+        var persisted = enqueue(next, CompletableFuture.allOf(writes, saved));
+        return persisted.whenCompleteAsync((ignored, failure) -> {
+            selecting = false;
+            if (failure == null) current = next;
+        }, Minecraft.getInstance());
+    }
+
     private static boolean update(WardenSettings next) {
-        if (next.equals(current)) return true;
+        if (selecting) return false;
+        if (next.equals(current) && !writeFailed) return true;
         if (SaveMode.isPaused()) return false;
         current = next;
+        enqueue(next, writes);
+        return true;
+    }
+
+    private static CompletableFuture<Void> enqueue(WardenSettings next, CompletableFuture<Void> ready) {
         Properties values = new Properties();
-        capture(values);
-        writes = writes.thenRunAsync(() -> {
-            try { InventoryBindSupport.save(file(), values, "Dash Client Auto Warden"); }
-            catch (IOException error) { LogUtils.getLogger().warn("Could not save Auto Warden settings", error); }
-        }, Util.ioPool()).exceptionally(error -> {
-            LogUtils.getLogger().warn("Could not queue Auto Warden settings", error);
+        next.writeTo(values);
+        var persisted = ready.thenRunAsync(() -> {
+            try {
+                DashConfigSession.checkWrite();
+                InventoryBindSupport.save(file(), values, "Dash Client Auto Warden");
+            } catch (IOException error) {
+                throw new UncheckedIOException(error);
+            }
+        }, Util.ioPool());
+        writes = persisted.handle((ignored, error) -> {
+            writeFailed = error != null;
+            if (error != null) LogUtils.getLogger().warn("Could not save Auto Warden settings", error);
             return null;
         });
-        return true;
+        return persisted;
     }
 }

@@ -36,7 +36,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private final long opened = System.nanoTime();
     private final List<ModuleRow> modules = new ArrayList<>(), results = new ArrayList<>();
     private List<DashModuleSettings.Control> controls = List.of();
-    private boolean waitingForTeachSave;
+    private int displayedWardenStyle = -1;
     private int controlsHeight;
     private float[] controlToggles = new float[0];
     private float blurToggle = -1;
@@ -121,7 +121,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     private void select(ModuleRow row) {
         selected = row;
-        waitingForTeachSave = row != null && row.module.id().equals("Auto Warden") && WardenTeach.saving();
+        displayedWardenStyle = row != null && row.module.id().equals("Auto Warden") && !WardenTeach.saving()
+                ? WardenSettings.current().styleId() : -1;
         controls = row == null ? List.of() : DashModuleSettings.controls(row.module);
         controlToggles = new float[controls.size()];
         controlsHeight = 0;
@@ -174,9 +175,29 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     @Override public void tick() {
         super.tick();
-        // Stop can finish asynchronously while this settings panel remains open.
-        if (waitingForTeachSave && !WardenTeach.saving() && popup == Popup.NONE && dragging == null)
-            refreshModuleControls();
+        if (selected == null || !selected.module.id().equals("Auto Warden")) return;
+        if (WardenTeach.saving()) {
+            displayedWardenStyle = -1;
+            return;
+        }
+        if (displayedWardenStyle == WardenSettings.current().styleId() || dragging != null || captureKey != null) return;
+        // Both the controls and the open style picker snapshot their options. Refresh
+        // them together after a save, without interrupting text edits or other menus.
+        boolean styleOpen = popup == Popup.CHOICE && controls.get(popupControl).id().equals("warden.style");
+        if (popup != Popup.NONE && !styleOpen) return;
+        int scroll = settingScroll;
+        refreshModuleControls();
+        settingScroll = scroll;
+        if (styleOpen) {
+            for (int i = 0; i < controls.size(); i++) {
+                if (!controls.get(i).id().equals("warden.style")) continue;
+                popup = Popup.CHOICE;
+                popupControl = i;
+                popupValues = controls.get(i).options();
+                popupOffset = Math.max(0, controls.get(i).index() - 3);
+                break;
+            }
+        }
     }
 
     @Override public void renderBackground(GuiGraphics graphics, int x, int y, float delta) {}
@@ -816,6 +837,10 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             }
             case CHOICE -> {
                 var control = controls.get(popupControl);
+                if (control.id().equals("warden.style") && WardenTeach.saving()) {
+                    notifyStatus(WardenTeach.status());
+                    return;
+                }
                 if (!control.setValue(index)) failed();
                 closePopup();
                 if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")

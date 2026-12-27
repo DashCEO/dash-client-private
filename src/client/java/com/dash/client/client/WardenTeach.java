@@ -21,6 +21,7 @@ final class WardenTeach {
     private static WardenTeach session;
     private static boolean saving;
     private static boolean chooseNextTick;
+    private static boolean pendingSaveWarning;
     private static String status = "";
     private final int id;
     private final LocalPlayer owner;
@@ -62,6 +63,12 @@ final class WardenTeach {
     static List<Integer> draftIds() { return store == null ? List.of() : store.draftIds(); }
     static int nextId() { return store.nextId(); }
     static WardenStyle style(int id) { return id <= 0 || store == null ? null : store.style(id); }
+
+    static void recoverFirstDraft() {
+        if (store == null || saving || active() || SaveMode.isPaused()) return;
+        WardenStyle draft = store.legacyFirstDraft();
+        if (draft != null) save(1, draft, true);
+    }
 
     static boolean handle(String[] args) {
         if (!args[0].equalsIgnoreCase("ai") || args.length < 2) return false;
@@ -118,6 +125,10 @@ final class WardenTeach {
     }
 
     static void tick(Minecraft client) {
+        if (pendingSaveWarning && client.player != null && client.gui != null) {
+            pendingSaveWarning = false;
+            say(status);
+        }
         if (chooseNextTick) {
             chooseNextTick = false;
             if (ready(client) && client.screen == null) client.setScreen(new WardenTeachScreen(null));
@@ -169,25 +180,35 @@ final class WardenTeach {
     private void end(boolean commit) {
         session = null;
         observer.reset();
-        String name = "Teach" + id;
         if (data.samples() == initialSamples && !(commit && resumed)) {
-            status = name + text(" · немає нових прикладів", " · нет новых примеров", " · no new samples");
+            status = "Teach" + id + text(" · немає нових прикладів", " · нет новых примеров", " · no new samples");
             if (commit) say(status);
             return;
         }
+        save(id, data, commit);
+    }
+
+    private static void save(int slot, WardenStyle data, boolean commit) {
+        String name = "Teach" + slot;
         saving = true;
         status = name + text(" · збереження…", " · сохранение…", " · saving…");
-        var result = commit ? store.finish(id, data) : store.checkpoint(id, data);
-        int slot = id;
+        var profile = commit ? store.finish(slot, data) : store.checkpoint(slot, data);
+        var result = commit ? WardenSettings.selectAfterSave(slot, profile) : profile;
         result.whenCompleteAsync((unused, error) -> {
             saving = false;
             if (error != null) {
                 LogUtils.getLogger().warn("Auto Warden Teach{} write failed", slot, error);
-                status = name + text(" · помилка запису. Чернетка в пам’яті",
-                        " · ошибка записи. Черновик в памяти", " · save failed. Draft in memory");
-                say(status);
+                status = name + (profile.isCompletedExceptionally()
+                        ? text(" · не вдалося записати. Продовж чернетку через /ai teach Warden і повтори /ai stop",
+                                " · ошибка записи. Продолжи черновик через /ai teach Warden и повтори /ai stop",
+                                " · save failed. Resume the draft with /ai teach Warden and retry /ai stop")
+                        : text(" · стиль збережено. Не вдалося записати вибір. Вибери стиль у меню ще раз",
+                                " · стиль сохранён. Не удалось записать выбор. Выбери стиль в меню ещё раз",
+                                " · style saved. Selection failed. Select the style again in the menu"));
+                if (Minecraft.getInstance().player == null) pendingSaveWarning = true;
+                else say(status);
             } else {
-                status = name + (commit ? text(" · збережено", " · сохранено", " · saved")
+                status = name + (commit ? text(" · збережено й вибрано", " · сохранено и выбрано", " · saved and selected")
                         : text(" · чернетка", " · черновик", " · draft"));
                 if (commit) say(status);
             }

@@ -38,25 +38,58 @@ gradle.beforeProject { project ->
             if (project.hasProperty('dashWalkOnly')) vmArg '-Ddash.walkOnly=true'
             if (project.hasProperty('dashCancelOnly')) vmArg '-Ddash.cancelOnly=true'
             if (project.hasProperty('dashTeach')) vmArg '-Ddash.teachOnly=true'
-            if (project.hasProperty('dashTeachRestore')) {
-                String fixture = project.property('dashTeachRestore')
+            def recovery = project.hasProperty('dashTeachRecovery')
+            def immediateExit = project.hasProperty('dashTeachExit')
+            if (immediateExit && !project.hasProperty('dashTeachRestore'))
+                throw new GradleException('The immediate exit test requires a restored interrupted Teach session')
+            if (recovery && project.hasProperty('dashTeachRestore'))
+                throw new GradleException('Choose one Teach fixture')
+            if (recovery || project.hasProperty('dashTeachRestore')) {
+                String fixture = project.property(recovery ? 'dashTeachRecovery' : 'dashTeachRestore')
                 def previous = new File(root, fixture).canonicalFile
                 if (!project.hasProperty('dashTeach') || !(fixture ==~ /smoke-[0-9a-f-]{36}/)
                         || previous.parentFile != root || previous == isolated)
                     throw new GradleException('Expected a previous isolated Teach run')
                 vmArg '-Ddash.teachRestore=true'
+                if (recovery) vmArg '-Ddash.teachRecovery=true'
+                if (immediateExit) vmArg '-Ddash.teachExit=true'
                 task {
                     doFirst {
                         def source = new File(previous, 'config')
-                        ['dash-warden.properties', 'dash-warden-teach/Teach1.properties',
-                         'dash-warden-teach/Teach2.properties'].each { relative ->
+                        def files = ['dash-warden.properties', 'dash-warden-teach/Teach1.properties']
+                        if (!recovery) files.add('dash-warden-teach/Teach2.properties')
+                        files.each { relative ->
                             def original = new File(source, relative)
                             def destination = new File(isolated, 'config/' + relative)
                             if (original.canonicalFile != original.absoluteFile || destination.canonicalFile != destination.absoluteFile)
                                 throw new GradleException('Unexpected settings path')
                             destination.parentFile.mkdirs()
                             java.nio.file.Files.copy(original.toPath(), destination.toPath())
+                            if (recovery && relative.endsWith('Teach1.properties')) {
+                                // Preserve an independent test oracle before the mod loads this game directory.
+                                def pristine = new File(isolated, 'expected/Teach1.properties')
+                                java.nio.file.Files.createDirectory(pristine.parentFile.toPath())
+                                java.nio.file.Files.copy(original.toPath(), pristine.toPath())
+                            }
                         }
+                    }
+                    if (immediateExit) doLast {
+                        // The client stopped on the command's tick, so only the next process can verify persistence.
+                        def readValues = { dir, relative ->
+                            def values = new Properties()
+                            new File(dir, 'config/' + relative).withInputStream { values.load(it) }
+                            values
+                        }
+                        def style = 'dash-warden-teach/Teach1.properties'
+                        def initial = readValues(previous, style)
+                        def result = readValues(isolated, style)
+                        def expected = initial.findAll { k, v -> k.startsWith('draft.') }
+                                .collectEntries { k, v -> [('saved.' + k.substring(6)): v] }
+                        if (expected.isEmpty() || result.any { k, v -> k.startsWith('draft.') }
+                                || result.findAll { k, v -> k.startsWith('saved.') } != expected
+                                || readValues(isolated, 'dash-warden.properties').getProperty('warden.styleId') != '1')
+                            throw new GradleException('Teach1 or its selection was lost during shutdown')
+                        println 'TEACH PASS same-tick shutdown persisted all draft measurements and changed Manual to Teach1'
                     }
                 }
             }

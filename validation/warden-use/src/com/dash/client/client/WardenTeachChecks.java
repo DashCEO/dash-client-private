@@ -1,6 +1,7 @@
 package com.dash.client.client;
 
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -27,8 +28,9 @@ import static com.dash.client.client.WardenUseSmoke.*;
 final class WardenTeachChecks {
     private enum Phase {
         CREATE, SETTLE, START, WALK, BLOCKED, APPROACH, BRAKE, OPEN, CLOSE, SAVE,
-        CHOOSE, RETRAIN, INTERRUPT, RESUME, FINISH, RELOAD, CORRIDOR, NEW_STYLE, WALK_UP,
-        LAND, VERIFY_JUMP, PREPARE_ROUTE, ROUTE, PREPARE_STEPS, STEPS, DRAFT, LEAVE, RESTORE, COMMIT
+        CHOOSE, RETRAIN, INTERRUPT, RESUME, FINISH, RELOAD, PREPARE_ROUTE, ROUTE,
+        BUILD_LANE, CORRIDOR, NEW_STYLE, WALK_UP, LAND, VERIFY_JUMP, PREPARE_STEPS, STEPS,
+        DRAFT, LEAVE, RESTORE, COMMIT
     }
 
     private static final KeyEvent ENTER = new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0);
@@ -41,33 +43,44 @@ final class WardenTeachChecks {
     private boolean climbed;
     private long beforeSamples;
     private final boolean restoredRun = Boolean.getBoolean("dash.teachRestore");
+    private final boolean recovery = Boolean.getBoolean("dash.teachRecovery");
+    private final boolean immediateExit = Boolean.getBoolean("dash.teachExit");
 
     boolean tick(Minecraft mc) throws Exception {
         check(++ticks < 350, "Teach timeout " + phase + " / " + WardenTeach.status() + " / " + WardenModule.detail());
         var p = mc.player;
         switch (phase) {
             case CREATE -> {
-                if (mc.screen != null) return false;
-                if (restoredRun) {
+                if (mc.screen != null || WardenTeach.saving()) return false;
+                if (recovery) {
+                    verifyRecovery(mc);
+                } else if (restoredRun) {
                     check(!WardenTeach.active() && !WardenModule.isRunning()
                             && WardenTeach.styleIds().equals(List.of(1, 2)) && WardenTeach.draftIds().equals(List.of(1))
                             && WardenSettings.current().styleId() == 1, "Unexpected restored state");
+                    if (immediateExit) {
+                        check(control("warden.style").setValue(0), "Could not select Manual before shutdown test");
+                        verifySelection(mc, 0);
+                    }
                     beforeSamples = WardenTeach.style(1).samples();
                     send(mc, "/ai teach Warden");
                     next(Phase.RESTORE);
                     return false;
+                } else {
+                    check(WardenTeach.styleIds().isEmpty() && WardenTeach.draftIds().isEmpty(), "Expected fresh styles");
                 }
-                check(WardenTeach.styleIds().isEmpty() && WardenTeach.draftIds().isEmpty(), "Expected fresh styles");
                 server(mc, () -> {
                     var sp = player(mc);
                     var level = sp.level();
                     start = sp.blockPosition().above(8);
                     for (int x = -5; x <= 5; x++) for (int z = -4; z <= 13; z++)
                         level.setBlock(start.offset(x, -1, z), Blocks.STONE.defaultBlockState(), 3);
-                    level.setBlock(start.south(3).east(2), Blocks.CHEST.defaultBlockState(), 3);
-                    blocked = start.south(7).east(2);
-                    level.setBlock(blocked, Blocks.CHEST.defaultBlockState(), 3);
-                    level.setBlock(blocked.above(), Blocks.STONE.defaultBlockState(), 3);
+                    if (!recovery) {
+                        level.setBlock(start.south(3).east(2), Blocks.CHEST.defaultBlockState(), 3);
+                        blocked = start.south(7).east(2);
+                        level.setBlock(blocked, Blocks.CHEST.defaultBlockState(), 3);
+                        level.setBlock(blocked.above(), Blocks.STONE.defaultBlockState(), 3);
+                    }
                     chest = start.south(10);
                     var type = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.NORTH);
                     level.setBlock(chest.west(), type.setValue(ChestBlock.TYPE, ChestType.LEFT), 3);
@@ -79,6 +92,11 @@ final class WardenTeachChecks {
             }
             case SETTLE -> {
                 if (ticks < 15 || !p.onGround() || !mc.level.getBlockState(chest).is(Blocks.CHEST)) return false;
+                if (recovery) {
+                    route = 1;
+                    next(Phase.PREPARE_ROUTE);
+                    return false;
+                }
                 send(mc, "/ai teach Warden");
                 next(Phase.START);
             }
@@ -130,11 +148,17 @@ final class WardenTeachChecks {
             case SAVE -> {
                 if (WardenTeach.active() || WardenTeach.saving()) return false;
                 check(WardenTeach.styleIds().equals(List.of(1)), "First profile missing");
+                verifySelection(mc, 1);
+                check(WardenSettings.apply(new Properties()) && WardenSettings.current().styleId() == 1,
+                        "Profile without a style reset Teach1");
                 var style = WardenTeach.style(1);
                 firstTurns = style.count(WardenStyle.Scene.OPEN, WardenStyle.Metric.YAW);
                 check(firstTurns > 0 && brakes(style) == 1 && style.count(WardenStyle.Scene.CHEST, WardenStyle.Metric.PITCH) > 0,
                         "Expected open turns and just one confirmed approach, got " + firstTurns + "/" + brakes(style));
                 System.out.println("TEACH PASS walked, passed one chest, blocked another, opened double chest once");
+                // A later stop via the switch must actively select Teach1 again.
+                check(control("warden.style").setValue(0), "Could not select Manual before retraining");
+                verifySelection(mc, 0);
                 send(mc, "/ai teach Auto warden");
                 next(Phase.CHOOSE);
             }
@@ -179,14 +203,13 @@ final class WardenTeachChecks {
                 check(restored != null && disk.draftIds().isEmpty() && brakes(restored) == 1
                         && restored.count(WardenStyle.Scene.OPEN, WardenStyle.Metric.YAW) > firstTurns,
                         "Draft did not merge into the profile on disk");
-                check(control("warden.style").setValue(1), "Choose Teach1");
-                WardenSettings.load();
-                check(WardenSettings.current().styleId() == 1 && control("warden.style").index() == 1,
-                        "Selection did not survive preference reload");
-                check(controls().stream().noneMatch(c -> c.id().endsWith("Smoothness")), "Manual sliders still active");
-                check(control("warden.style").setValue(0) && control("warden.movementSmoothness").number() == 60
-                        && control("warden.cameraSmoothness").number() == 75, "Manual sliders were lost");
-                System.out.println("TEACH PASS all chat aliases, local stop, chooser, draft, resume, switch, reload");
+                verifySelection(mc, 1);
+                System.out.println("TEACH PASS all chat aliases, stop and switch auto-select, draft, resume, reload");
+                check(WardenSettings.setCoordinates(chest.toShortString()) && WardenSettings.setMode(0), "Set target");
+                route = 1;
+                next(Phase.PREPARE_ROUTE);
+            }
+            case BUILD_LANE -> {
                 autoJump = mc.options.autoJump().get();
                 mc.options.autoJump().set(false);
                 server(mc, () -> {
@@ -238,6 +261,7 @@ final class WardenTeachChecks {
             }
             case VERIFY_JUMP -> {
                 if (WardenTeach.active() || WardenTeach.saving()) return false;
+                verifySelection(mc, 2);
                 var second = WardenTeach.style(2);
                 check(second != null && second.count(WardenStyle.Scene.PASSAGE, WardenStyle.Metric.WALK) > 0
                         && second.count(WardenStyle.Scene.PASSAGE, WardenStyle.Metric.YAW) > 0
@@ -245,13 +269,11 @@ final class WardenTeachChecks {
                         && brakes(second) == 0 && brakes(WardenTeach.style(1)) == 1,
                         "Walk, turn or jump missing, or profiles mixed");
                 System.out.println("TEACH PASS Teach2 recorded walking and turning in corridor and a single ledge jump");
-                check(WardenSettings.setCoordinates(chest.toShortString()) && WardenSettings.setMode(0),
-                        "Set target");
-                next(Phase.PREPARE_ROUTE);
+                next(Phase.PREPARE_STEPS);
             }
             case PREPARE_ROUTE -> {
                 if (ticks == 1) {
-                    check(control("warden.style").setValue(route), "Select route style " + route);
+                    check(WardenSettings.current().styleId() == route, "Wrong style before route " + route);
                     server(mc, () -> {
                         var sp = player(mc);
                         putLoot(mc);
@@ -273,22 +295,30 @@ final class WardenTeachChecks {
                 check(WardenModule.lootedCount() == 1 && sawWalk && turn[route] > 0, "Did not collect on route " + route);
                 WardenModule.stop(mc);
                 check(!mc.options.keyUp.isDown() && !mc.options.keyJump.isDown(), "Stuck navigation input");
-                if (route == 1) {
+                check(WardenSettings.current().styleId() == route, "Style changed on module stop");
+                if (recovery) {
+                    System.out.println("TEACH PASS recovered Teach1 collected on first run without manual selection");
+                    return true;
+                }
+                if (route == 0) {
                     check(Math.abs(turn[0] - turn[1]) > .01f, "Teach1 never changed the initial turn");
                     System.out.println("TEACH PASS same route collected with Manual and Teach1, initial turns "
                             + turn[0] + " and " + turn[1]);
-                    next(Phase.PREPARE_STEPS);
+                    next(Phase.BUILD_LANE);
                     return false;
                 }
-                route++;
+                check(control("warden.style").setValue(0) && control("warden.movementSmoothness").number() == 60
+                        && control("warden.cameraSmoothness").number() == 75, "Manual sliders were lost");
+                verifySelection(mc, 0);
+                route = 0;
                 sawWalk = false;
                 next(Phase.PREPARE_ROUTE);
             }
             case PREPARE_STEPS -> {
                 if (ticks == 1) {
                     chest = lane.south(11).above();
-                    check(WardenSettings.setCoordinates(chest.toShortString()) && WardenSettings.setStyleId(2),
-                            "Select Teach2 on the raised route");
+                    check(WardenSettings.current().styleId() == 2 && WardenSettings.setCoordinates(chest.toShortString()),
+                            "Expected automatically selected Teach2 on the raised route");
                     server(mc, () -> {
                         var sp = player(mc);
                         sp.level().setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
@@ -328,6 +358,12 @@ final class WardenTeachChecks {
                 choose(mc, 1);
                 check(WardenTeach.active(), "No recovery after restart");
                 send(mc, "/ai stop");
+                if (immediateExit) {
+                    check(!WardenTeach.active(), "Stop did not finish the session");
+                    // Stop this client on the same tick. Gradle verifies both files after the JVM exits.
+                    System.out.println("TEACH requesting shutdown immediately after /ai stop");
+                    return true;
+                }
                 next(Phase.COMMIT);
             }
             case COMMIT -> {
@@ -335,12 +371,64 @@ final class WardenTeachChecks {
                 check(!WardenTeach.active() && WardenTeach.draftIds().isEmpty()
                         && WardenTeach.style(1).samples() > beforeSamples && brakes(WardenTeach.style(1)) == 1,
                         "Restart did not merge the disconnected session");
+                verifySelection(mc, 1);
                 System.out.println("TEACH PASS cold startup, manual resume, commit and preserved examples");
                 return true;
             }
             case LEAVE -> throw new AssertionError("Expected world exit");
         }
         return false;
+    }
+
+    private static void verifySelection(Minecraft mc, int id) throws Exception {
+        String name = WardenSettings.styleName(id);
+        var choice = control("warden.style");
+        check(WardenSettings.current().styleId() == id && choice.options().get(choice.index()).equals(name)
+                && choice.options().stream().filter(name::equals).count() == 1, "Wrong ClickGUI selection " + name);
+        check(controls().stream().anyMatch(c -> c.id().endsWith("Smoothness")) == (id == 0),
+                "Slider visibility inconsistent with " + name);
+        mc.setScreen(new WardenScreen(null));
+        try {
+            String label = WardenSettings.styleLabel() + " · " + name;
+            var button = mc.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                    .filter(b -> b.active && b.visible && label.equals(b.getMessage().getString())).findFirst();
+            check(button.isPresent(), "Details screen did not select " + name);
+            button.orElseThrow().onPress(ENTER);
+            check(mc.screen instanceof WardenTeachScreen && mc.screen.children().stream()
+                    .filter(Button.class::isInstance).map(Button.class::cast)
+                    .filter(b -> b.visible && b.active && b.getMessage().getString().equals(name)).count() == 1,
+                    "Missing or duplicate entry in details chooser " + name);
+        } finally {
+            mc.setScreen(null);
+        }
+        WardenSettings.load();
+        var prefs = InventoryBindSupport.load(FabricLoader.getInstance().getConfigDir().resolve("dash-warden.properties"));
+        check(Integer.toString(id).equals(prefs.getProperty("warden.styleId")) && WardenSettings.current().styleId() == id,
+                "Selection not persisted " + name);
+    }
+
+    private static void verifyRecovery(Minecraft mc) throws Exception {
+        var loader = FabricLoader.getInstance();
+        var initial = new WardenTeachStore(loader.getGameDir().resolve("expected"), Runnable::run);
+        initial.load();
+        var draft = initial.draft(1);
+        var baseline = draft == null ? initial.style(1) : draft;
+        check(baseline != null && (draft == null || initial.style(1) == null), "Expected a single Teach1 snapshot");
+        check(!WardenTeach.active() && !WardenModule.isRunning() && WardenTeach.styleIds().equals(List.of(1))
+                && WardenTeach.draftIds().isEmpty(), "Unexpected state after Teach1 recovery");
+        verifySelection(mc, 1);
+        var disk = new WardenTeachStore(loader.getConfigDir().resolve("dash-warden-teach"), Runnable::run);
+        disk.load();
+        check(disk.styleIds().equals(List.of(1)) && disk.draftIds().isEmpty(), "Recovery missing on disk");
+        var before = new Properties();
+        var after = new Properties();
+        var live = new Properties();
+        baseline.write(before);
+        disk.style(1).write(after);
+        WardenTeach.style(1).write(live);
+        check(before.equals(after) && before.equals(live), "Teach1 measurements changed on recovery");
+        System.out.println("TEACH PASS " + (draft == null ? "cold restart" : "draft recovery")
+                + ", both selectors, Teach1 unchanged: " + before.size() + " metrics, " + baseline.samples() + " samples");
     }
 
     private void next(Phase target) {

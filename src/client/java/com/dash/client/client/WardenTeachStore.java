@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -25,8 +26,8 @@ import java.util.regex.Pattern;
 final class WardenTeachStore {
     @FunctionalInterface interface WriteCheck { void check() throws IOException; }
 
-    private record Slot(WardenStyle saved, WardenStyle draft, byte[] disk) {}
-    private static final Slot INVALID = new Slot(null, null, null);
+    private record Slot(WardenStyle saved, WardenStyle draft, byte[] disk, boolean legacyDraft) {}
+    private static final Slot INVALID = new Slot(null, null, null, false);
     private static final Pattern NAME = Pattern.compile("Teach([1-9][0-9]{0,9})\\.properties");
     private static final int MAX_BYTES = 256 * 1024;
     private static final System.Logger LOG = System.getLogger(WardenTeachStore.class.getName());
@@ -93,6 +94,13 @@ final class WardenTeachStore {
         return slot == null || slot.draft == null ? null : slot.draft.copy();
     }
 
+    // Upgrade only an unambiguous first lesson from 1.0.49. New interruptions
+    // must remain resumable even if the user has never saved a preference.
+    synchronized WardenStyle legacyFirstDraft() {
+        Slot first = slots.get(1);
+        return slots.size() == 1 && first != null && first.legacyDraft ? first.draft.copy() : null;
+    }
+
     CompletableFuture<Void> checkpoint(int id, WardenStyle fullSnapshot) {
         return enqueue(id, fullSnapshot, false);
     }
@@ -114,7 +122,8 @@ final class WardenTeachStore {
         WardenStyle snapshot = style.copy();
         // Keep the latest draft available even if a write fails. Never expose a new
         // saved style until its atomic replacement succeeds.
-        slots.put(id, new Slot(old == null ? null : old.saved, snapshot, old == null ? null : old.disk));
+        slots.put(id, new Slot(old == null ? null : old.saved, snapshot, old == null ? null : old.disk,
+                old != null && old.legacyDraft));
         var write = tail.thenRunAsync(() -> {
             try { persist(id, snapshot, finish); }
             catch (IOException error) { throw new UncheckedIOException(error); }
@@ -145,6 +154,11 @@ final class WardenTeachStore {
             try { current = readBytes(target); }
             catch (NoSuchFileException missing) { current = null; }
             if (!Arrays.equals(current, previous.disk)) throw new IOException("Teach file changed outside this session");
+            if (previous.legacyDraft) {
+                backupDraft(id, current);
+                guard.check();
+                if (!Arrays.equals(readBytes(target), current)) throw new IOException("Teach draft changed during backup");
+            }
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException | RuntimeException failure) {
             try { guard.check(); Files.deleteIfExists(temp); }
@@ -153,7 +167,26 @@ final class WardenTeachStore {
         }
         synchronized (this) {
             WardenStyle latest = slots.get(id).draft;
-            slots.put(id, new Slot(saved, finish && latest == snapshot ? null : latest, bytes));
+            slots.put(id, new Slot(saved, finish && latest == snapshot ? null : latest, bytes, false));
+        }
+    }
+
+    private void backupDraft(int id, byte[] original) throws IOException {
+        Path backup = directory.resolve("Teach" + id + ".properties.bak");
+        Path temp = Files.createTempFile(directory, "Teach" + id + "-backup-", ".tmp");
+        try {
+            Files.write(temp, original, StandardOpenOption.WRITE, StandardOpenOption.SYNC, LinkOption.NOFOLLOW_LINKS);
+            guard.check();
+            try {
+                Files.move(temp, backup);
+            } catch (FileAlreadyExistsException exists) {
+                // A previous attempt may have completed the backup before stopping.
+                if (!Arrays.equals(readBytes(backup), original))
+                    throw new IOException("Teach draft backup already contains different data", exists);
+            }
+        } finally {
+            guard.check();
+            Files.deleteIfExists(temp);
         }
     }
 
@@ -167,7 +200,9 @@ final class WardenTeachStore {
 
     private static byte[] encode(int id, WardenStyle saved, WardenStyle draft) throws IOException {
         Properties file = new Properties();
-        file.setProperty("format", "1");
+        // Completed profiles stay compatible with 1.0.49. Format 2 marks
+        // a draft-only file explicitly left unfinished by this version.
+        file.setProperty("format", saved == null ? "2" : "1");
         file.setProperty("id", Integer.toString(id));
         if (saved != null) putStyle(file, "saved.", saved);
         if (draft != null) putStyle(file, "draft.", draft);
@@ -186,14 +221,16 @@ final class WardenTeachStore {
     private static Slot decode(int id, byte[] data) throws IOException {
         Properties file = new Properties(), saved = new Properties(), draft = new Properties();
         file.load(new ByteArrayInputStream(data));
-        if (!"1".equals(file.remove("format")) || !Integer.toString(id).equals(file.remove("id")) || file.isEmpty())
+        Object format = file.remove("format");
+        if (!("1".equals(format) || "2".equals(format)) || !Integer.toString(id).equals(file.remove("id")) || file.isEmpty())
             throw new IOException("Invalid Teach header");
         for (String key : file.stringPropertyNames()) {
             if (key.startsWith("saved.")) saved.put(key.substring(6), file.getProperty(key));
             else if (key.startsWith("draft.")) draft.put(key.substring(6), file.getProperty(key));
             else throw new IOException("Unexpected Teach field");
         }
-        return new Slot(readStyle(saved), readStyle(draft), data);
+        if ("2".equals(format) && !saved.isEmpty()) throw new IOException("Invalid draft-only Teach file");
+        return new Slot(readStyle(saved), readStyle(draft), data, saved.isEmpty() && "1".equals(format));
     }
 
     private static WardenStyle readStyle(Properties fields) throws IOException {

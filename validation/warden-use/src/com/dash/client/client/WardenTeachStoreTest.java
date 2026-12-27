@@ -18,17 +18,52 @@ public final class WardenTeachStoreTest {
     public static void main(String[] args) throws IOException {
         Path root = Files.createTempDirectory("Dash Teach перевірка ");
         try {
+            testUpgrade(root);
             testLifecycle(root);
             testFailureRecovery(root);
             testBackgroundWrites(root);
             testInvalidFiles(root);
-            System.out.println("WARDEN_TEACH_STORE PASS · draft, commit, reload, queue, write failure, damaged file");
+            System.out.println("WARDEN_TEACH_STORE PASS · recovery, backup, draft, commit, reload, queue, write failure, damaged file");
         } finally {
             try (var entries = Files.list(root)) {
                 for (Path entry : entries.toList()) Files.deleteIfExists(entry);
             }
             Files.deleteIfExists(root);
         }
+    }
+
+    private static void testUpgrade(Path root) throws IOException {
+        Path lesson = root.resolve("Teach1.properties");
+        Path backup = root.resolve("Teach1.properties.bak");
+        String original = "id=1\nformat=1\ndraft.OPEN.YAW=5,7.75\ndraft.CHEST.BRAKE=2,0.25\n";
+        Files.writeString(lesson, original);
+        var legacy = reopen(root);
+        var draft = legacy.legacyFirstDraft();
+        check(draft != null && draft.samples() == 7 && yaw(draft) == 7.75, "recognize old draft");
+        Files.writeString(backup, "prior backup");
+        expectFailure(legacy.finish(1, draft));
+        check(Files.readString(backup).equals("prior backup") && Files.readString(lesson).equals(original)
+                && legacy.style(1) == null && legacy.draft(1).samples() == 7, "protect backup and draft on failure");
+        Files.delete(backup);
+        legacy.finish(1, draft).join();
+        var restored = reopen(root);
+        check(Files.readString(backup).equals(original) && restored.legacyFirstDraft() == null
+                && restored.draft(1) == null && restored.style(1).samples() == 7
+                && yaw(restored.style(1)) == 7.75, "one-time migration and exact backup");
+        restored.checkpoint(1, sample(11)).join();
+        check(reopen(root).legacyFirstDraft() == null && reopen(root).style(1).samples() == 7,
+                "never promote unfinished extension");
+        Files.delete(lesson);
+        Files.delete(backup);
+        reopen(root).checkpoint(1, sample(12)).join();
+        check(reopen(root).legacyFirstDraft() == null && reopen(root).draft(1).samples() == 1,
+                "new interrupted first lesson must stay a draft");
+        Files.writeString(lesson, original);
+        Path second = root.resolve("Teach2.properties");
+        Files.writeString(second, original.replace("id=1", "id=2"));
+        check(reopen(root).legacyFirstDraft() == null, "ambiguous old slots left alone");
+        Files.delete(second);
+        Files.delete(lesson);
     }
 
     private static void testBackgroundWrites(Path root) {
