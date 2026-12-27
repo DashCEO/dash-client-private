@@ -2,7 +2,9 @@
 
 Клієнтський мод для Minecraft Java Edition 1.21.11. Меню Dash відкривається клавішею **Right Shift**.
 
-## Графіка v1.0.52
+## Графіка v1.0.53
+
+З активним шейдерпаком сонце, хмари й небо залишаються у його рендері. Atmosphere додає кольори та ефекти вибраного режиму. Вимкнення режиму повертає зображення пакета. У FT Helper контури й заливка радіусів малюються після обробки Iris зі збереженням глибини сцени.
 
 Для чистого профілю Loader або Modrinth встановлює [Complementary Reimagined r5.8.1](https://modrinth.com/shader/complementary-reimagined/version/yCCduG44) від **EminGTR / Complementary Development** разом із Iris та Sodium. За інтеграцію й підтримку комплекту відповідає DashClient. У профілях із налаштуваннями Iris зберігається власний вибір користувача.
 

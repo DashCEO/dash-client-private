@@ -24,6 +24,8 @@ uniform vec3 uBolt;
 uniform vec4 uBoltLines[22];
 uniform vec2 uBoltShape[22];
 uniform float uOpacity;
+uniform int uPackLayer;
+uniform vec3 uPackClouds; // sunrise and night colour strength, sunrise warmth
 
 const float PI = 3.14159265;
 // Lengths are in kilometres. These coefficients are spectral, per kilometre.
@@ -273,8 +275,57 @@ vec3 boltLight(vec3 ray) {
     return uBolt.z * (light + vec3(4.6, 5.5, 6.6) * filament + vec3(0.22, 0.49, 1.4) * halo);
 }
 
+// Iris already supplied sky radiance, cloud shapes, weather and celestial bodies.
+// Output only the incremental light and bounded extinction. Blending computes
+// out = dst * (1 - extinction) + light * (1 - dst), retaining the pack's highlights.
+vec4 packAtmosphere(vec3 ray) {
+    float altitude = max(0.0, ray.y);
+    float horizon = exp(-altitude * 5.0);
+    float clear = 1.0 - 0.72 * uRain;
+    float above = smoothstep(-0.10, 0.08, ray.y);
+    vec3 light = vec3(0.0);
+    float extinction = 0.0;
+    if (uSkyPresets.x > 0.0) {
+        // Broad, directional scatter only. The solar disc and shafts come from Iris.
+        float east = 0.5 + 0.5 * ray.x;
+        float veil = mix(0.44, 1.0, horizon) * (0.62 + 0.38 * east);
+        vec3 peach = mix(vec3(0.13, 0.036, 0.075), vec3(0.255, 0.105, 0.018),
+                east * (0.5 + 0.5 * uPackClouds.z));
+        light += uSkyPresets.x * clear * (peach * veil * uSkyPresets.z * (0.74 + 0.40 * uPackClouds.x)
+                + vec3(0.042, 0.031, 0.037) * horizon * uHazeStars.x);
+    }
+    if (uSkyPresets.y > 0.0) {
+        vec3 navy = mix(vec3(0.005, 0.010, 0.061), vec3(0.021, 0.038, 0.12), horizon);
+        light += uSkyPresets.y * clear * (navy * uSkyPresets.w * (0.77 + 0.45 * uPackClouds.y)
+                + vec3(0.011, 0.022, 0.06) * horizon * uHazeStars.y);
+        extinction += 0.036 * uSkyPresets.y * uSkyPresets.w;
+    }
+    if (uAtmosphere.y > 0.0) {
+        float band = sin(ray.x * 4.0 + sin(ray.z * 3.0) + ray.y * 5.0);
+        float nebula = pow(max(0.0, band), 5.0) * above;
+        light += uAtmosphere.y * clear * (vec3(0.038, 0.008, 0.085)
+                + vec3(0.095, 0.011, 0.107) * (nebula + horizon));
+    }
+    float stars = uSkyPresets.y * uHazeStars.z + uAtmosphere.y * 0.78;
+    if (stars > 0.0 && ray.y > 0.0 && uRain < 0.999) {
+        float sparkle = 1.0 - exp(-angularStars(ray) * 1.65);
+        light += vec3(0.54, 0.72, 1.0) * sparkle * stars * above * (1.0 - uRain);
+    }
+    light += uAtmosphere.z * clear * mix(vec3(0.082, 0.018, 0.099),
+            vec3(0.235, 0.067, 0.018), horizon * (0.66 - 0.34 * ray.x));
+    light += uAtmosphere.x * vec3(0.012, 0.024, 0.054);
+    extinction += uAtmosphere.x * 0.10;
+    light += vec3(0.38, 0.54, 0.81) * uLightning;
+    if (uBolt.z > 0.0) light += 1.0 - exp(-boltLight(ray));
+    return vec4(clamp(light, 0.0, 1.0), extinction);
+}
+
 void main() {
     vec3 ray = viewRay();
+    if (uPackLayer != 0) {
+        FragColor = packAtmosphere(ray);
+        return;
+    }
     float base = max(0.0, 1.0 - uSkyPresets.x - uSkyPresets.y);
     vec3 color = vec3(0.0);
     if (base > 0.00001) color += originalSky(ray) * base;

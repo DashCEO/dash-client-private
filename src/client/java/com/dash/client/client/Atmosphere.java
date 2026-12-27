@@ -139,6 +139,11 @@ public final class Atmosphere {
         return mode < 0 || mode >= WEIGHTS.length || SaveMode.isPaused() ? 0 : WEIGHTS[mode];
     }
 
+    /** The pack blend uses the transition weight once, without a second global fade. */
+    public static float packStrength(int mode) {
+        return mode >= 0 && mode < INTENSITY.length ? modeWeight(mode) * INTENSITY[mode] : 0F;
+    }
+
     // LightTexture is the first consumer in GameRenderer.renderLevel. Use this same
     // sample for fog, lightmap, sky, cloud volume and shadows for the entire frame.
     public static boolean beginFrame() {

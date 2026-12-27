@@ -230,8 +230,8 @@ static LaunchOutcome prepare(Core& core, const Settings& settings, const Progres
     diagnostics.step = LaunchStep::Session;
     core.ensureControl(outcome.instance.directory);
     GraphicsPlan graphics;
-    if (release.edition == Edition::Client && release.requirements.minecraft == "1.21.11"
-            && fabricVersionAtLeast(runtimeVersion, "1.0.52")) {
+    const char* firstShaderRuntime = release.edition == Edition::Visuals ? "1.0.53" : "1.0.52";
+    if (release.requirements.minecraft == "1.21.11" && fabricVersionAtLeast(runtimeVersion, firstShaderRuntime)) {
         if (!findRunningMinecraft().empty())
             throw CoreError("Minecraft уже запущено. Закрийте гру перед встановленням графічних компонентів.");
         diagnostics.step = LaunchStep::Download;

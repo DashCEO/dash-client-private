@@ -1,6 +1,7 @@
 package com.dash.client.client.mixin;
 
 import com.dash.client.client.render.sky.DashSkyRenderer;
+import com.dash.client.client.render.PackWorldOverlays;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -32,6 +33,7 @@ abstract class AdvancedSkyMixin {
                                     Camera camera, Matrix4f view, Matrix4f projection, Matrix4f cullProjection,
                                     GpuBufferSlice fog, Vector4f background, boolean skyAllowed, CallbackInfo ci) {
         DashSkyRenderer.beginFrame(level, camera, view, projection, ticks.getGameTimeDeltaPartialTick(false), skyAllowed);
+        PackWorldOverlays.begin(camera, view);
     }
 
     @WrapOperation(method = "addSkyPass", at = @At(value = "INVOKE",

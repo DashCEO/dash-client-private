@@ -2,6 +2,7 @@ package com.dash.client.client.mixin;
 
 import com.dash.client.client.Velocity;
 import com.dash.client.client.DashVisualEffects;
+import com.dash.client.client.render.PackWorldOverlays;
 import com.dash.client.client.render.sky.DashSkyRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
@@ -20,6 +21,7 @@ public class GameRendererMixin {
     private void dash$finishWorld(CallbackInfo ci) {
         DashSkyRenderer.finishShaderSky();
         DashVisualEffects.renderFrame();
+        PackWorldOverlays.finish();
     }
 
     @Redirect(method = "bobHurt", at = @At(value = "INVOKE",

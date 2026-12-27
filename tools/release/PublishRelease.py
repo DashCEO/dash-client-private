@@ -13,6 +13,8 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import tempfile
+from zipfile import ZipFile
 
 REPO = "DashCEO/dash-client-private"
 API = "https://api.github.com"
@@ -23,6 +25,8 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--notes", type=Path, required=True)
+    parser.add_argument("--bundles", type=Path, help="Also validate and upload the Windows ZIP and Modrinth pack")
+    parser.add_argument("--previous-latest", help="Refuse publication if the Client channel has moved")
     parser.add_argument("--visuals", action="store_true", help="Use the isolated DashVisuals release channel")
     args = parser.parse_args()
     product = "DashVisuals" if args.visuals else "DashClient"
@@ -61,6 +65,31 @@ def main():
             raise ValueError("Invalid dependency checksum")
         expected.add(artifact["file"])
     files = [args.directory / name for name in sorted(expected)]
+    if args.bundles:
+        from BuildGraphicsPack import build
+        base = product + "-" + args.version
+        package = args.bundles / (base + "-Windows-x64.zip")
+        modpack = args.bundles / (base + ".mrpack")
+        folder = "SignedVisuals" if args.visuals else "SignedRuntime"
+        contents = {base + "/" + ("" if path.name.startswith(executable) else folder + "/")
+                    + path.name: path for path in files}
+        contents[base + "/README.txt"] = args.bundles / "README.txt"
+        with ZipFile(package) as archive:
+            if sorted(archive.namelist()) != sorted(contents):
+                raise ValueError("Unexpected Windows ZIP contents")
+            for name, path in contents.items():
+                if archive.read(name) != path.read_bytes():
+                    raise ValueError("Windows ZIP mismatch: " + name)
+        with tempfile.TemporaryDirectory() as tmp:
+            build(jar, Path(tmp))
+            if (Path(tmp) / modpack.name).read_bytes() != modpack.read_bytes():
+                raise ValueError("Unexpected Modrinth bundle")
+        for bundle in (package, modpack):
+            checksum = bundle.with_name(bundle.name + ".sha256")
+            if checksum.read_text("ascii").split() != [hashlib.sha256(bundle.read_bytes()).hexdigest(), bundle.name]:
+                raise ValueError("Invalid bundle checksum: " + bundle.name)
+            files.extend((bundle, checksum))
+            expected.update((bundle.name, checksum.name))
     if not all(path.is_file() for path in files):
         raise ValueError("Release file set is incomplete")
     credential = subprocess.run(
@@ -91,6 +120,8 @@ def main():
         body = notes.rstrip() + "\n"
         prior_latest = request(f"{API}/repos/{REPO}/releases/latest")["id"]
     releases = request(f"{API}/repos/{REPO}/releases?per_page=100")
+    if args.previous_latest and request(f"{API}/repos/{REPO}/releases/latest")["tag_name"] != args.previous_latest:
+        raise ValueError("Client channel changed before staging")
     matches = [r for r in releases if r["tag_name"] == tag]
     if matches:
         release = matches[0]
@@ -114,6 +145,13 @@ def main():
         if asset.get("size") != len(data) or asset.get("digest") != asset_digest:
             raise ValueError("Uploaded asset digest mismatch: " + path.name)
         print("Verified GitHub asset:", path.name, asset_digest, flush=True)
+    staged = request(release["assets_url"])
+    if ({a["name"]: a["digest"] for a in staged if a["state"] == "uploaded"}
+            != {f.name: "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+            or len(staged) != len(files)):
+        raise ValueError("Draft verification failed")
+    if args.previous_latest and request(f"{API}/repos/{REPO}/releases/latest")["tag_name"] != args.previous_latest:
+        raise ValueError("Client channel changed during staging")
     published = request(release["url"], "PATCH", {"body": body, "draft": False, "prerelease": False, "make_latest": "false" if args.visuals else "true"})
     latest = request(f"{API}/repos/{REPO}/releases/latest")
     if published["draft"] or published["tag_name"] != tag:

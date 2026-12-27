@@ -1,5 +1,6 @@
 package com.dash.client.client;
 
+import com.dash.client.client.render.PackWorldOverlays;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -264,7 +265,7 @@ public final class RadiusVisualizer {
         Vec3[] points = ring(client.level, player, partial, selected);
         // Minecraft owns camera transforms, depth/blend pipelines, batching and GPU lifetime.
         // No global GL/matrix state is mutated by this module.
-        try (var ignored = client.levelRenderer.collectPerFrameGizmos()) {
+        try (var ignored = PackWorldOverlays.collect(client)) {
             Gizmos.addGizmo(new Circle(points, STYLES[selected.kind().ordinal()], selected.kind()));
         }
     }

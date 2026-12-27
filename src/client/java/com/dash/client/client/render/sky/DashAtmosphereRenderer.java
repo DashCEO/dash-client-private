@@ -32,11 +32,20 @@ final class DashAtmosphereRenderer implements AutoCloseable {
         }
         previousSeconds = seconds;
         frame.bind(shader);
+        boolean pack = DashSkyRenderer.shaderPackActive();
+        set(shader, "uPackLayer", pack ? 1 : 0);
+        if (pack) {
+            GL33C.glUniform3f(shader.uniform("uPackClouds"),
+                    Parameter.CLOUD.sunrise(), Parameter.CLOUD.midnight(), Parameter.CLOUD_WARMTH.sunrise());
+            GL33C.glUniform3f(shader.uniform("uAtmosphere"), Atmosphere.packStrength(0),
+                    Atmosphere.packStrength(1), Atmosphere.packStrength(2));
+        }
         AtmosphereEffects.bindSkyBolt(shader);
         GL33C.glUniform3f(shader.uniform("uSunDirection"), frame.baseSunX, frame.baseSunY, 0);
         GL33C.glUniform2f(shader.uniform("uDawnDirection"), DashSkyRenderer.Frame.DAWN_X, DashSkyRenderer.Frame.DAWN_Y);
         GL33C.glUniform4f(shader.uniform("uSkyPresets"),
-                frame.sunrise * Parameter.SKY.sunrise(), frame.midnight * Parameter.SKY.midnight(),
+                (pack ? Atmosphere.sunriseWeight() : frame.sunrise) * Parameter.SKY.sunrise(),
+                (pack ? Atmosphere.midnightWeight() : frame.midnight) * Parameter.SKY.midnight(),
                 Parameter.COLOR.sunrise(), Parameter.COLOR.midnight());
         GL33C.glUniform3f(shader.uniform("uHazeStars"),
                 Parameter.FOG.sunrise(), Parameter.FOG.midnight(), Parameter.STARS.midnight());
@@ -53,7 +62,14 @@ final class DashAtmosphereRenderer implements AutoCloseable {
         set(shader, "uExposure", 1.0F);
         float opacity = Atmosphere.customSkyOpacity();
         set(shader, "uOpacity", opacity);
-        if (opacity < .999F) {
+        if (pack) {
+            // Screen the light into the existing sky. Preserve destination alpha,
+            // sun highlights and the pack's cloud detail without sampling a live attachment.
+            GlStateManager._enableBlend();
+            GL33C.glBlendEquation(GL33C.GL_FUNC_ADD);
+            GlStateManager._blendFuncSeparate(GL33C.GL_ONE_MINUS_DST_COLOR, GL33C.GL_ONE_MINUS_SRC_ALPHA,
+                    GL33C.GL_ZERO, GL33C.GL_ONE);
+        } else if (opacity < .999F) {
             GlStateManager._enableBlend();
             GL33C.glBlendEquation(GL33C.GL_FUNC_ADD);
             GlStateManager._blendFuncSeparate(GL33C.GL_SRC_ALPHA, GL33C.GL_ONE_MINUS_SRC_ALPHA,

@@ -3,6 +3,7 @@
   "id": "dash-atmosphere-test",
   "version": "1.0.0",
   "environment": "client",
+  "mixins": ["dash-sky-test.mixins.json"],
   "entrypoints": { "client": ["com.dash.client.client.AtmosphereSmoke"] },
   "depends": { "dash-client": "*", "minecraft": "1.21.11", "fabricloader": ">=0.19.5" }
 }

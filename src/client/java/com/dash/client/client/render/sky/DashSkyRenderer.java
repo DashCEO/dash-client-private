@@ -23,7 +23,7 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL33C;
 
-/** Draws one isolated sky pass in Minecraft's frame graph before the terrain pass. */
+/** Renders the native Dash sky, or grades the pack's finished sky without rebuilding it. */
 public final class DashSkyRenderer {
     static final String SHADERS = "/assets/dash-client/shaders/sky/";
     private static final Matrix4f INVERSE = new Matrix4f();
@@ -69,7 +69,7 @@ public final class DashSkyRenderer {
             return;
         }
         settings = requested;
-        if (!settings.clouds()) {
+        if (packActive || !settings.clouds()) {
             CLOUDS.releaseTarget();
         }
         if (!packActive && settings.clouds() && settings.shadows()) {
@@ -127,7 +127,7 @@ public final class DashSkyRenderer {
     }
 
     public static void renderCloudShadows() {
-        if (drawnClouds && settings != null && settings.shadows()
+        if (!packActive && drawnClouds && settings != null && settings.shadows()
                 && settings.density() > 0 && settings.coverage() > 0 && FRAME.cloudVisibility > .001F) {
             drawnShadows = SHADOWS.render(FRAME, CLOUDS, vao);
         }
@@ -168,7 +168,7 @@ public final class DashSkyRenderer {
             GL33C.glDisable(GL33C.GL_STENCIL_TEST);
             GL33C.glDisable(GL33C.GL_FRAMEBUFFER_SRGB);
 
-            int cloudsTexture = settings.clouds() && FRAME.cloudVisibility > .001F
+            int cloudsTexture = !packActive && settings.clouds() && FRAME.cloudVisibility > .001F
                     ? CLOUDS.render(FRAME, settings, target.width, target.height) : 0;
             int liveFramebuffer = view.getFbo(device.directStateAccess(), target.getDepthTexture());
             GlStateManager._glBindFramebuffer(GL33C.GL_DRAW_FRAMEBUFFER, liveFramebuffer);
@@ -188,7 +188,7 @@ public final class DashSkyRenderer {
             }
             // Dash still owns the cloud layer when the camera cannot see its volume.
             // Its animated density continues to drive the terrain shadow pass.
-            drawnClouds = settings.clouds();
+            drawnClouds = !packActive && settings.clouds();
             return true;
         } catch (RuntimeException error) {
             failedSettings = settings;

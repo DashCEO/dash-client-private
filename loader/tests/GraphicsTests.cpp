@@ -92,7 +92,19 @@ void offline(const fs::path& root, Core& core, const Catalog& catalog) {
     try { core.prepareGraphics(bad, true); } catch (const dash::CoreError&) { rejected = true; }
     check(rejected && Core::sha256File(file) == Core::sha256Bytes("corrupt"), "corrupt ZIP accepted or overwritten");
     Core visuals(dash::AppPaths::under(root / L"Visuals", dash::Edition::Visuals), dash::releaseTrustStore());
-    check(!visuals.prepareGraphics(bad, true).prepared, "DashVisuals profile changed");
+    rejected = false;
+    try { visuals.prepareGraphics(bad, true); } catch (const dash::CoreError&) { rejected = true; }
+    check(rejected && Core::sha256File(file) == Core::sha256Bytes("corrupt"), "DashVisuals accepted corrupt ZIP");
+    // The main profile contains conflicting Iris copies. Only the private
+    // Visuals folder should influence a DashVisuals launch.
+    auto privateMods = game / L".dash-visuals/mods";
+    mod(privateMods / L"visual-iris.jar", "iris", catalog.get("iris").at("version").get<std::string>());
+    mod(privateMods / L"visual-sodium.jar", "sodium", catalog.get("sodium").at("version").get<std::string>());
+    auto separate = visuals.prepareGraphics(game, true);
+    check(separate.prepared && !separate.addIris && !separate.addSodium, "wrong edition graphics scan");
+    check(Core::sha256File(config) == Core::sha256Bytes(preference) && !wp::exists(zip), "Visuals changed Iris preferences");
+    mod(privateMods / L"conflict.jar", "vulkanmod", "1.0.0");
+    check(!visuals.prepareGraphics(game, false).prepared, "Visuals ignored a renderer conflict");
     std::cout << "PASS version conflicts, malformed JAR, disabled/custom config, duplicate, tampered ZIP, DashVisuals\n";
 }
 
@@ -132,6 +144,22 @@ void online(const fs::path& root, Core& core, const Catalog& catalog) {
     check(core.prepareGraphics(game, true).prepared, "cache repair failed");
     catalog.verify("iris", cached("iris"));
     check(checksum == Core::sha256File(jar), "unrelated mod modified");
+    Core visuals(dash::AppPaths::under(root / L"Visuals", dash::Edition::Visuals), dash::releaseTrustStore());
+    auto visMods = game / L".dash-visuals/mods";
+    wp::create_directories(visMods);
+    auto visPlan = visuals.prepareGraphics(game, true);
+    check(visPlan.prepared && visPlan.addIris && visPlan.addSodium, "Visuals isolated renderer plan");
+    for (int i = 0; i < 2; ++i) {
+        auto manualPlan = visuals.prepareGraphics(game, false);
+        check(manualPlan.prepared && !manualPlan.addIris && !manualPlan.addSodium, "Visuals manual launch incomplete");
+        for (auto id : {"sodium", "iris"}) {
+            catalog.verify(id, visMods / catalog.file(id));
+            check(!wp::exists(game / L"mods" / catalog.file(id)), "Visuals modified the main mods directory");
+        }
+        catalog.verify("shaderpack", pack);
+        check(!wp::exists(game / L".dash-visuals/shaderpacks") && checksum == Core::sha256File(jar), "shared game layout");
+    }
+    std::cout << "PASS independent Visuals manual and automatic graphics, shared shader pack, main mods preserved\n";
     std::cout << "PASS Modrinth SHA-256, Fabric IDs, cache repair, isolated/manual reinstall, renamed Iris, UTF-16 paths\n";
 }
 // Exercise the same signed-bundle installation and Fabric addMods path as the windowed
@@ -141,25 +169,30 @@ void session(const fs::path& root, const fs::path& bundle, const fs::path& fixtu
     check(!wp::exists(root), "session must use an unused QA directory");
     const auto game = root / L"game";
     wp::create_directories(game / L"mods");
-    Core core(dash::AppPaths::under(root / L"Loader"), dash::releaseTrustStore());
+    const bool visuals = wp::exists(bundle / L"DashVisualsLoader.exe");
+    const auto installDir = visuals ? game / L".dash-visuals" : game;
+    Core core(dash::AppPaths::under(root / L"Loader", visuals ? dash::Edition::Visuals : dash::Edition::Client),
+              dash::releaseTrustStore());
     auto release = core.readSignedBundle(bundle, DASH_GRAPHICS_TEST_VERSION, true);
     auto jar = core.fetchRuntime(release);
     auto installed = core.installRuntime(release, jar, game, false);
     check(installed.verified && installed.sha256 == release.runtime.sha256, "runtime not installed");
     core.ensureControl(game);
-    Core::inspectJar(fixture, "dash-atmosphere-test");
-    fs::copy_file(fixture, game / L"mods/test.jar");
+    Core::inspectJar(fixture, visuals ? "dash-visuals-test" : "dash-atmosphere-test");
+    fs::copy_file(fixture, installDir / L"mods/test.jar");
+    if (visuals) mod(game / L"mods/full-client-only.jar", "dash-client", "1.0.52");
     auto plan = core.prepareGraphics(game, true);
     check(plan.addIris && plan.addSodium && plan.prepared, "failed to install pinned renderers");
     Catalog catalog;
     catalog.verify("shaderpack", game / L"shaderpacks" / catalog.file("shaderpack"));
     const std::string sessionId = "4199471093d41435c241a60e7911d95c";
-    const auto list = game / L".dash-loader" / ("fabric-" + sessionId) / L"mods.txt";
+    const auto list = installDir / L".dash-loader" / ("fabric-" + sessionId) / L"mods.txt";
     {
         auto files = core.prepareFabricSession(game, release, sessionId, plan);
         std::ifstream stream(wp::io(list), std::ios::binary);
         std::string body((std::istreambuf_iterator<char>(stream)), {});
         stream.close();
+        check(body.find("full-client-only.jar") == std::string::npos, "full edition leaked into Visuals");
         for (const auto& name : {catalog.file("iris"), catalog.file("sodium"), fs::path(release.runtime.file),
                 fs::path("test.jar")}) {
             auto pos = body.find(name.string());

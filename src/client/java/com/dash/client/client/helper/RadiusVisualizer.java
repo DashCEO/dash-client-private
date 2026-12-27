@@ -1,5 +1,6 @@
 package com.dash.client.client.helper;
 
+import com.dash.client.client.render.PackWorldOverlays;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -186,7 +187,7 @@ public final class RadiusVisualizer {
     public void render(Minecraft client) {
         if (zones.isEmpty() && capture == null || client.level == null || client.options.hideGui
                 || !client.gameRenderer.getMainCamera().isInitialized() || style == null) return;
-        try (var ignored = client.levelRenderer.collectPerFrameGizmos()) {
+        try (var ignored = PackWorldOverlays.collect(client)) {
             if (capture != null && captureStyle != null) Gizmos.cuboid(capture.box(), captureStyle);
             for (Zone zone : zones) {
                 if (capture != null && capture.center().equals(zone.center())) continue;

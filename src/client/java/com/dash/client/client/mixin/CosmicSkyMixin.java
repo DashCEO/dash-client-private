@@ -17,7 +17,7 @@ abstract class CosmicSkyMixin {
     @Inject(method = "extractRenderState", at = @At("RETURN"))
     private void dash$cosmicSky(ClientLevel level, float partialTick, Camera camera,
                                SkyRenderState state, CallbackInfo ci) {
-        Atmosphere.applySky(level, state);
+        if (!DashSkyRenderer.shaderPackActive()) Atmosphere.applySky(level, state);
         DashSkyRenderer.captureSky(state);
         DashVisualEffects.captureSun(state.sunAngle);
     }

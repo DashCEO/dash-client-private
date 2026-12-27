@@ -74,6 +74,7 @@ public final class DashVisualEffects {
         ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloader(DashClient.id("ported_visual_effects"),
                 (ResourceManagerReloadListener) resources -> reload = true);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            com.dash.client.client.render.PackWorldOverlays.close();
             if (DashRenderManager.ownsCurrentContext(client)) close();
             else resetHistory();
         });

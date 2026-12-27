@@ -1565,12 +1565,16 @@ RenderMods renderMods(const fs::path& mods) {
 } // namespace
 
 GraphicsPlan Core::prepareGraphics(const fs::path& selected, bool isolated) {
-    if (paths_.edition != Edition::Client) return {};
     checkCancelled();
     Lock lock(paths_.root);
-    auto game = canonicalInstance(selected);
+    // Iris reads shaderpacks/ and its own preferences from gameDir. Fabric reads
+    // mods from the active edition only, even when both products share gameDir.
+    const auto instance = productDirectory(selected, paths_.edition);
+    const auto game = paths_.edition == Edition::Visuals ? instance.parent_path() : instance;
     Lock instanceLock(game);
-    auto mods = ownedPath(game, L"mods");
+    std::optional<Lock> privateLock;
+    if (paths_.edition == Edition::Visuals) privateLock.emplace(instance);
+    auto mods = ownedPath(instance, L"mods");
     auto existing = renderMods(mods);
     const auto& iris = graphicsFile("iris");
     const auto& sodium = graphicsFile("sodium");
@@ -1712,7 +1716,7 @@ std::unique_ptr<FabricSessionFiles> Core::prepareFabricSession(const fs::path& s
             throw CoreError("Invalid line break in a mod path.");
         body += utf8(path.native()) + "\n";
     }
-    if (paths_.edition == Edition::Client && graphicsPlan.prepared && (graphicsPlan.addIris || graphicsPlan.addSodium)) {
+    if (graphicsPlan.prepared && (graphicsPlan.addIris || graphicsPlan.addSodium)) {
         auto current = renderMods(mods);
         if (current.conflict || graphicsPlan.addIris != current.iris.empty()
                 || graphicsPlan.addSodium != current.sodium.empty())

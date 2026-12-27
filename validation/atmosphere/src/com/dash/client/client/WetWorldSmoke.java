@@ -188,6 +188,11 @@ final class WetWorldSmoke {
             capturedLightning = true;
             Screenshot.grab(c.gameDirectory, "FLASH.png", c.getMainRenderTarget(), 1, message -> {});
         }
+        boolean probe = pack && !BENCH && !SCENIC && switch (stage) {
+            case DRY, SUNRISE, MIDNIGHT, LIGHTING, COSMIC, SUNSET, FINISH -> true;
+            default -> false;
+        };
+        if (probe && ticks == 40) PackProbe.arm(stage.name());
         int duration = switch (stage) {
             case SETUP -> SCENIC ? 140 : 160;
             case DRY, WET, RESTORED, WET_AGAIN -> BENCH ? 145 : 92;
@@ -209,6 +214,7 @@ final class WetWorldSmoke {
                     stage == Stage.COSMIC || stage == Stage.SUNSET || stage == Stage.LIGHTING) {
                 check(DashSkyRenderer.skyRenderedThisFrame(), "missing custom sky " + stage);
             }
+            if (probe) check(PackProbe.finished(stage.name()), "pack probe did not run " + stage);
             if (stage == Stage.FINISH && pack) check(!DashSkyRenderer.skyRenderedThisFrame(), "Iris sky not restored");
             if (stage == Stage.GUI) check(DashRenderManager.ready(), "Glintwein offline");
             if (stage == Stage.LIGHTING) check(capturedLightning, "no lightning pulse during the test");
