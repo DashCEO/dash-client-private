@@ -51,6 +51,10 @@ public final class VisualsSmoke implements ClientModInitializer {
         require(FabricLoader.getInstance().isModLoaded("dash-visuals")
                 && !FabricLoader.getInstance().isModLoaded("dash-client"), "Visuals must load independently");
         System.out.println("VISUALS PASS isolated identity, full client not loaded");
+        if (Boolean.getBoolean("dash.overlay.test")) {
+            new OverlaySmoke().start();
+            return;
+        }
         if (Boolean.getBoolean("dash.wet.test") && !Boolean.getBoolean("dash.visuals.keys")) {
             new WetWorldSmoke().start();
             return;

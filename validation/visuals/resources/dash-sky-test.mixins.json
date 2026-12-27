@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "com.dash.skytest.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["SkyPassProbeMixin", "FixtureFocusMixin"],
+  "client": ["SkyPassProbeMixin", "OverlayProbeMixin", "FixtureFocusMixin"],
   "injectors": { "defaultRequire": 1 }
 }

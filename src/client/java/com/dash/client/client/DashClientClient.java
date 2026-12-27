@@ -15,6 +15,8 @@ import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import com.dash.client.client.render.PackWorldOverlays;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.input.KeyEvent;
@@ -135,6 +137,12 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("Night Vision", () -> tickNightVision(client));
         PauseManager.step("Auto Chunk Reload", AutoChunkReload::reset);
         PauseManager.step("Ore Highlight", OreHighlight::reset);
+    }
+
+    private static void renderIndicators(MultiBufferSource consumers) {
+        TargetEsp.render(consumers, Minecraft.getInstance());
+        ChinaHat.render(consumers);
+        OreHighlight.render(consumers);
     }
 
     private static void registerModuleTick(ClientTickEvents.EndTick callback) {
@@ -329,11 +337,13 @@ public class DashClientClient implements ClientModInitializer {
         WorldRenderEvents.BEFORE_ENTITIES.register(context -> DashSkyRenderer.renderCloudShadows());
         WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
         registerModuleTick(client -> TargetEsp.tick(client, TargetEsp.aimTrackingEnabled() ? getAimedTarget(client) : null));
-        WorldRenderEvents.AFTER_ENTITIES.register(context -> TargetEsp.render(context, Minecraft.getInstance()));
-        WorldRenderEvents.AFTER_ENTITIES.register(ChinaHat::render);
+        WorldRenderEvents.AFTER_ENTITIES.register(context -> {
+            if (TargetEsp.isEnabled() || ChinaHat.isEnabled() || OreHighlight.isEnabled()) {
+                PackWorldOverlays.indicators(context.consumers(), DashClientClient::renderIndicators);
+            }
+        });
         registerModuleTick(AutoChunkReload::tick);
         registerModuleTick(OreHighlight::tick);
-        WorldRenderEvents.AFTER_ENTITIES.register(OreHighlight::render);
 
         HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath("dash-client", "hud"),

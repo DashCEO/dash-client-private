@@ -1,7 +1,7 @@
 package com.dash.client.client;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.Mth;
@@ -42,7 +42,7 @@ final class ChinaHat {
         enabled = !enabled;
     }
 
-    static void render(WorldRenderContext context) {
+    static void render(MultiBufferSource consumers) {
         if (!enabled || SaveMode.isPaused()) {
             return;
         }
@@ -52,7 +52,7 @@ final class ChinaHat {
         if (player == null || client.level == null
                 || !player.isAlive() || player.isSpectator() || player.isInvisible() || player.isSleeping()
                 || player.isVisuallySwimming() || player.isFallFlying() || player.isAutoSpinAttack()
-                || context.consumers() == null) {
+                || consumers == null) {
             return;
         }
 
@@ -83,7 +83,7 @@ final class ChinaHat {
                 .scale(modelScale)
                 .translate(0.0F, 0.575F, 0.0F);
 
-        VertexConsumer vertices = context.consumers().getBuffer(RenderTypes.debugQuads());
+        VertexConsumer vertices = consumers.getBuffer(RenderTypes.debugQuads());
         for (int ring = 0; ring < CONE.length - 1; ring++) {
             drawBand(vertices, pose, CONE[ring], CONE[ring + 1]);
         }
