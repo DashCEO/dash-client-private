@@ -94,9 +94,14 @@ public final class WardenModule {
         if (registered) return;
         registered = true;
         ClientTickEvents.END_CLIENT_TICK.register(WardenModule::tick);
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> stop(client));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            WardenTeach.interrupt();
+            stop(client);
+        });
+        WardenTeach.register();
         WardenSettings.load();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            WardenTeach.shutdown();
             stop(client);
             WardenSettings.flush();
         });
@@ -150,6 +155,10 @@ public final class WardenModule {
         if (explorationRadius < 4 || explorationRadius > SEARCH_RADIUS) throw new IllegalArgumentException("Invalid patrol radius");
         if (!client.isSameThread()) { client.execute(() -> start(client, explorationRadius)); return; }
         if (isRunning()) return;
+        if (WardenTeach.active() || WardenTeach.saving()) {
+            message(client, WardenTeach.status() + (WardenTeach.active() ? " · /ai stop" : ""));
+            return;
+        }
         if (SaveMode.isPaused() || client.player == null || client.level == null || client.gameMode == null
                 || client.getConnection() == null || !client.player.isAlive() || client.player.isSpectator()) {
             reject(client, "Enter a world with Dash active before starting Warden");
@@ -188,6 +197,7 @@ public final class WardenModule {
 
     public static void stop(Minecraft client) {
         if (!client.isSameThread()) { client.execute(() -> stop(client)); return; }
+        if (SaveMode.isPaused()) WardenTeach.interrupt();
         boolean active = isRunning();
         cleanup(client);
         if (active) {
@@ -197,6 +207,7 @@ public final class WardenModule {
     }
 
     private static void tick(Minecraft client) {
+        WardenTeach.tick(client);
         if (!isRunning()) return;
         try {
             if (SaveMode.isPaused()) { stop(client); return; }
@@ -648,6 +659,7 @@ public final class WardenModule {
 
     private static boolean allowCommand(String command) {
         String[] parts = command.strip().split("\\s+");
+        if (WardenTeach.handle(parts)) return false;
         if (!parts[0].equalsIgnoreCase("warden") && !parts[0].equalsIgnoreCase("autowarden")) return true;
         Minecraft client = Minecraft.getInstance();
         String action = parts.length == 2 ? parts[1].toLowerCase(Locale.ROOT) : "status";
@@ -663,4 +675,6 @@ public final class WardenModule {
         }
         return false;
     }
+
+    public static void onPositionCorrection() { WardenTeach.correction(); }
 }

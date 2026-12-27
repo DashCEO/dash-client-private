@@ -28,9 +28,13 @@ final class WardenMotion {
     }
 
     void turn(int tick, float yawError, float pitchError, boolean chest, int percent) {
+        turn(tick, yawError, pitchError, chest, percent, percent);
+    }
+
+    void turn(int tick, float yawError, float pitchError, boolean chest, int percent, int pitchPercent) {
         boolean continuous = turnTick == tick - 1;
         yawStep = step(yawError, continuous ? yawStep : 0, chest ? 30 : 35, percent);
-        pitchStep = chest ? step(pitchError, continuous ? pitchStep : 0, 25, percent) : 0;
+        pitchStep = chest ? step(pitchError, continuous ? pitchStep : 0, 25, pitchPercent) : 0;
         turnTick = tick;
     }
 

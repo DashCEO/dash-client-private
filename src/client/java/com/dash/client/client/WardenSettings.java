@@ -14,7 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.Util;
 
 /** Saved preferences only. Applying a profile never starts or resumes a run. */
-record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoothness, int cameraSmoothness) {
+record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoothness, int cameraSmoothness, int styleId) {
     enum Mode {
         FULL, COUNT;
         String label() {
@@ -28,7 +28,12 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
             WardenMotion.DEFAULT_MOVEMENT, WardenMotion.DEFAULT_CAMERA);
     private static CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
 
+    WardenSettings(Mode mode, int limit, String coordinates, int movementSmoothness, int cameraSmoothness) {
+        this(mode, limit, coordinates, movementSmoothness, cameraSmoothness, 0);
+    }
+
     WardenSettings {
+        if (styleId < 0) throw new IllegalArgumentException("Invalid Warden style");
         if (movementSmoothness < 0 || movementSmoothness > 100 || cameraSmoothness < 0 || cameraSmoothness > 100)
             throw new IllegalArgumentException("Invalid Warden smoothness");
         if (mode == null || limit < 1 || limit > MAX_CHESTS || coordinates == null || coordinates.length() > 96)
@@ -57,28 +62,42 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
 
     static boolean setMode(int index) {
         return index >= 0 && index < Mode.values().length && update(new WardenSettings(Mode.values()[index],
-                current.limit, current.coordinates, current.movementSmoothness, current.cameraSmoothness));
+                current.limit, current.coordinates, current.movementSmoothness, current.cameraSmoothness, current.styleId));
     }
 
     static boolean setLimit(int count) {
         return count >= 1 && count <= MAX_CHESTS && update(new WardenSettings(current.mode, count, current.coordinates,
-                current.movementSmoothness, current.cameraSmoothness));
+                current.movementSmoothness, current.cameraSmoothness, current.styleId));
     }
 
     static boolean setCoordinates(String coordinates) {
         try { return update(new WardenSettings(current.mode, current.limit, coordinates,
-                current.movementSmoothness, current.cameraSmoothness)); }
+                current.movementSmoothness, current.cameraSmoothness, current.styleId)); }
         catch (IllegalArgumentException invalid) { return false; }
     }
 
     static boolean setMovementSmoothness(int percent) {
         return percent >= 0 && percent <= 100 && update(new WardenSettings(current.mode, current.limit,
-                current.coordinates, percent, current.cameraSmoothness));
+                current.coordinates, percent, current.cameraSmoothness, current.styleId));
     }
 
     static boolean setCameraSmoothness(int percent) {
         return percent >= 0 && percent <= 100 && update(new WardenSettings(current.mode, current.limit,
-                current.coordinates, current.movementSmoothness, percent));
+                current.coordinates, current.movementSmoothness, percent, current.styleId));
+    }
+
+    static boolean setStyleId(int id) {
+        if (id < 0 || (id != 0 && !WardenTeach.styleIds().contains(id))) return false;
+        return update(new WardenSettings(current.mode, current.limit, current.coordinates,
+                current.movementSmoothness, current.cameraSmoothness, id));
+    }
+
+    static String styleLabel() {
+        return text("Стиль руху", "Стиль движения", "Movement style");
+    }
+
+    static String styleName(int id) {
+        return id == 0 ? text("Вручну", "Вручную", "Manual") : "Teach" + id;
     }
 
     static String movementLabel() {
@@ -95,6 +114,7 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
         values.setProperty("warden.targets", current.coordinates);
         values.setProperty("warden.movementSmoothness", Integer.toString(current.movementSmoothness));
         values.setProperty("warden.cameraSmoothness", Integer.toString(current.cameraSmoothness));
+        values.setProperty("warden.styleId", Integer.toString(current.styleId));
     }
 
     static boolean apply(Properties values) {
@@ -103,11 +123,15 @@ record WardenSettings(Mode mode, int limit, String coordinates, int movementSmoo
     }
 
     private static WardenSettings read(Properties values) {
+        // Older settings and profiles imported without their local Teach data use the saved sliders.
+        int style = Integer.parseInt(values.getProperty("warden.styleId", "0"));
+        if (style > 0 && !WardenTeach.styleIds().contains(style)) style = 0;
         return new WardenSettings(Mode.valueOf(values.getProperty("warden.mode", current.mode.name())),
                 Integer.parseInt(values.getProperty("warden.limit", Integer.toString(current.limit))),
                 values.getProperty("warden.targets", current.coordinates),
                 Integer.parseInt(values.getProperty("warden.movementSmoothness", Integer.toString(current.movementSmoothness))),
-                Integer.parseInt(values.getProperty("warden.cameraSmoothness", Integer.toString(current.cameraSmoothness))));
+                Integer.parseInt(values.getProperty("warden.cameraSmoothness", Integer.toString(current.cameraSmoothness))),
+                style);
     }
 
     private static Path file() { return FabricLoader.getInstance().getConfigDir().resolve("dash-warden.properties"); }

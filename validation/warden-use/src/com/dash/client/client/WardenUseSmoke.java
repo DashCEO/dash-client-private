@@ -68,6 +68,8 @@ public final class WardenUseSmoke implements ClientModInitializer {
     public static int corrections;
     private final WardenDetourChecks detours = new WardenDetourChecks();
     private final WardenRouteChecks routes = new WardenRouteChecks();
+    private final WardenTeachChecks teach = new WardenTeachChecks();
+    private boolean checkingDisconnect;
 
     @Override public void onInitializeClient() {
         check(System.getProperty("dash.wardenUse.test") != null, "Isolated directory required");
@@ -85,6 +87,16 @@ public final class WardenUseSmoke implements ClientModInitializer {
                     commands++;
                     return 1;
                 })));
+        if (Boolean.getBoolean("dash.teachOnly")) {
+            // A leaked local command would be accepted here rather than silently
+            // rejected as unknown. The smoke run must finish with zero receipts.
+            CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+                    dispatcher.register(Commands.literal("ai").then(Commands.argument("args",
+                            com.mojang.brigadier.arguments.StringArgumentType.greedyString()).executes(context -> {
+                        commands++;
+                        return 1;
+                    }))));
+        }
         // A test END_CLIENT_TICK listener may run before the production listener.
         // Observe the interpolation in the render pass after both have completed.
         WorldRenderEvents.AFTER_ENTITIES.register(context -> {
@@ -102,6 +114,21 @@ public final class WardenUseSmoke implements ClientModInitializer {
         if (done) return;
         try {
             check(System.nanoTime() < deadline, "Test timeout");
+            if (checkingDisconnect) {
+                if (client.level != null || WardenTeach.saving()) return;
+                check(!WardenTeach.active() && WardenTeach.draftIds().equals(List.of(1)),
+                        "World exit didn't checkpoint Teach1");
+                var disk = new WardenTeachStore(FabricLoader.getInstance().getConfigDir().resolve("dash-warden-teach"),
+                        Runnable::run);
+                disk.load();
+                check(disk.draft(1) != null && disk.draft(1).samples() > disk.style(1).samples(),
+                        "Incomplete draft on disk");
+                System.out.println("TEACH PASS real world exit preserved both original and draft");
+                System.out.println(ID + "TEACH SUCCESS");
+                done = true;
+                client.execute(client::stop);
+                return;
+            }
             if (!requested && client.screen instanceof AccessibilityOnboardingScreen) {
                 client.options.onboardingAccessibilityFinished();
                 client.setScreen(new TitleScreen());
@@ -120,10 +147,28 @@ public final class WardenUseSmoke implements ClientModInitializer {
             if (!requested || client.player == null || client.level == null || client.getOverlay() != null) return;
             check(client.getSingleplayerServer() != null && client.getConnection().getConnection().isMemoryConnection(),
                     "Only the integrated server is permitted");
-            Field grabbed = MouseHandler.class.getDeclaredField("mouseGrabbed");
+            String field = FabricLoader.getInstance().getMappingResolver().getCurrentRuntimeNamespace().equals("intermediary")
+                    ? "field_1783" : "mouseGrabbed";
+            Field grabbed = MouseHandler.class.getDeclaredField(field);
             grabbed.setAccessible(true);
             grabbed.setBoolean(client.mouseHandler, true);
             ticks++;
+            if (Boolean.getBoolean("dash.teachOnly")) {
+                if (ticks < 35) return;
+                if (ticks == 35 && !Boolean.getBoolean("dash.teachRestore")) testSettings();
+                if (teach.tick(client)) {
+                    check(commands == 0 && !WardenModule.isRunning(), "Unexpected command or active route");
+                    if (!Boolean.getBoolean("dash.teachRestore")) {
+                        checkingDisconnect = true;
+                        client.disconnectFromWorld(Component.literal("Teach QA"));
+                        return;
+                    }
+                    System.out.println(ID + "TEACH SUCCESS");
+                    done = true;
+                    client.execute(client::stop);
+                }
+                return;
+            }
             if (Boolean.getBoolean("dash.routeOnly")) {
                 if (ticks >= 35 && (Boolean.getBoolean("dash.detours") ? detours.tick(client) : routes.tick(client))) {
                     check(commands == 0 && !WardenModule.isRunning(), "Unexpected command or active route");
@@ -156,9 +201,8 @@ public final class WardenUseSmoke implements ClientModInitializer {
                 case 1 -> {
                     if (ticks == 16) client.setScreen(new WardenScreen(null));
                     if (ticks < 22) return;
-                    check(client.screen instanceof WardenScreen && client.screen.children().size() == 7
-                            && client.screen.children().get(5) instanceof net.minecraft.client.gui.components.AbstractSliderButton
-                            && client.screen.children().get(6) instanceof net.minecraft.client.gui.components.AbstractSliderButton,
+                    check(client.screen instanceof WardenScreen && client.screen.children().stream()
+                            .filter(net.minecraft.client.gui.components.AbstractSliderButton.class::isInstance).count() == 2,
                             "Warden screen with movement and camera sliders");
                     ((net.minecraft.client.gui.components.Button) client.screen.children().getFirst()).onPress(
                             new net.minecraft.client.input.KeyEvent(org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER, 0, 0));
@@ -537,11 +581,13 @@ public final class WardenUseSmoke implements ClientModInitializer {
         var warden = list.stream().filter(m -> m.id().equals("Auto Warden")).findFirst().orElseThrow();
         check(slow.category().equals("Utility") && DashModuleSettings.controls(slow).size() == 3, "No Slow settings");
         var controls = DashModuleSettings.controls(warden);
-        check(controls.size() == 4 && controls.getFirst().setValue(1), "Set mode");
+        check(controls.size() == 6 && controls.getFirst().setValue(1), "Set mode");
         controls = DashModuleSettings.controls(warden);
-        check(controls.size() == 5 && controls.get(1).setValue(2), "Set limit");
-        check(controls.get(2).id().equals("warden.movementSmoothness") && controls.get(2).setValue(60)
-                && controls.get(3).id().equals("warden.cameraSmoothness") && controls.get(3).setValue(75)
+        check(controls.size() == 7 && controls.get(1).setValue(2), "Set limit");
+        check(controls.get(2).id().equals("warden.teach") && !controls.get(2).bool()
+                && controls.get(3).id().equals("warden.style") && controls.get(3).index() == 0, "Manual defaults");
+        check(controls.get(4).id().equals("warden.movementSmoothness") && controls.get(4).setValue(60)
+                && controls.get(5).id().equals("warden.cameraSmoothness") && controls.get(5).setValue(75)
                 && WardenSettings.current().movementSmoothness() == 60 && WardenSettings.current().cameraSmoothness() == 75,
                 "Independent smoothness sliders");
         check(controls.getLast().setValue("1 -10 23; 2 3 4") && WardenSettings.current().targets().size() == 2

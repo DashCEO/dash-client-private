@@ -36,6 +36,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private final long opened = System.nanoTime();
     private final List<ModuleRow> modules = new ArrayList<>(), results = new ArrayList<>();
     private List<DashModuleSettings.Control> controls = List.of();
+    private boolean waitingForTeachSave;
     private int controlsHeight;
     private float[] controlToggles = new float[0];
     private float blurToggle = -1;
@@ -120,6 +121,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
 
     private void select(ModuleRow row) {
         selected = row;
+        waitingForTeachSave = row != null && row.module.id().equals("Auto Warden") && WardenTeach.saving();
         controls = row == null ? List.of() : DashModuleSettings.controls(row.module);
         controlToggles = new float[controls.size()];
         controlsHeight = 0;
@@ -168,6 +170,13 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             search.setX(searchBounds.x + 22); search.setY(searchBounds.y + (wide ? 11 : 8));
             search.setWidth(Math.max(12, searchBounds.width - 28));
         }
+    }
+
+    @Override public void tick() {
+        super.tick();
+        // Stop can finish asynchronously while this settings panel remains open.
+        if (waitingForTeachSave && !WardenTeach.saving() && popup == Popup.NONE && dragging == null)
+            refreshModuleControls();
     }
 
     @Override public void renderBackground(GuiGraphics graphics, int x, int y, float delta) {}
@@ -728,7 +737,11 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case SELECTED_STAR -> { if (selected != null) { DashAppearance.toggleFavorite(selected.module.id()); if (favoritesOnly) filter(); } }
             case CONFIGURE -> { if (selected != null && selected.module.configure() != null) selected.module.configure().run(); }
             case KEY_CAPTURE -> { if (selected != null) captureKey = DashModuleBindings.bindingFor(selected.module); closePopup(); }
-            case SETTING_TOGGLE -> { if (!controls.get(h.data).setValue(!controls.get(h.data).bool())) failed(); }
+            case SETTING_TOGGLE -> {
+                var control = controls.get(h.data);
+                if (!control.setValue(!control.bool())) failed();
+                else if (control.id().equals("warden.teach") && minecraft.screen == this) refreshModuleControls();
+            }
             case SETTING_CHOICE -> openPopup(Popup.CHOICE, h, h.data);
             case SETTING_MULTI -> openPopup(Popup.MULTI, h, h.data);
             case SETTING_TEXT -> openPopup(Popup.TEXT, h, h.data);
@@ -805,7 +818,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 var control = controls.get(popupControl);
                 if (!control.setValue(index)) failed();
                 closePopup();
-                if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")) refreshModuleControls();
+                if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")
+                        || control.id().equals("warden.style")) refreshModuleControls();
             }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
             default -> { }

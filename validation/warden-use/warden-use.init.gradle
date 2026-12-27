@@ -37,8 +37,32 @@ gradle.beforeProject { project ->
             if (project.hasProperty('dashRouteOnly')) vmArg '-Ddash.routeOnly=true'
             if (project.hasProperty('dashWalkOnly')) vmArg '-Ddash.walkOnly=true'
             if (project.hasProperty('dashCancelOnly')) vmArg '-Ddash.cancelOnly=true'
+            if (project.hasProperty('dashTeach')) vmArg '-Ddash.teachOnly=true'
+            if (project.hasProperty('dashTeachRestore')) {
+                String fixture = project.property('dashTeachRestore')
+                def previous = new File(root, fixture).canonicalFile
+                if (!project.hasProperty('dashTeach') || !(fixture ==~ /smoke-[0-9a-f-]{36}/)
+                        || previous.parentFile != root || previous == isolated)
+                    throw new GradleException('Expected a previous isolated Teach run')
+                vmArg '-Ddash.teachRestore=true'
+                task {
+                    doFirst {
+                        def source = new File(previous, 'config')
+                        ['dash-warden.properties', 'dash-warden-teach/Teach1.properties',
+                         'dash-warden-teach/Teach2.properties'].each { relative ->
+                            def original = new File(source, relative)
+                            def destination = new File(isolated, 'config/' + relative)
+                            if (original.canonicalFile != original.absoluteFile || destination.canonicalFile != destination.absoluteFile)
+                                throw new GradleException('Unexpected settings path')
+                            destination.parentFile.mkdirs()
+                            java.nio.file.Files.copy(original.toPath(), destination.toPath())
+                        }
+                    }
+                }
+            }
             programArgs('--username', 'DashWardenQA', '--width', '854', '--height', '480', '--disableMultiplayer')
-            def marker = project.hasProperty('dashRouteOnly') ? 'WARDEN_USE ROUTE SUCCESS' :
+            def marker = project.hasProperty('dashTeach') ? 'WARDEN_USE TEACH SUCCESS' :
+                    project.hasProperty('dashRouteOnly') ? 'WARDEN_USE ROUTE SUCCESS' :
                     project.hasProperty('dashWalkOnly') ? 'NO_SLOW WALK_ONLY SUCCESS' : 'WARDEN_USE SUCCESS'
             task {
                 dependsOn(project.tasks.named(tests.classesTaskName))

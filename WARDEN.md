@@ -13,6 +13,19 @@ Manual chest collection for Minecraft 1.21.11 / Fabric Loader 0.19.5.
 - `/autowarden` accepts the same subcommands.
 - Starting is always manual. Saved profiles and reconnects do not start a job.
 
+## Teach
+
+1. In a world, choose **Auto Warden → Teach** or enter `/ai teach Warden`. The aliases `/ai teach Auto warden` and `/ai teach AutoWarden` do the same thing. These commands and `/ai stop` stay on the client.
+2. The first recording uses Teach1. Later sessions ask whether to add examples to an existing style, resume its draft, or create another style. Opening the chooser stops an active Warden route. Cancelling does not start recording or resume the route.
+3. Walk and turn by hand. Show an open area, a corridor with walls on both sides, a jump onto a one-block rise, and a stop before a chest. Open the chest to confirm the approach. Taking items is optional. Passing by or trying a blocked chest does not teach an opening.
+4. Finish with `/ai stop` or switch off **Teach**. Select the saved style under **Movement style** before starting Auto Warden. Select **Manual** to restore the two sliders. Saving a style never starts a route.
+
+Teach stores local per-situation averages and sample counts in `config/dash-warden-teach/TeachN.properties`. The short pre-click history exists only in memory. Styles contain no chat, raw key history or route coordinates. The ordinary coordinates setting for a manual chest list is separate. Movement style controls steering, turn easing, jump timing and braking within the navigator's existing limits. It cannot replay a path or make an unreachable chest reachable.
+
+Only actions with examples are learned. Missing actions use normal controls. Dash's automatic sprint yields during recording. Switch off Aim Assist and Packet Fly to record manual movement. Menus, loss of focus, position corrections and assisted movement interrupt sampling. An empty lesson does not create or replace a style.
+
+The client checkpoints new examples every 100 ticks and on world exit. An unfinished lesson stays separate from the last saved style. Choose **Resume draft** to continue and explicitly finish to replace the style. A forced shutdown may lose examples since the latest checkpoint. Dash profiles remember the selected slot. They do not export training data. A missing slot falls back to Manual.
+
 ## Workflow
 
 1. Search chest block states in loaded chunks within a fixed 128-block sphere around the starting position. Block-entity tags are optional. The centre stays fixed while the player walks.
@@ -50,3 +63,5 @@ Run `gradlew.bat -I validation/warden-use/warden-use.init.gradle -PdashGameJava2
 For navigation regressions, add `-PdashRouteOnly` to the isolated game command. A fresh platform covers open ground, stairs, a thin obstruction between two valid standing positions, and server corrections. Each course runs with movement/camera at 65/70, 0/70, 65/0, 0/0 and 100/100. The test server supplies the corrections only in the last course. The test counts them without changing how the client applies them.
 
 Use `-PdashRouteOnly -PdashDetours` for moving obstructions, cancellation, alternate approaches, deferral, patrol return and finite coordinate lists. Check for `WARDEN_USE ROUTE SUCCESS` on each run.
+
+Run `gradlew.bat -I validation/warden-use/warden-use.init.gradle -PdashGameJava21 -PdashTeach runRtxSafeClient` to exercise Teach on a fresh platform. The test sends all three commands through the chat screen, compares Manual and Teach1, verifies Teach2 on a raised corridor, and disconnects during training. Wait for `WARDEN_USE TEACH SUCCESS`. Repeat with `-PdashTeachRestore=smoke-<UUID>` using that run's directory name under `validation/warden-use/run`. The second client starts in a new directory with copies of the test settings and the two profiles and must wait for the user's choice before resuming the draft.

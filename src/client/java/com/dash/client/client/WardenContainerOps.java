@@ -415,6 +415,7 @@ public final class WardenContainerOps {
     }
 
     public static void onOpenScreen(Minecraft client, ClientboundOpenScreenPacket packet) {
+        WardenTeach.opened(client, packet.getContainerId());
         WardenContainerOps current = observer;
         if (!observing(client, current) || current.operation != Operation.OPEN) return;
         if (client.player.containerMenu instanceof ChestMenu chest && chest.containerId == packet.getContainerId()

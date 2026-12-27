@@ -114,16 +114,35 @@ final class DashModuleSettings {
                             () -> WardenSettings.current().limit(), n -> WardenSettings.setLimit(n.intValue()),
                             1, WardenSettings.MAX_CHESTS, 1));
                 }
-                result.add(slider("warden.movementSmoothness", WardenSettings.movementLabel() + " (%)",
-                        text("Розгін і гальмування біля поворотів та скринь", "Разгон и торможение у поворотов и сундуков",
-                                "Ease into motion and slow before corners and chests"),
-                        () -> WardenSettings.current().movementSmoothness(),
-                        n -> WardenSettings.setMovementSmoothness(n.intValue()), 0, 100, 1));
-                result.add(slider("warden.cameraSmoothness", WardenSettings.cameraLabel() + " (%)",
-                        text("Повороти на маршруті й перед відкриттям скрині", "Повороты в пути и перед открытием сундука",
-                                "Smooth turns while walking and facing a chest"),
-                        () -> WardenSettings.current().cameraSmoothness(),
-                        n -> WardenSettings.setCameraSmoothness(n.intValue()), 0, 100, 1));
+                result.add(toggle("warden.teach", "Teach",
+                        WardenTeach.active() || WardenTeach.saving() ? WardenTeach.status()
+                                : text("Навчай на власних рухах. Вимкни, щоб зберегти.",
+                                "Обучай на своих движениях. Выключи, чтобы сохранить.",
+                                "Learn from your movements. Turn off to save."),
+                        WardenTeach::active, WardenTeach::setActive));
+                // Keep menu indices tied to this snapshot, including gaps left by unfinished drafts.
+                List<Integer> styles = new ArrayList<>();
+                styles.add(0);
+                styles.addAll(WardenTeach.styleIds());
+                result.add(choice("warden.style", WardenSettings.styleLabel(),
+                        text("Вибери збережений стиль або налаштуй повзунки вручну",
+                                "Выбери сохранённый стиль или настрой ползунки вручную",
+                                "Choose a saved style or use the manual sliders"),
+                        () -> Math.max(0, styles.indexOf(WardenSettings.current().styleId())),
+                        i -> WardenSettings.setStyleId(styles.get(i)),
+                        styles.stream().map(WardenSettings::styleName).toList()));
+                if (WardenSettings.current().styleId() == 0) {
+                    result.add(slider("warden.movementSmoothness", WardenSettings.movementLabel() + " (%)",
+                            text("Розгін і гальмування біля поворотів та скринь", "Разгон и торможение у поворотов и сундуков",
+                                    "Ease into motion and slow before corners and chests"),
+                            () -> WardenSettings.current().movementSmoothness(),
+                            n -> WardenSettings.setMovementSmoothness(n.intValue()), 0, 100, 1));
+                    result.add(slider("warden.cameraSmoothness", WardenSettings.cameraLabel() + " (%)",
+                            text("Повороти на маршруті й перед відкриттям скрині", "Повороты в пути и перед открытием сундука",
+                                    "Smooth turns while walking and facing a chest"),
+                            () -> WardenSettings.current().cameraSmoothness(),
+                            n -> WardenSettings.setCameraSmoothness(n.intValue()), 0, 100, 1));
+                }
                 result.add(new Control("warden.targets", Kind.TEXT,
                         text("Координати скринь", "Координаты сундуков", "Chest coordinates"),
                         text("X Y Z; X Y Z або порожньо для автопошуку", "X Y Z; X Y Z или пусто для автопоиска",

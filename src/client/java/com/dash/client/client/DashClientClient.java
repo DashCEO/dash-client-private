@@ -391,6 +391,7 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     static AimAssist.Settings profileAimSettings() { return AIM_ASSIST.settings(); }
+    static boolean wardenInputAssisted() { return packetFlyEnabled || AIM_ASSIST.isEnabled(); }
     static AimAssist.Options aimOptions() { return AIM_ASSIST.options(); }
     static boolean updateAimOptions(AimAssist.Options options) { return AIM_ASSIST.updateOptions(options); }
     static void captureAimOptions(java.util.Properties profile) { AIM_ASSIST.capture(profile); }
@@ -581,7 +582,8 @@ public class DashClientClient implements ClientModInitializer {
             dashTickCounter++;
             tickNightVision(client);
 
-            if (sprintEnabled && !WardenModule.isRunning()) {
+            if (WardenTeach.active() && dashSprintOwner != null) releaseDashSprint(client);
+            if (sprintEnabled && !WardenModule.isRunning() && !WardenTeach.active()) {
                 tickSprint(client);
             }
             if (autoTotemEnabled) {

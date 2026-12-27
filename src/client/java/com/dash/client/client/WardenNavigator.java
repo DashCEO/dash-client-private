@@ -79,6 +79,9 @@ public final class WardenNavigator implements AutoCloseable {
     private boolean walking;
     private boolean closed;
     private final WardenSettings controls = WardenSettings.current();
+    private final WardenStyle style = WardenTeach.style(controls.styleId());
+    private WardenStyle.Scene terrain = WardenStyle.Scene.OPEN;
+    private boolean interpolateYaw, interpolatePitch;
     private final WardenMotion motion = new WardenMotion();
 
     public Status status() { return status; }
@@ -276,7 +279,15 @@ public final class WardenNavigator implements AutoCloseable {
             Step next = path.get(pathIndex);
             double dx = next.x + 0.5 - player.getX();
             double dz = next.z + 0.5 - player.getZ();
-            if (dx * dx + dz * dz > 0.15 || Math.abs(next.y - player.getY()) > 0.65) break;
+            double tolerance = .15;
+            if (style != null) {
+                terrain = !player.onGround() || Math.abs(next.y - player.getY()) >= .1
+                        ? WardenStyle.Scene.STAIRS : WardenTerrain.passage(player, dx, dz);
+                WardenStyle.Scene stop = movementScene();
+                if (pathIndex == path.size() - 1 && player.onGround() && stop != null)
+                    tolerance = style.stopRadiusSquared(stop);
+            }
+            if (dx * dx + dz * dz > tolerance || Math.abs(next.y - player.getY()) > 0.65) break;
             if (pathIndex == path.size() - 1) {
                 // Let natural momentum stop before checking the final eye position. A waypoint
                 // tolerance of ~0.39 blocks is too loose for a ray past a wall or near max reach.
@@ -354,7 +365,9 @@ public final class WardenNavigator implements AutoCloseable {
         double brakeDistance = Double.POSITIVE_INFINITY;
         double lookX = dx, lookZ = dz;
         boolean levelGround = player.onGround() && Math.abs(target.y - player.getY()) < .1;
+        WardenStyle.Scene scene = movementScene();
         int smoothness = controls.movementSmoothness();
+        if (style != null && scene != null) smoothness = style.movement(scene, smoothness);
         if (pathIndex == path.size() - 1) {
             brakeDistance = distance;
         } else if (pathIndex > 0) {
@@ -374,11 +387,18 @@ public final class WardenNavigator implements AutoCloseable {
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-lookX, lookZ));
         turn(player, desiredYaw, player.getXRot(), false);
         float remaining = Mth.wrapDegrees(desiredYaw - player.getYRot());
+        boolean learnedApproach = style != null && player.onGround() && scene == WardenStyle.Scene.STAIRS
+                && style.count(scene, WardenStyle.Metric.WALK) > 0;
         boolean forward = Math.abs(remaining) < 35.0F
-                && motion.walk(smoothness, levelGround, brakeDistance, remaining);
+                && motion.walk(smoothness, levelGround || learnedApproach, brakeDistance, remaining);
         boolean jump = forward && player.onGround() && target.y - player.getY() > player.maxUpStep()
-                && dx * dx + dz * dz < 2.7;
+                && dx * dx + dz * dz < (style == null ? 2.7 : style.jumpDistanceSquared());
         holdKeys(client, forward, jump);
+    }
+
+    private WardenStyle.Scene movementScene() {
+        return pathIndex == path.size() - 1 && WardenModule.state() == WardenModule.State.Moving
+                ? WardenStyle.Scene.CHEST : terrain;
     }
 
     private boolean openBend(Minecraft client, Step previous, Step target, Step next) {
@@ -400,15 +420,23 @@ public final class WardenNavigator implements AutoCloseable {
     }
 
     void turn(LocalPlayer player, float yaw, float pitch, boolean chest) {
+        WardenStyle.Scene scene = chest ? WardenStyle.Scene.CHEST : terrain;
+        int horizontal = controls.cameraSmoothness(), vertical = horizontal;
+        if (style != null && scene != null) {
+            horizontal = style.camera(scene, WardenStyle.Metric.YAW, horizontal);
+            vertical = style.camera(scene, WardenStyle.Metric.PITCH, vertical);
+        }
+        interpolateYaw = horizontal != 0;
+        interpolatePitch = chest && vertical != 0;
         motion.turn(player.tickCount, Mth.wrapDegrees(yaw - player.getYRot()), pitch - player.getXRot(),
-                chest, controls.cameraSmoothness());
+                chest, horizontal, vertical);
         player.setYRot(player.getYRot() + motion.yawStep());
         if (chest) player.setXRot(Mth.clamp(player.getXRot() + motion.pitchStep(), -90f, 90f));
         player.yHeadRot = player.getYRot();
     }
 
     float cameraOffset(int tick, float partialTick, boolean yaw) {
-        return controls.cameraSmoothness() == 0 ? 0 : motion.cameraOffset(tick, partialTick, yaw);
+        return (yaw ? interpolateYaw : interpolatePitch) ? motion.cameraOffset(tick, partialTick, yaw) : 0;
     }
 
     private void fail(Minecraft client, String reason) {
