@@ -16,6 +16,21 @@ gradle.beforeProject { project ->
         tests.resources.setSrcDirs([new File(suite, 'resources')])
         tests.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        // Run the probe alongside a release jar and the unmodified Iris/Sodium jars.
+        def smokeJar = project.tasks.register('packageNoRenderSmoke', org.gradle.jvm.tasks.Jar) {
+            from(tests.output)
+            archiveFileName.set('no-render-qa-named.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('no-render-qa'))
+        }
+        def loader = project.plugins.getPlugin('net.fabricmc.fabric-loom-remap').class.classLoader
+        project.tasks.register('remapNoRenderSmoke', loader.loadClass('net.fabricmc.loom.task.RemapJarTask')) {
+            inputFile.set(smokeJar.flatMap { it.archiveFile })
+            archiveFileName.set('no-render-qa.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('no-render-qa'))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
         client.runtimeClasspath += tests.output
         def loom = project.extensions.getByName('loom')
         loom.mods.create('dash-no-render-test') { sourceSet(tests) }

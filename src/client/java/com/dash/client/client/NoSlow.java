@@ -29,9 +29,10 @@ public final class NoSlow {
             };
         }
 
-        float multiplier(ItemUseAnimation animation, boolean food, float original, boolean allowed) {
-            return enabled && allowed && original >= 0.0F && original < 1.0F && matches(animation, food)
-                    ? 1.0F : original;
+        float multiplier(ItemUseAnimation animation, boolean food, float original, boolean allowed, int useTicks) {
+            // Vanilla counts ticks per use. Repeated input calculations cannot advance the pattern.
+            return enabled && allowed && (useTicks & 1) == 0 && original >= 0.0F && original < 1.0F
+                    && matches(animation, food) ? 1.0F : original;
         }
 
         Settings read(Properties values, String prefix, String enabledKey) {
@@ -138,9 +139,9 @@ public final class NoSlow {
 
     /** The switch stores the preference. Explain the effective state separately, in the module panel only. */
     static String description() {
-        if (!settings.enabled()) return text("Вимкнено. Зберігає швидкість ходьби під час використання предметів.",
-                "Выключено. Сохраняет скорость ходьбы при использовании предметов.",
-                "Off. Maintains walking speed while using items.");
+        if (!settings.enabled()) return text("Вимкнено. Знімає уповільнення від предмета через тик.",
+                "Выключено. Снимает замедление от предмета через тик.",
+                "Off. Removes item slowdown every other tick.");
         if (SaveMode.isPaused()) return text("Dash на паузі", "Dash на паузе", "Dash is paused");
         Minecraft client = Minecraft.getInstance();
         var access = NoSlowPermission.access(client);
@@ -154,10 +155,12 @@ public final class NoSlow {
         }
         int age = client.player.tickCount - lastTick;
         return switch (age >= 0 && age < 200 ? last : Feedback.READY) {
-            case READY -> text("Готово до використання", "Готово к использованию", "Ready for item use");
-            case APPLIED -> text("Уповільнення від предмета знято", "Замедление от предмета снято", "Item slowdown removed");
-            case CROUCH -> text("Предмет не гальмує. Діє присідання або повзання.",
-                    "Предмет не замедляет. Активно приседание или ползание.", "Item slowdown removed. Crouching or crawling.");
+            case READY -> text("Готово. Повна швидкість через тик.", "Готово. Полная скорость через тик.",
+                    "Ready. Full speed every other tick.");
+            case APPLIED -> text("Уповільнення від предмета знімається через тик.",
+                    "Замедление от предмета снимается через тик.", "Item slowdown removed every other tick.");
+            case CROUCH -> text("Через тик. Діє присідання або повзання.",
+                    "Через тик. Активно приседание или ползание.", "Every other tick. Crouching or crawling.");
             case FILTERED -> text("Цей тип предметів вимкнено", "Этот тип предметов выключен", "This item type is disabled");
             case HAND_CHANGED -> text("Предмет у руці змінився", "Предмет в руке изменился", "Held item changed");
             case NO_PENALTY -> text("Предмет не сповільнює рух", "Предмет не замедляет движение", "Item has no slowdown");
@@ -176,9 +179,13 @@ public final class NoSlow {
             last = Feedback.HAND_CHANGED;
             return original;
         }
-        float applied = settings.multiplier(active.getUseAnimation(), active.has(DataComponents.FOOD), original, true);
-        if (applied != original) last = player.isMovingSlowly() ? Feedback.CROUCH : Feedback.APPLIED;
-        else last = original >= 1F ? Feedback.NO_PENALTY : Feedback.FILTERED;
+        var animation = active.getUseAnimation();
+        boolean food = active.has(DataComponents.FOOD);
+        float applied = settings.multiplier(animation, food, original, true, player.getTicksUsingItem());
+        // The vanilla half of an active pattern is still an enabled item type.
+        if (!(original >= 0F && original < 1F)) last = Feedback.NO_PENALTY;
+        else if (applied == original && !settings.matches(animation, food)) last = Feedback.FILTERED;
+        else last = player.isMovingSlowly() ? Feedback.CROUCH : Feedback.APPLIED;
         return applied;
     }
 }

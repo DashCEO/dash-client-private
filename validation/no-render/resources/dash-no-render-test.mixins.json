@@ -2,6 +2,6 @@
   "required": true,
   "package": "com.dash.client.client.testprobe",
   "compatibilityLevel": "JAVA_21",
-  "client": ["GuiProbe", "FogProbe", "GuardianProbe", "NauseaProbe"],
+  "client": ["GuiProbe", "FogProbe", "GuardianProbe", "NauseaProbe", "IrisUniformProbe", "IrisViewProbe"],
   "injectors": { "defaultRequire": 1 }
 }

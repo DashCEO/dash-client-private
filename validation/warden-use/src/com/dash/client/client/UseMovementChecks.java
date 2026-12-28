@@ -122,6 +122,7 @@ final class UseMovementChecks {
         try {
             check(player.isUsingItem() && player.getUsedItemHand() == hand && player.getUseItem() == stack,
                     "failed to start " + stack + " " + hand);
+            check(player.getTicksUsingItem() == 0, "use phase did not reset " + stack + " " + hand);
             float measured = forward(modify, player);
             near(free * factor, measured, stack + " " + hand);
             near(measured, forward(modify, player), "accumulated movement");

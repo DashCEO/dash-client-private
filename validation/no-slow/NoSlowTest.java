@@ -38,8 +38,11 @@ public final class NoSlowTest {
         require(factor >= 0 && factor < 1, "expected a slowdown for " + item);
         for (int mask = 0; mask < 8; mask++) {
             var options = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0);
-            float result = options.multiplier(stack.getUseAnimation(), stack.has(DataComponents.FOOD), factor, true);
-            require(result == ((mask & group) != 0 ? 1.0F : factor), item + " / " + mask);
+            for (int tick = 0; tick < 4; tick++) {
+                float result = options.multiplier(stack.getUseAnimation(), stack.has(DataComponents.FOOD), factor, true, tick);
+                float expected = (mask & group) != 0 && tick % 2 == 0 ? 1.0F : factor;
+                require(result == expected, item + " / " + mask + " / tick " + tick);
+            }
         }
     }
 
@@ -52,17 +55,23 @@ public final class NoSlowTest {
             var settings = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0);
             for (var animation : ItemUseAnimation.values()) {
                 int bit = animation == ItemUseAnimation.EAT ? 1 : animation == ItemUseAnimation.DRINK ? 2 : 4;
-                float expected = (mask & bit) == 0 ? 0.2F : 1.0F;
-                require(settings.multiplier(animation, false, 0.2F, true) == expected, mask + " / " + animation);
-                require(settings.multiplier(animation, false, 0.2F, false) == 0.2F, "no server grant");
-                require(defaults.multiplier(animation, false, 0.2F, true) == 0.2F, "disabled module");
-                require(settings.multiplier(animation, false, expected, true) == expected, "idempotent");
-                require(settings.multiplier(animation, false, 1.25F, true) == 1.25F, "positive boost");
-                require(settings.multiplier(animation, false, 0F, true) == ((mask & bit) != 0 ? 1F : 0F), "zero factor");
+                for (int tick = 0; tick < 32; tick++) {
+                    boolean fast = (mask & bit) != 0 && tick % 2 == 0;
+                    for (float original : new float[] {0F, 0.2F, 0.63F, 1F, 1.25F, -0.1F}) {
+                        float expected = fast && original >= 0F && original < 1F ? 1F : original;
+                        require(settings.multiplier(animation, false, original, true, tick) == expected,
+                                mask + " / " + animation + " / tick " + tick);
+                        require(settings.multiplier(animation, false, original, true, tick) == expected, "same tick");
+                        require(settings.multiplier(animation, false, original, false, tick) == original, "no server grant");
+                        require(defaults.multiplier(animation, false, original, true, tick) == original, "disabled module");
+                        require(settings.multiplier(animation, false, expected, true, tick) == expected, "idempotent");
+                    }
+                }
             }
-            require(settings.multiplier(null, false, 0.2F, true) == 0.2F, "absent animation");
-            require(settings.multiplier(ItemUseAnimation.NONE, true, 0.6F, true) ==
+            require(settings.multiplier(null, false, 0.2F, true, 0) == 0.2F, "absent animation");
+            require(settings.multiplier(ItemUseAnimation.NONE, true, 0.6F, true, 0) ==
                     ((mask & 1) != 0 ? 1F : 0.6F), "custom food with no animation");
+            require(settings.multiplier(ItemUseAnimation.NONE, true, 0.6F, true, 1) == 0.6F, "custom slow tick");
             var profile = new Properties();
             require(settings.equals(settings.read(profile, "noSlow.", "module.No Slow")), "legacy profile");
             settings.writeOptions(profile, "noSlow.");
@@ -91,8 +100,10 @@ public final class NoSlowTest {
                     || state == NoSlowPermission.Access.REMOTE_GRANTED;
             require(state.allowed() == permitted, "session gate " + state);
             var active = new NoSlow.Settings(true, true, true, true);
-            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed())
+            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed(), 0)
                     == (permitted ? 1.0F : 0.2F), "session multiplier " + state);
+            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed(), 1) == 0.2F,
+                    "vanilla phase " + state);
         }
         checkItem(Items.GOLDEN_APPLE, 1);
         checkItem(Items.ENCHANTED_GOLDEN_APPLE, 1);
@@ -112,7 +123,7 @@ public final class NoSlowTest {
             }
         }
         require(food > 0, "empty registry");
-        System.out.println("PASS NoSlow: 8 option combinations, all animations, profiles, permission codec, "
+        System.out.println("PASS NoSlow: 32 alternating ticks, 8 option combinations, all animations, profiles, permission codec, "
                 + food + " edible stacks, both golden apples, potion, milk, honey, bow/crossbow, shield, trident");
     }
 }

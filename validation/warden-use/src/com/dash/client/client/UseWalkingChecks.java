@@ -20,6 +20,7 @@ import net.minecraft.world.phys.Vec3;
 public final class UseWalkingChecks {
     public static volatile boolean simulateShared;
     private static final boolean ORIGINAL = "1.0.45".equals(System.getProperty("dash.walk.version"));
+    private static final boolean LEGACY = System.getProperty("dash.walk.version", "").matches("1\\.0\\.(4[5-9]|5[0-4])");
     private record Pass(Item item, InteractionHand hand, boolean enabled, boolean sprint) {
         ItemStack stack() {
             return item == Items.POTION ? PotionContents.createItemStack(Items.POTION, Potions.HEALING)
@@ -137,7 +138,16 @@ public final class UseWalkingChecks {
                             "wrong hand or item " + pass);
                     activeTicks++;
                     // Skip acceleration and the last few ticks of server acknowledgement.
-                    if (activeTicks > 10 && activeTicks <= 26) during.add(player, step);
+                    if (activeTicks > 10 && activeTicks <= 26) {
+                        if (pass.enabled && !LEGACY) {
+                            double factor = player.zza / before.forward();
+                            boolean fast = Math.abs(factor - 1.0) < 0.02;
+                            check(fast || Math.abs(factor - 0.2) < 0.02, "unexpected input " + factor + " " + pass);
+                            check(during.count == 0 || fast != during.lastFast, "repeated phase at " + activeTicks + " " + pass);
+                            during.lastFast = fast;
+                        }
+                        during.add(player, step);
+                    }
                 } else if (activeTicks > 0) {
                     client.options.keyUse.setDown(false);
                     check(activeTicks >= 26, "use interrupted at " + activeTicks + " ticks " + pass);
@@ -227,7 +237,10 @@ public final class UseWalkingChecks {
             System.out.println("NO_SLOW SIMULATED_LAN_HOST allowed=" + granted + " speedRatio=" + ratio);
             check(granted == !ORIGINAL, "integrated host eligibility");
         }
-        if (pass.enabled && !(simulateShared && ORIGINAL)) {
+        if (pass.enabled && !LEGACY) {
+            check(during.count == 16 && Math.abs(input - 0.6) < 0.02, "alternating input " + pass);
+            check(Math.abs(ratio - 0.6) < 0.04, "alternating distance " + pass);
+        } else if (pass.enabled && !(simulateShared && ORIGINAL)) {
             check(Math.abs(input - 1) < 0.02, "input still reduced " + pass);
             check(ratio > (pass.sprint ? 0.72 : 0.95) && ratio < 1.05, "distance still reduced " + pass);
         } else {
@@ -240,6 +253,7 @@ public final class UseWalkingChecks {
     private static final class Sample {
         double distance, input;
         int count, sprints;
+        boolean lastFast;
         void add(LocalPlayer player, double step) {
             count++;
             distance += step;

@@ -3,8 +3,10 @@ package com.dash.client.client;
 import static com.dash.client.client.NoRender.Effect.*;
 
 import com.dash.client.client.NoRender.Effect;
+import com.dash.client.client.render.ShaderPackDefaults;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -43,6 +45,7 @@ import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL20;
 
 /** Test source set only. Uses the integrated server in a fresh, disposable world. */
 public final class NoRenderSmoke implements ClientModInitializer {
@@ -65,7 +68,12 @@ public final class NoRenderSmoke implements ClientModInitializer {
             BLINDNESS, MobEffects.BLINDNESS, MINING_FATIGUE, MobEffects.MINING_FATIGUE,
             WEAKNESS, MobEffects.WEAKNESS, WITHER, MobEffects.WITHER);
     private static final Set<String> sprites = new HashSet<>();
+    private static final boolean PACK = Boolean.getBoolean("dash.noRender.iris");
+    private static final String[] UNIFORMS = {"darknessFactor", "blindness", "maxBlindnessDarkness", "darknessLightFactor"};
+    private static final float[] minimum = new float[UNIFORMS.length], maximum = new float[UNIFORMS.length];
+    private static boolean sampling;
     public static float fogEnd;
+    public static float shaderViewScale;
     private final List<Case> tests = new ArrayList<>();
     private final Map<Effect, MobEffectInstance> active = new EnumMap<>(Effect.class);
     private final Map<Effect, DashModuleSettings.Control> controls = new EnumMap<>(Effect.class);
@@ -87,6 +95,37 @@ public final class NoRenderSmoke implements ClientModInitializer {
         if (!condition) throw new IllegalStateException("NO_RENDER FAIL " + reason);
     }
 
+    // Observe the actual GL values after Iris uploads each pass, including Complementary's derived maximum.
+    public static void sampleShader() {
+        if (!sampling) return;
+        int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        if (program == 0) return;
+        for (int i = 0; i < UNIFORMS.length; ++i) {
+            int location = GL20.glGetUniformLocation(program, UNIFORMS[i]);
+            if (location < 0) continue;
+            float value = GL20.glGetUniformf(program, location);
+            minimum[i] = Math.min(minimum[i], value);
+            maximum[i] = Math.max(maximum[i], value);
+        }
+    }
+
+    private static void verifyShader(Case test) {
+        boolean dark = test.visible(DARKNESS), blind = test.visible(BLINDNESS);
+        boolean[] visible = {dark, blind, dark || blind, dark};
+        System.out.println("NO_RENDER GL " + test.name + " min=" + Arrays.toString(minimum)
+                + " max=" + Arrays.toString(maximum) + " view=" + shaderViewScale);
+        check(test.visible(NAUSEA) ? shaderViewScale > 1.001f : Math.abs(shaderViewScale - 1) < .001f,
+                test.name + " Iris nausea scale " + shaderViewScale);
+        for (int i = 0; i < UNIFORMS.length; ++i) {
+            String label = test.name + " " + UNIFORMS[i];
+            check(minimum[i] >= 0 && minimum[i] <= maximum[i] && maximum[i] <= 1, label + " missing or invalid");
+            if (!visible[i]) check(maximum[i] == 0, label + " leaked");
+            else if (i != 3) check(minimum[i] > .95f, label + " suppressed");
+        }
+        // The light pulse genuinely reaches zero for half its period. The first case spans a full period.
+        if (test.name.equals("DARKNESS_BEFORE")) check(maximum[3] > .1f, "Missing unfiltered darkness pulse");
+    }
+
     @Override public void onInitializeClient() {
         Path fixture = Path.of(System.getProperty("dash.noRender.test")).toAbsolutePath().normalize();
         check(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().equals(fixture), "Wrong directory");
@@ -100,6 +139,8 @@ public final class NoRenderSmoke implements ClientModInitializer {
         var some = EnumSet.of(DARKNESS, SLOWNESS, NAUSEA, WITHER);
         tests.add(new Case("POISON_CONTROL", Set.of(WITHER, WEAKNESS), Set.of(WITHER), true, 0, false));
         tests.add(new Case("MIXED", all, some, true, 0, false));
+        tests.add(new Case("BLINDNESS_ONLY_HIDDEN", all, Set.of(BLINDNESS), true, 0, false));
+        tests.add(new Case("ALL_HIDDEN", all, all, true, 0, false));
         tests.add(new Case("INVENTORY_MIXED", all, some, true, 0, true));
         tests.add(new Case("INVENTORY_OFF", all, some, false, 0, true));
         tests.add(new Case("SUNRISE", all, all, true, 4, false));
@@ -138,6 +179,8 @@ public final class NoRenderSmoke implements ClientModInitializer {
         if (c.getSingleplayerServer() == null || c.level == null || c.player == null || c.getOverlay() != null) return;
         if (module == null) {
             if (!c.player.onGround()) return;
+            check(!c.getSingleplayerServer().isPublished() && c.getConnection() != null
+                    && c.getConnection().getConnection().isMemoryConnection(), "Expected private integrated world");
             c.setScreen(null);
             c.options.hideGui = false;
             checkControls();
@@ -176,9 +219,14 @@ public final class NoRenderSmoke implements ClientModInitializer {
             sprites.clear();
             frames = 0;
             fogEnd = Float.NaN;
+            shaderViewScale = Float.NaN;
+            Arrays.fill(minimum, Float.POSITIVE_INFINITY);
+            Arrays.fill(maximum, Float.NEGATIVE_INFINITY);
+            sampling = PACK;
             return;
         }
-        if (frames < 3 || ticks < settle + 3) return;
+        if (frames < 3 || ticks < settle + (PACK && index == 0 ? 85 : 3)) return;
+        sampling = false;
         verify(c, test);
         capture(c, test.name);
         System.out.println("NO_RENDER PASS " + test.name + " fog=" + fogEnd + " sprites=" + sprites + " stats=" + stats);
@@ -254,6 +302,8 @@ public final class NoRenderSmoke implements ClientModInitializer {
     }
 
     private void verify(Minecraft c, Case test) {
+        check(ShaderPackDefaults.active() == PACK, test.name + " shader pipeline");
+        if (PACK) verifyShader(test);
         check(NoRender.isEnabled() == test.enabled, test.name + " master");
         check(c.player.hasEffect(MobEffects.RESISTANCE) && !NoRender.hides(MobEffects.RESISTANCE)
                 && sprites.contains("mob_effect/resistance"), test.name + " unrelated effect " + sprites);
@@ -283,7 +333,7 @@ public final class NoRenderSmoke implements ClientModInitializer {
                     test.name + " heart style " + sprites);
             if (test.active.contains(NAUSEA))
                 check(sprites.contains("nauseaOverlay") == test.visible(NAUSEA)
-                        && sprites.contains("distortion") == test.visible(NAUSEA), test.name + " nausea " + sprites);
+                        && sprites.contains("distortion") == (!PACK && test.visible(NAUSEA)), test.name + " nausea " + sprites);
             if (test.name.startsWith("MINING_FATIGUE_"))
                 check(sprites.contains("guardian") == test.visible(MINING_FATIGUE), test.name + " guardian " + sprites);
             if (test.visible(BLINDNESS)) check(Math.abs(fogEnd - 5) < .2f, test.name + " blindness fog " + fogEnd);
