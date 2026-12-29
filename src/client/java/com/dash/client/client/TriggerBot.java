@@ -23,6 +23,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
@@ -159,6 +160,16 @@ public final class TriggerBot {
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R, KeyMapping.Category.MISC));
     }
     static boolean isEnabled() { return enabled; }
+    /** Read-only HUD source. A retained off-screen opponent is not the current HUD target. */
+    static LivingEntity activeHudTarget() {
+        LivingEntity target = rotationTarget;
+        Minecraft client = Minecraft.getInstance();
+        if (!enabled || !config.rotationEnabled() || outsideView || target == null
+                || client.player == null || target.level() != client.level || !target.isAlive()
+                || target.isRemoved()) return null;
+        return target;
+    }
+
     static boolean usesRw() {
         return enabled && config.rotationEnabled() && config.rotationStyle() == RotationStyle.RW;
     }
@@ -340,11 +351,11 @@ public final class TriggerBot {
         }
     }
 
-    public static void afterCorrection(Minecraft client) {
+    public static void afterCorrection(Minecraft client, ClientboundPlayerPositionPacket packet) {
         if (!usesRw() || client.player == null) return;
         resetAttackTimer(client.player);
         correctedTick = client.player.tickCount;
-        DashRotationController.afterRwCorrection(client);
+        DashRotationController.reconcileRwView(client, packet);
         resetRotations(client);
         clearGrounding();
     }
@@ -359,8 +370,10 @@ public final class TriggerBot {
             return;
         }
         resetAttackTimer(player);
-        if (performedTick == player.tickCount || correctedTick != Integer.MIN_VALUE
-                && player.tickCount - correctedTick <= 1) return;
+        if (performedTick == player.tickCount || correctedTick == player.tickCount) return;
+        // Observe the first complete physics tick after a correction. It counts toward
+        // grounding and alignment, but cannot dispatch a hit or reuse a previous ray.
+        boolean reacquiring = correctedTick != Integer.MIN_VALUE && player.tickCount - correctedTick == 1;
         updateGrounding(player);
         LivingEntity selected = null;
         // Keep the target across a manual look away, but never keep a prepared attack.
@@ -385,7 +398,7 @@ public final class TriggerBot {
             return;
         }
         rotationTarget = selected;
-        boolean ready = rwOpportunity(client, player, selected);
+        boolean ready = !reacquiring && rwOpportunity(client, player, selected);
         boolean air = ready && rwAttempts.nextMiss(config.hitChance());
         DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, RotationStyle.RW,
                 config.silentRotation(), ready, (float) config.range(), dispatchedAttacks, config.attackFilters(), air);
@@ -599,6 +612,7 @@ public final class TriggerBot {
     private static LivingEntity selectTarget(Minecraft client, LocalPlayer player) {
         LivingEntity best = null;
         double bestScore = Double.POSITIVE_INFINITY;
+        double retainedAngle = Double.POSITIVE_INFINITY;
         Vec3 eye = player.getEyePosition(1.0F);
         double reach = Math.min(config.range(), player.entityInteractionRange());
         for (Entity entity : client.level.entitiesForRendering()) {
@@ -613,7 +627,14 @@ public final class TriggerBot {
                 case HEALTH -> living.getHealth() + living.getAbsorptionAmount();
                 case FOV -> angle;
             };
+            if (living == rotationTarget) retainedAngle = angle;
             if (score < bestScore) { bestScore = score; best = living; }
+        }
+        // A sub-step difference between two visible FOV candidates should not throw
+        // away both alignment samples on every tick. Never widen the selected FOV.
+        if (usesRw() && best != null && best != rotationTarget && config.priority() == DashCombat.SortMode.FOV
+                && retainedAngle - bestScore <= DashRotationController.sensitivityStep(client.options.sensitivity().get())) {
+            return rotationTarget;
         }
         // Retention only: never displace a valid in-range target or extend the attack ray.
         if (best == null && config.rotationStyle() == RotationStyle.RW && rotationTarget != null

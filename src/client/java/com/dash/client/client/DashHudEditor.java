@@ -116,11 +116,14 @@ final class DashHudEditor extends Screen {
         for (int lineX = x + 16; lineX < farX - 2; lineX += 16) g.fill(lineX, y + 2, lineX + 1, farY - 2, 0x175B8190);
         for (int lineY = y + 16; lineY < farY - 2; lineY += 16) g.fill(x + 2, lineY, farX - 2, lineY + 1, 0x175B8190);
         g.enableScissor(x, y, farX, farY);
-        for (var widget : WIDGETS) {
-            if (widget != selected) drawWidget(g, widget);
+        try {
+            for (var widget : WIDGETS) {
+                if (widget != selected) drawWidget(g, widget);
+            }
+            drawWidget(g, selected);
+        } finally {
+            g.disableScissor();
         }
-        drawWidget(g, selected);
-        g.disableScissor();
 
         int panelX = inspector + 3;
         int panelRight = right - 8;
@@ -172,6 +175,24 @@ final class DashHudEditor extends Screen {
         int accent = DashHudLayout.accent(widget);
         if (accent == 0) accent = DashAppearance.accent();
         boolean enabled = DashHudLayout.enabled(widget);
+        if (widget == DashHudLayout.Widget.TARGET && minecraft.player != null) {
+            var pose = g.pose();
+            pose.pushMatrix();
+            try {
+                pose.translate(x, y).scale(widgetWidth(widget) / widget.width);
+                DashHud.drawTargetPreview(g, minecraft, DashHudLayout.opacity(widget) * (enabled ? 1 : .45F));
+            } finally {
+                pose.popMatrix();
+            }
+            if (widget == selected) {
+                g.fill(left, top, right, top + 1, accent);
+                g.fill(left, bottom - 1, right, bottom, accent);
+                g.fill(left, top, left + 1, bottom, accent);
+                g.fill(right - 1, top, right, bottom, accent);
+                DashShape.fill(g, right - 5, bottom - 5, right, bottom, 1, accent);
+            }
+            return;
+        }
         int background = enabled ? 0xE6202D37 : 0x9E192129;
         int panelAlpha = Math.round((background >>> 24) * DashHudLayout.opacity(widget));
         int edge = widget == selected ? accent : 0xFF52606B;

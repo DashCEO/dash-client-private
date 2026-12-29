@@ -366,7 +366,10 @@ public class DashClientClient implements ClientModInitializer {
             case KEYSTROKES -> keysEnabled = enabled;
             case ARMOR -> armorHudEnabled = enabled;
             case POTIONS -> potionHudEnabled = enabled;
-            case TARGET -> targetHudEnabled = enabled;
+            case TARGET -> {
+                targetHudEnabled = enabled;
+                if (!enabled) TargetActivity.reset();
+            }
             case WAYPOINTS -> DashWaypoints.setEnabled(enabled);
             case STAFF -> {
                 if (StaffList.isEnabled() != enabled) StaffList.toggle();
@@ -494,6 +497,7 @@ public class DashClientClient implements ClientModInitializer {
             InventoryBindSupport.clearReservation();
             ManualHitFeedback.clear();
             TargetEsp.clear();
+            TargetActivity.reset();
             killAuraEnabled = false;
             pvp18Enabled = false;
             TriggerBot.disable();
@@ -583,11 +587,7 @@ public class DashClientClient implements ClientModInitializer {
             }
             DashTelemetry.tick(client, radarHudEnabled, cooldownHudEnabled);
             StaffList.tick(client);
-            if (targetHudEnabled) {
-                TargetActivity.tick(client, getAimedTarget(client));
-            } else {
-                TargetActivity.reset();
-            }
+            TargetActivity.tick(client);
             while (openMenuKey.consumeClick()) {
                 if (client.screen instanceof DashDashboardScreen dashboard) {
                     dashboard.onClose();
@@ -729,7 +729,7 @@ public class DashClientClient implements ClientModInitializer {
         HelperHUD.render(graphics, client);
         boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
                 || cooldownHudEnabled || StaffList.isEnabled();
-        LivingEntity target = criticalAssistEnabled || targetHudEnabled ? getAimedTarget(client) : null;
+        LivingEntity target = criticalAssistEnabled ? getAimedTarget(client) : null;
         var displayedEffects = NoRender.visibleEffects(client.player.getActiveEffects());
         int infoOffset = displayedEffects.isEmpty() ? 0 : 46;
         float scale = Math.min(HudSettings.scale(), Math.min(
@@ -804,7 +804,7 @@ public class DashClientClient implements ClientModInitializer {
             pose.popMatrix();
         }
         if (targetHudEnabled) {
-            DashHud.drawTarget(graphics, client, target);
+            DashHud.drawTarget(graphics, client, hudTarget(client));
         }
         DashHudLayout.drawExtras(graphics, client);
     }
@@ -1260,6 +1260,17 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     // ==================== TARGET ====================
+
+    /** Only the HUD uses this priority. Manual interaction and combat keep their own hit tests. */
+    static LivingEntity hudTarget(Minecraft client) {
+        if (client.player == null || client.level == null || !client.player.isAlive() || SaveMode.isPaused()) return null;
+        LivingEntity active = TriggerBot.activeHudTarget();
+        if (active == null && killAuraEnabled && canRunKillAura(client)) active = DashCombat.currentTarget();
+        if (active != null && active != client.player && active.level() == client.level
+                && active.isAlive() && !active.isRemoved()) return active;
+        LivingEntity aimed = getAimedTarget(client);
+        return aimed instanceof Player && aimed.level() == client.level && !aimed.isRemoved() ? aimed : null;
+    }
 
     private static LivingEntity getAimedTarget(Minecraft client) {
         if (client.player == null || client.hitResult == null) {
@@ -2344,7 +2355,7 @@ public class DashClientClient implements ClientModInitializer {
                         Minecraft client = Minecraft.getInstance();
                         client.setScreen(new DashWatermarkScreen(client.screen));
                     }),
-                    new Module("Target HUD", "Панель цілі", "Панель цели", () -> targetHudEnabled, () -> targetHudEnabled = !targetHudEnabled),
+                    new Module("Target HUD", "Панель цілі", "Панель цели", () -> targetHudEnabled, () -> DashHudLayout.toggle(Widget.TARGET)),
                     new Module("FPS Counter", "Лічильник FPS", "Счётчик FPS", () -> fpsEnabled, () -> fpsEnabled = !fpsEnabled),
                     new Module("Keystrokes", "Натискання клавіш", "Нажатия клавиш", () -> keysEnabled, () -> keysEnabled = !keysEnabled),
                     new Module("Totem Counter", "Лічильник тотемів", "Счётчик тотемов",

@@ -71,7 +71,7 @@ public final class DashHudLayout {
         ARMOR("Броня", "Броня", "Armor", 104, 40, .00F, .26F),
         POTIONS("Ефекти зілля", "Эффекты зелий", "Potions", 104, 28, .00F, .48F),
         NOTIFICATIONS("Повідомлення", "Уведомления", "Notifications", 164, 24, .50F, .00F),
-        TARGET("Панель цілі", "Панель цели", "Target HUD", 150, 34, .55F, .63F),
+        TARGET("Панель цілі", "Панель цели", "Target HUD", DashHud.TARGET_WIDTH, DashHud.TARGET_HEIGHT, .55F, .63F),
         ACTIVE_MODULES("Активні модулі", "Активные модули", "Active modules", 104, 45, 1.00F, .45F),
         WAYPOINTS("Мітки маршруту", "Точки маршрута", "Waypoints", 104, 13, .00F, .85F),
         STAFF("Модератори", "Модераторы", "StaffList", 104, 24, 1.00F, .36F),
@@ -194,7 +194,7 @@ public final class DashHudLayout {
         if (widget == Widget.WATERMARK) return;
         var entry = entry(widget);
         entry.x = normalize(x - MARGIN, width - displayedWidth(widget, width, height) - 2 * MARGIN);
-        entry.y = normalize(y - MARGIN, height - displayedHeight(widget, width, height) - 2 * MARGIN);
+        entry.y = normalize(y - MARGIN, verticalAnchorSpan(widget, width, height));
         dirty = true;
     }
 
@@ -210,12 +210,17 @@ public final class DashHudLayout {
         return place(graphics, widget, x, y, w, h, baseScale, 1, 0, 0);
     }
 
+    static boolean beginTarget(GuiGraphics graphics) {
+        var target = Widget.TARGET;
+        return place(graphics, target, Float.NaN, Float.NaN, target.width, target.height, HudSettings.scale(), 1, 0, 0);
+    }
+
     static void beginWatermark(GuiGraphics graphics, int width, int height, float scale) {
         RuntimeBounds bounds = bounds(Widget.WATERMARK);
         bounds.width = width;
         bounds.height = height;
         bounds.scale = scale;
-        float displayed = displayedScale(entry(Widget.WATERMARK), bounds, graphics.guiWidth(), graphics.guiHeight());
+        float displayed = displayedScale(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight());
         graphics.pose().pushMatrix();
         graphics.pose().translate(positionX(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()),
                 positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())).scale(displayed);
@@ -235,8 +240,8 @@ public final class DashHudLayout {
         bounds.scale = baseScale;
         bounds.x = fallbackX;
         bounds.y = fallbackY;
-        float scale = displayedScale(entry, bounds, width, height);
-        int guiScale = (int) Minecraft.getInstance().getWindow().getGuiScale();
+        float scale = displayedScale(widget, width, height);
+        int guiScale = Minecraft.getInstance().getWindow().getGuiScale();
         float x = DashTypography.snap(positionX(widget, width, height), guiScale);
         float y = DashTypography.snap(positionY(widget, width, height), guiScale);
         graphics.pose().pushMatrix();
@@ -254,12 +259,12 @@ public final class DashHudLayout {
 
     static float displayedWidth(Widget widget, int width, int height) {
         var bounds = bounds(widget);
-        return (bounds.width == 0 ? widget.width : bounds.width) * displayedScale(entry(widget), bounds, width, height);
+        return (bounds.width == 0 ? widget.width : bounds.width) * displayedScale(widget, width, height);
     }
 
     static float displayedHeight(Widget widget, int width, int height) {
         var bounds = bounds(widget);
-        return (bounds.height == 0 ? widget.height : bounds.height) * displayedScale(entry(widget), bounds, width, height);
+        return (bounds.height == 0 ? widget.height : bounds.height) * displayedScale(widget, width, height);
     }
 
     static float positionX(Widget widget, int width, int height) {
@@ -279,16 +284,36 @@ public final class DashHudLayout {
         float span = Math.max(0, height - 2 * MARGIN - displayedHeight(widget, width, height));
         float custom = entry(widget).y;
         float fallback = bounds(widget).y;
-        if (Float.isFinite(custom)) return MARGIN + custom * span;
+        if (Float.isFinite(custom)) {
+            float reference = widget == Widget.TARGET ? verticalAnchorSpan(widget, width, height) : span;
+            return MARGIN + Math.min(span, custom * reference);
+        }
         if (Float.isFinite(fallback)) return Mth.clamp(fallback, MARGIN, MARGIN + span);
         return MARGIN + widget.y * span;
     }
 
-    private static float displayedScale(Entry entry, RuntimeBounds bounds, int width, int height) {
+    private static float verticalAnchorSpan(Widget widget, int width, int height) {
+        // Existing hudLayout.target.y values use a 34-unit reference card. Keep that reference
+        // for both drag and restore. The visible 36-unit card is clamped at the bottom edge.
+        float referenceHeight = widget == Widget.TARGET
+                ? 34 * displayedScale(widget, width, height) : displayedHeight(widget, width, height);
+        return Math.max(0, height - 2 * MARGIN - referenceHeight);
+    }
+
+    private static float displayedScale(Widget widget, int width, int height) {
+        var bounds = bounds(widget);
         float base = bounds.scale > 0 ? bounds.scale : HudSettings.scale();
-        float maxX = (width - 2F * MARGIN) / Math.max(1, bounds.width);
-        float maxY = (height - 2F * MARGIN) / Math.max(1, bounds.height);
-        return Math.min(base * entry.size, Math.max(.05F, Math.min(maxX, maxY)));
+        int w = bounds.width;
+        int h = bounds.height;
+        if (widget == Widget.TARGET) {
+            // Identical in the editor and in game, even before the first target appears.
+            w = widget.width;
+            h = widget.height;
+            base = Math.min(HudSettings.scale(), width * .44F / (w + 28));
+        }
+        float maxX = (width - 2F * MARGIN) / Math.max(1, w);
+        float maxY = (height - 2F * MARGIN) / Math.max(1, h);
+        return Math.min(base * entry(widget).size, Math.max(.05F, Math.min(maxX, maxY)));
     }
 
     private static float normalize(float position, float span) {

@@ -45,7 +45,12 @@ import net.minecraft.world.phys.Vec3;
 /** Test-only client fixture, loaded by rw.init.gradle exclusively in a new, private flat world. */
 public final class RwSmoke implements ClientModInitializer {
     private static final String PREFIX = "RW_SMOKE ";
-    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(8);
+    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(12);
+    private static final boolean HUD_ONLY = Boolean.getBoolean("dash.rw.hudOnly");
+    private static final boolean FOCUS_ONLY = Boolean.getBoolean("dash.rw.focus");
+    private static final boolean HUD = HUD_ONLY || Boolean.getBoolean("dash.rw.hud");
+    private java.lang.reflect.Method hud;
+    private RwSprintSmoke sprint;
     private final List<EmbeddedChannel> channels = new ArrayList<>();
     private ServerPlayer target, next;
     private Vec3 anchor;
@@ -63,6 +68,7 @@ public final class RwSmoke implements ClientModInitializer {
 
     public static void observeDamage(ServerPlayer actor, ServerPlayer target, float before) {
         if (!actor.level().getServer().isSingleplayer()) return;
+        RwSprintSmoke.observeDamage(actor, target, before);
         resolved++;
         Vec3 from = actor.getEyePosition();
         if (!target.getBoundingBox().contains(from) && target.getBoundingBox().clip(from,
@@ -88,13 +94,14 @@ public final class RwSmoke implements ClientModInitializer {
     private final float[] referenceYaw = new float[15], referencePitch = new float[15];
 
     public static void observeFrame(net.minecraft.client.Camera camera) {
+        RwSprintSmoke.observeFrame(camera);
         if (!watching || camera.entity() != Minecraft.getInstance().player) return;
         frames++;
         frameDrift = Math.max(frameDrift, Math.hypot(Mth.wrapDegrees(camera.yRot() - expectedYaw),
                 camera.xRot() - expectedPitch));
     }
 
-    private static void mouse(Minecraft mc, double x, double y) {
+    static void mouse(Minecraft mc, double x, double y) {
         var m = (RwMouseAccessor) mc.mouseHandler;
         m.dashRw$dx(x);
         m.dashRw$dy(y);
@@ -119,6 +126,11 @@ public final class RwSmoke implements ClientModInitializer {
     @Override public void onInitializeClient() {
         require(System.getProperty("dash.rw.test") != null, "isolated QA directory required");
         AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (phase >= 17) {
+                if (phase == 17 && sprint != null && level.isClientSide() && player == Minecraft.getInstance().player)
+                    sprint.observeAttack(Minecraft.getInstance().player, entity);
+                return InteractionResult.PASS;
+            }
             if (level.isClientSide() && player == Minecraft.getInstance().player && blocked && next != null
                     && entity.getId() == next.getId()) interveningHits++;
             if (level.isClientSide() && player == Minecraft.getInstance().player && target != null
@@ -161,9 +173,14 @@ public final class RwSmoke implements ClientModInitializer {
                         new File(System.getProperty("dash.rw.test")).getCanonicalFile()), "wrong game directory");
                 requested = true;
                 mc.options.pauseOnLostFocus = false;
+                // Peaceful still allows wandering animals to bump the player off the
+                // control line. Limit these rules to this newly created QA level.
+                var rules = new GameRules(FeatureFlags.DEFAULT_FLAGS);
+                rules.set(GameRules.SPAWN_MOBS, false, null);
+                rules.set(GameRules.SPAWN_WANDERING_TRADERS, false, null);
                 mc.createWorldOpenFlows().createFreshLevel("rw-" + System.nanoTime(),
                         new LevelSettings("RW Test", GameType.SURVIVAL, false, Difficulty.PEACEFUL,
-                                true, new GameRules(FeatureFlags.DEFAULT_FLAGS), WorldDataConfiguration.DEFAULT),
+                                true, rules, WorldDataConfiguration.DEFAULT),
                         new WorldOptions(1810L, false, false), WorldPresets::createFlatWorldDimensions, mc.screen);
                 return;
             }
@@ -190,6 +207,8 @@ public final class RwSmoke implements ClientModInitializer {
                 case 14 -> cancellation(mc);
                 case 15 -> quota(mc);
                 case 16 -> piercing(mc);
+                case 17 -> sprint(mc);
+                case 18 -> hud(mc);
                 default -> throw new AssertionError("invalid stage");
             }
         } catch (Exception | LinkageError | AssertionError error) {
@@ -257,6 +276,11 @@ public final class RwSmoke implements ClientModInitializer {
         if (ticks >= 40 && ticks < 55) trace(mc, ticks - 40, true);
         if (ticks < 70) return; // Let normal spawn protection expire.
         require(mc.level.getEntity(target.getId()) != null, "target missing");
+        if (HUD_ONLY || FOCUS_ONLY) {
+            phase = HUD_ONLY ? 18 : 17;
+            ticks = 0;
+            return;
+        }
         previousHp = health(mc);
         pose(mc, -19, 6);
         expectedYaw = -19;
@@ -820,9 +844,29 @@ public final class RwSmoke implements ClientModInitializer {
             require(mc.player.swinging && badHits == 0 && mc.player.raycastHitResult(1, mc.player).getType()
                     == net.minecraft.world.phys.HitResult.Type.MISS, "spear miss");
             pass("air swing with a piercing weapon");
-            pass("ALL");
-            finish(mc);
+            TriggerBot.disable();
+            advance();
         }
+    }
+
+    private void sprint(Minecraft mc) throws Exception {
+        if (ticks == 1) sprint = new RwSprintSmoke(mc, target, next);
+        if (sprint.tick(mc)) {
+            sprint = null;
+            advance();
+        }
+    }
+
+    private void hud(Minecraft mc) throws Exception {
+        if (HUD) {
+            // Keep the baseline fixture compatible with historical JARs lacking the new HUD API.
+            if (ticks == 1) hud = Class.forName("com.dash.client.client.RwHudSmoke")
+                    .getDeclaredMethod("tick", Minecraft.class, int.class, ServerPlayer.class, ServerPlayer.class);
+            if (!Boolean.TRUE.equals(hud.invoke(null, mc, ticks, target, next))) return;
+        }
+        pass("ALL" + (Boolean.getBoolean("dash.rw.baseline") ? " baseline capture only"
+                : HUD_ONLY ? " HUD only" : FOCUS_ONLY ? " focused movement" : " full suite"));
+        finish(mc);
     }
 
     private void backstop(Minecraft mc, boolean build) throws Exception {
@@ -869,6 +913,7 @@ public final class RwSmoke implements ClientModInitializer {
 
     private void finish(Minecraft mc) {
         finished = true;
+        if (sprint != null) sprint.close(mc);
         mc.options.keyJump.setDown(false);
         mc.options.keyUp.setDown(false);
         mc.options.keyLeft.setDown(false);

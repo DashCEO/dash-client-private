@@ -5,10 +5,12 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.AABB;
@@ -138,11 +140,16 @@ public final class DashRotationController {
         return manualRwView(entity) ? Vec3.directionFromRotation(cameraPitch, cameraYaw) : vanilla;
     }
 
-    /** The game has already applied a correction. Never restore an older camera over it. */
-    public static void afterRwCorrection(Minecraft client) {
-        if (rw == null || activeOwner != Owner.TRIGGER_BOT) return;
-        active = false;
-        reset(client);
+    /** Called after vanilla has applied and acknowledged a correction, immediately before reset().
+     * Resolve relative axes against the mouse view, not the temporary tracking direction.
+     * Absolute axes still follow the server. Never reapply the position or velocity. */
+    public static void reconcileRwView(Minecraft client, ClientboundPlayerPositionPacket packet) {
+        LocalPlayer player = client.player;
+        if (player == null || !manualRwView(player) || player.level() != client.level) return;
+        var view = PositionMoveRotation.of(player).withRotation(cameraYaw, cameraPitch);
+        var resolved = PositionMoveRotation.calculateAbsolute(view, packet.change(), packet.relatives());
+        cameraYaw = Float.isFinite(resolved.yRot()) ? resolved.yRot() : player.getYRot();
+        cameraPitch = Float.isFinite(resolved.xRot()) ? Mth.clamp(resolved.xRot(), -90F, 90F) : player.getXRot();
     }
 
     public static float cameraYaw() {
@@ -720,7 +727,7 @@ public final class DashRotationController {
         return quantize(sensitivityStep(client.options.sensitivity().get()), delta);
     }
 
-    static double sensitivityStep(double sens) {
+    public static double sensitivityStep(double sens) {
         double f = sens * 0.6 + 0.2;
         return f * f * f * 1.2;
     }

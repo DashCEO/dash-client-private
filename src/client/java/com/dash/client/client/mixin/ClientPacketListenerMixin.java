@@ -90,7 +90,7 @@ public class ClientPacketListenerMixin {
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))
     private void dash$releaseRwAfterCorrection(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
-        com.dash.client.client.TriggerBot.afterCorrection(Minecraft.getInstance());
+        com.dash.client.client.TriggerBot.afterCorrection(Minecraft.getInstance(), packet);
     }
 
     @Inject(method = "handleMovePlayer", at = @At(value = "INVOKE",

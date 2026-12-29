@@ -2,6 +2,7 @@
   "required": true,
   "package": "dashmodulesmoke.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["BackgroundWindowMixin", "ActiveWindowMixin", "RwMouseAccessor", "RwFrameMixin", "RwLocalProbe", "RwDamageProbe"],
+  "client": ["BackgroundWindowMixin", "ActiveWindowMixin", "RwMouseAccessor", "RwFrameMixin", "RwLocalProbe", "RwDamageProbe",
+             "RwKeyboardProbe", "RwProjectionProbe"],
   "injectors": {"defaultRequire": 1}
 }

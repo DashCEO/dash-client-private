@@ -2,12 +2,19 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
-import java.util.UUID;
+import com.dash.client.client.render.DashFontManager.Weight;
+import com.mojang.blaze3d.opengl.GlTexture;
+import net.glintwein.ui.data.Gradient;
+import net.glintwein.ui.render.command.DrawRectBuilder;
+import net.glintwein.ui.render.command.DrawTextureBuilder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -15,7 +22,6 @@ import net.minecraft.util.StringDecomposer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
 
 final class DashHud {
     static final int MUTED = 0xFFB0A5C4;
@@ -23,16 +29,11 @@ final class DashHud {
     private static final int WIDTH = 104;
     private static final int ROW_HEIGHT = 13;
     private static final int TEXT = 0xFFF2EDF9;
-    private static final int TARGET_WIDTH = 150;
-    private static final int TARGET_HEIGHT = 34;
-    private static final int ACTIVITY_HEIGHT = 16;
-    private static final EquipmentSlot[] TARGET_EQUIPMENT = {
-            EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND, EquipmentSlot.HEAD,
-            EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+    static final int TARGET_WIDTH = 150;
+    static final int TARGET_HEIGHT = 36;
+    private static final EquipmentSlot[] TARGET_ARMOR = {
+            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
     };
-    private static UUID healthTarget;
-    private static long healthTime;
-    private static float displayedHealth;
     private static final Identifier WATERMARK_LOGO = Identifier.fromNamespaceAndPath(
             "dash-client", "textures/gui/watermark_logo.png");
     private static long watermarkTime;
@@ -180,143 +181,160 @@ final class DashHud {
     }
 
     static void drawTarget(GuiGraphics graphics, Minecraft client, LivingEntity target) {
-        if (target == null) {
-            healthTarget = null;
-            if (HudSettings.hideEmpty()) return;
+        if (client.screen instanceof DashHudEditor) {
+            TargetActivity.reset();
+            return; // The editor draws its own scaled preview.
         }
-
-        ItemStack activity = target == null ? ItemStack.EMPTY : TargetActivity.activeItem(target);
-        boolean usingItem = !activity.isEmpty();
-        if (target != null && !usingItem) {
-            activity = TargetActivity.recentItem(target);
+        boolean preview = client.screen instanceof ChatScreen;
+        if (preview) {
+            TargetActivity.reset();
+            target = client.player;
+        } else {
+            TargetActivity.update(target, System.nanoTime());
+            target = TargetActivity.current();
         }
-        int cardWidth = target == null ? WIDTH : TARGET_WIDTH;
-        int cardHeight = target == null ? ROW_HEIGHT : TARGET_HEIGHT + (activity.isEmpty() ? 0 : ACTIVITY_HEIGHT);
-        int width = graphics.guiWidth();
-        int height = graphics.guiHeight();
-        float scale = Math.min(HudSettings.scale(), Math.min(width * .44F / (cardWidth + 28.0F),
-                (height - 36.0F) / cardHeight));
-        if (scale <= 0.0F) return;
-
-        float middleX = width * .5F;
-        float middleY = height * .5F;
-        float targetX = middleX;
-        float targetY = middleY;
-        if (target != null) {
-            var camera = client.gameRenderer.getMainCamera();
-            float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(
-                    !target.level().tickRateManager().isEntityFrozen(target));
-            Vec3 point = target.getPosition(partialTick)
-                    .add(0.0, target.getBoundingBox().getYsize() * .5, 0.0);
-            Vec3 relative = point.subtract(camera.position());
-            var forward = camera.forwardVector();
-            if (camera.isInitialized() && relative.x * forward.x() + relative.y * forward.y()
-                    + relative.z * forward.z() > .05) {
-                Vec3 projected = client.gameRenderer.projectPointToScreen(point);
-                if (Double.isFinite(projected.x) && Double.isFinite(projected.y)) {
-                    targetX = middleX * (1.0F + Mth.clamp((float) projected.x, -.28F, .28F));
-                    targetY = middleY * (1.0F - Mth.clamp((float) projected.y, -.25F, .25F));
-                }
-            }
-        }
-
-        float gap = 28.0F * scale;
-        float right = targetX + gap;
-        float left = targetX - gap - cardWidth * scale;
-        float rightLimit = width - cardWidth * scale - 6.0F;
-        float x = Mth.clamp(right > rightLimit || (targetX > middleX + gap && left >= 6.0F) ? left : right,
-                6.0F, rightLimit);
-        float y = Mth.clamp(Math.max(middleY, targetY) + 24.0F * scale,
-                6.0F, height - cardHeight * scale - 30.0F);
-
-        if (!DashHudLayout.beginProjected(graphics, DashHudLayout.Widget.TARGET, x, y, cardWidth, cardHeight, scale)) {
-            return;
-        }
+        if (target == null || target.level() != client.level || !DashHudLayout.beginTarget(graphics)) return;
         try {
-            if (target == null) {
-                drawMetric(graphics, client.font, 0, 0, text("Ціль", "Цель", "Target"),
-                        text("Немає", "Нет", "None"), MUTED);
-                return;
-            }
-            drawTargetCard(graphics, DashTypography.font(client.font), target, cardHeight, activity, usingItem);
+            drawTargetCard(graphics, client, target, preview, 1);
         } finally {
             DashHudLayout.end(graphics);
         }
     }
 
-    private static void drawTargetCard(GuiGraphics graphics, Font font, LivingEntity target, int height,
-                                       ItemStack activity, boolean usingItem) {
-        boolean obsidian = HudSettings.isObsidian();
-        int background = HudSettings.color(obsidian
-                ? 0xE7000000 | (HudSettings.shade(.04F) & 0xFFFFFF) : 0xE7101620);
-        if (obsidian) {
-            DashShape.frame(graphics, 0, 0, TARGET_WIDTH, height, 7, borderColor(), background);
-        } else {
-            DashShape.fill(graphics, 0, 0, TARGET_WIDTH, height, 7, background);
-        }
+    /** The preview uses the same local coordinates as the live card, without changing target history. */
+    static void drawTargetPreview(GuiGraphics graphics, Minecraft client, float opacity) {
+        if (client.player != null) drawTargetCard(graphics, client, client.player, true, opacity);
+    }
 
-        String name = StringDecomposer.getPlainText(NameProtect.mask(target.getName()));
-        if (target instanceof AbstractClientPlayer player) {
-            PlayerFaceRenderer.draw(graphics, player.getSkin(), 6, 6, 22, HudSettings.color(0xFFFFFFFF));
-        } else {
-            String initial = name.isBlank() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1));
-            DashShape.fill(graphics, 6, 6, 28, 28, 4, HudSettings.color(HudSettings.shade(.20F)));
-            DashUIRenderer.drawString(graphics, font, initial, 17 - DashUIRenderer.width(font, initial) / 2, 13,
-                    HudSettings.color(HudSettings.accent()), false);
-        }
-        float health = Math.max(0.0F, target.getHealth());
-        int tenths = Math.round(health * 10);
+    private static void drawTargetCard(GuiGraphics graphics, Minecraft client, LivingEntity target,
+                                       boolean preview, float opacity) {
+        float visibility = preview ? 1 : TargetActivity.opacity();
+        float alpha = visibility * opacity;
+        if (alpha <= .003F) return;
+        drawTargetPanel(graphics, client, alpha, !preview);
+        drawPortrait(graphics, client, target, alpha * (preview ? 1 : TargetActivity.faceOpacity()));
+
+        Font font = DashTypography.font(client.font);
+        boolean known = !target.isInvisibleTo(client.player) && Float.isFinite(target.getHealth());
+        int tenths = Math.round(Math.max(0.0F, target.getHealth()) * 10);
         String amount = tenths % 10 == 0 ? Integer.toString(tenths / 10) : Float.toString(tenths / 10.0F);
-        String hp = fit(font, amount + " HP", 60);
-        int hpX = TARGET_WIDTH - 7 - DashUIRenderer.width(font, hp);
-        DashUIRenderer.drawString(graphics, font, fit(font, name, hpX - 38), 34, 6, HudSettings.textColor(textColor()), false);
-        DashUIRenderer.drawString(graphics, font, hp, hpX, 6, HudSettings.textColor(textColor()), false);
+        String hp = known ? amount + " HP" : "?? HP";
+        int nameWidth = TARGET_WIDTH - 46 - DashUIRenderer.width(font, hp);
+        String name = StringDecomposer.getPlainText(NameProtect.mask(target.getName()));
+        DashUIRenderer.drawText(graphics, font, fit(font, name, nameWidth), 35, 6.5F,
+                fade(HudSettings.textColor(0xFFF7F8FA), alpha), false, Weight.SEMIBOLD, 9.4F, DashUIRenderer.Alignment.LEFT);
+        DashUIRenderer.drawText(graphics, font, hp, TARGET_WIDTH - 5, 6.5F,
+                fade(HudSettings.textColor(0xFF6EEB82), alpha), false, Weight.SEMIBOLD, 9, DashUIRenderer.Alignment.RIGHT);
 
-        int gearX = 34;
-        for (EquipmentSlot slot : TARGET_EQUIPMENT) {
-            ItemStack stack = target.getItemBySlot(slot);
-            if (!stack.isEmpty()) {
-                drawSmallItem(graphics, target, stack, gearX, 17);
-                gearX += 13;
+        for (int i = 0; i < TARGET_ARMOR.length; i++) {
+            int x = 34 + 9 * i;
+            ItemStack stack = target.getItemBySlot(TARGET_ARMOR[i]);
+            if (stack.isEmpty()) {
+                DashShape.fill(graphics, x + 2, 18, x + 6, 22, 2, fade(HudSettings.color(0xC85A6E73), alpha));
+            } else {
+                drawTargetItem(graphics, target, stack, x, visibility);
             }
         }
-        drawHealthBar(graphics, target, health);
+        drawTargetItem(graphics, target, target.getMainHandItem(), TARGET_WIDTH - 22, visibility);
+        drawTargetItem(graphics, target, target.getOffhandItem(), TARGET_WIDTH - 13, visibility);
 
-        if (!activity.isEmpty()) {
-            int divider = obsidian ? HudSettings.shade(.32F) : 0xFF394450;
-            graphics.fill(6, TARGET_HEIGHT, TARGET_WIDTH - 6, TARGET_HEIGHT + 1, HudSettings.color(divider));
-            drawSmallItem(graphics, target, activity, 7, TARGET_HEIGHT + 2);
-            String label = usingItem ? text("Використовує", "Использует", "Using") : text("Щойно", "Недавно", "Recent");
-            int nameX = 23 + DashUIRenderer.width(font, label);
-            String itemName = StringDecomposer.getPlainText(NameProtect.mask(activity.getHoverName()));
-            DashUIRenderer.drawString(graphics, font, label, 19, TARGET_HEIGHT + 5, HudSettings.textColor(HudSettings.accent()), false);
-            DashUIRenderer.drawString(graphics, font, fit(font, itemName, TARGET_WIDTH - nameX - 6), nameX, TARGET_HEIGHT + 5,
-                    HudSettings.textColor(textColor()), false);
+        int right = TARGET_WIDTH - 5;
+        DashShape.fill(graphics, 35, 27, right, 31, 2, fade(HudSettings.color(0x18FFFFFF), alpha));
+        float fraction = preview ? TargetActivity.fraction(target) : TargetActivity.health();
+        int fill = known ? Math.round((right - 35) * fraction) : 0;
+        int accent = DashHudLayout.accent(DashHudLayout.Widget.TARGET);
+        if (fill > 0) {
+            DashShape.fill(graphics, 35, 27, 35 + fill, 31, 2,
+                    fade(HudSettings.color(accent == 0 ? 0xFF3782F5 : accent), alpha));
         }
     }
 
-    private static void drawSmallItem(GuiGraphics graphics, LivingEntity target, ItemStack stack, int x, int y) {
+    private static int fade(int color, float alpha) {
+        return Math.round((color >>> 24) * alpha) << 24 | (color & 0xFFFFFF);
+    }
+
+    private static void drawTargetPanel(GuiGraphics graphics, Minecraft client, float alpha, boolean live) {
+        int edge = fade(HudSettings.color(0xFF212121), alpha);
+        int left = fade(HudSettings.color(0xE20F1211), alpha);
+        int right = fade(HudSettings.color(0xE20A0C0B), alpha);
+        Dash2DRenderer.shadow(graphics, 0, 1, TARGET_WIDTH, TARGET_HEIGHT, 6, 4, fade(HudSettings.color(0x55000000), alpha));
+        if (live && Dash2DRenderer.backdropBlur(HudSettings.blur())) blurTargetPanel(graphics, client, alpha);
+        if (!DashRenderManager.submit(graphics, 0, 0, TARGET_WIDTH, TARGET_HEIGHT, context -> context.drawRect(
+                DrawRectBuilder.fromXYWH(0, 0, TARGET_WIDTH, TARGET_HEIGHT).radius(6)
+                        .color(Gradient.leftToRight(left, right)).outline(edge, .7F)))) {
+            DashShape.frame(graphics, 0, 0, TARGET_WIDTH, TARGET_HEIGHT, 6, edge, left);
+        }
+    }
+
+    // Read the world only in the small rounded card area. Glintwein draws into its existing
+    // off-screen GUI atlas before Minecraft composites the HUD; no framebuffer copies are needed.
+    private static void blurTargetPanel(GuiGraphics graphics, Minecraft client, float alpha) {
+        if (!(client.getMainRenderTarget().getColorTexture() instanceof GlTexture color) || color.isClosed()) return;
+        var window = client.getWindow();
+        if (window.getWidth() <= 0 || window.getHeight() <= 0) return;
+        float dx = (float) window.getGuiScale() / window.getWidth();
+        float dy = (float) window.getGuiScale() / window.getHeight();
+        var matrix = graphics.pose();
+        float u = matrix.m20() * dx;
+        float v = 1 - matrix.m21() * dy;
+        float w = TARGET_WIDTH * matrix.m00() * dx;
+        float h = TARGET_HEIGHT * matrix.m11() * dy;
+        int tint = fade(HudSettings.color(0x38FFFFFF), alpha);
+        DashRenderManager.submit(graphics, 0, 0, TARGET_WIDTH, TARGET_HEIGHT, context -> {
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    float a = u + x * dx;
+                    float b = v + y * dy;
+                    context.drawTexture(DrawTextureBuilder.fromXYWH(0, 0, TARGET_WIDTH, TARGET_HEIGHT)
+                            .texture(color.glId()).uv(a, b, a + w, b - h).radius(6).color(tint));
+                }
+            }
+        });
+    }
+
+    private static void drawPortrait(GuiGraphics graphics, Minecraft client, LivingEntity target, float alpha) {
+        if (alpha <= .003F) return;
+        if (!(target instanceof AbstractClientPlayer player)) {
+            // Mob UV layouts differ from the player skin atlas. In 1.21.11 entity previews
+            // use absolute GUI bounds rather than the matrix used by blit/renderItem.
+            var matrix = graphics.pose();
+            int left = Math.round(matrix.m20() + 5 * matrix.m00());
+            int top = Math.round(matrix.m21() + 5 * matrix.m11());
+            int right = Math.max(left + 1, Math.round(matrix.m20() + 31 * matrix.m00()));
+            int bottom = Math.max(top + 1, Math.round(matrix.m21() + 31 * matrix.m11()));
+            float extent = Math.max(.75F, Math.max(target.getBbWidth(), target.getBbHeight()));
+            int size = Math.max(1, Math.round(.9F * Math.min(right - left, bottom - top) * alpha / extent));
+            InventoryScreen.renderEntityInInventoryFollowsMouse(graphics, left, top, right, bottom, size, 0,
+                    (left + right) * .5F, (top + bottom) * .5F, target);
+            return;
+        }
+        var skin = player == client.player && NameProtect.isEnabled() ? DefaultPlayerSkin.getDefaultSkin() : player.getSkin();
+        float dt = client.getDeltaTracker().getGameTimeDeltaPartialTick(!player.level().tickRateManager().isEntityFrozen(player));
+        int value = 255 - Math.round(115 * Mth.clamp((player.hurtTime - dt) / 10, 0, 1));
+        int tint = fade(HudSettings.color(0xFFFF0000 | value << 8 | value), alpha);
+        var texture = client.getTextureManager().getTexture(skin.body().texturePath()).getTexture();
+        if (texture instanceof GlTexture gl && !gl.isClosed()
+                && DashRenderManager.submit(graphics, 5, 5, 26, 26, context -> {
+                    context.drawTexture(DrawTextureBuilder.fromXYWH(5, 5, 26, 26)
+                            .texture(gl.glId()).uv(8, 8, 8, 8, 64, 64).radius(6).color(tint));
+                    context.drawTexture(DrawTextureBuilder.fromXYWH(5, 5, 26, 26)
+                            .texture(gl.glId()).uv(40, 8, 8, 8, 64, 64).radius(6).color(tint));
+                })) return;
+        PlayerFaceRenderer.draw(graphics, skin, 5, 5, 26, tint);
+    }
+
+    private static void drawTargetItem(GuiGraphics graphics, LivingEntity target, ItemStack stack, int x, float visibility) {
+        if (stack.isEmpty() || visibility < .08F) return;
         var pose = graphics.pose();
         pose.pushMatrix();
         try {
-            pose.translate(x, y).scale(.6875F);
+            // The vanilla item renderer has no per-item alpha. Scale about the slot centre during the fade.
+            float margin = 4 * (1 - visibility);
+            pose.translate(x + margin, 16 + margin).scale(.5F * visibility);
             graphics.renderItem(target, stack, 0, 0, 0);
         } finally {
             pose.popMatrix();
         }
-    }
-
-    private static void drawHealthBar(GuiGraphics graphics, LivingEntity target, float health) {
-        int left = 34;
-        int right = TARGET_WIDTH - 7;
-        float fraction = Mth.clamp(health / Math.max(1.0F, target.getMaxHealth()), 0.0F, 1.0F);
-        int fill = Math.round((right - left) * smoothHealth(target.getUUID(), fraction));
-        boolean obsidian = HudSettings.isObsidian();
-        int trackColor = HudSettings.color(obsidian ? HudSettings.shade(.33F) : 0xFF394450);
-        int goodHealth = obsidian ? HudSettings.accent() : HudSettings.secondary();
-        int healthColor = HudSettings.color(fraction > 0.25F ? goodHealth : 0xFFFF826E);
-        DashShape.fill(graphics, left, 29, right, 32, 1, trackColor);
-        DashShape.fill(graphics, left, 29, left + fill, 32, 1, healthColor);
     }
 
     static String fit(Font font, String text, int width) {
@@ -334,18 +352,5 @@ final class DashHud {
             }
         }
         return text.substring(0, text.offsetByCodePoints(0, lower)) + "…";
-    }
-
-    private static float smoothHealth(UUID target, float fraction) {
-        long now = System.nanoTime();
-        if (target.equals(healthTarget)) {
-            float blend = Math.min(1.0F, (now - healthTime) / 110_000_000.0F);
-            displayedHealth += (fraction - displayedHealth) * blend;
-        } else {
-            healthTarget = target;
-            displayedHealth = fraction;
-        }
-        healthTime = now;
-        return displayedHealth;
     }
 }
