@@ -32,6 +32,8 @@ public final class RwChecks {
         caps();
         attention();
         motion();
+        interpolation();
+        motionGuard();
         safety();
         attemptQuotas();
         airSwings();
@@ -41,6 +43,49 @@ public final class RwChecks {
         Files.writeString(Path.of("rw-trace.csv"), trace);
         check(phases.size() == 5, "phase coverage " + phases);
         System.out.println("RW CHECKS PASS checks=" + checks + " phases=" + phases);
+    }
+
+    private static void interpolation() {
+        var center = BOX.getCenter();
+        var future = new Vec3(.08, .04, -.04);
+        for (int i = -200; i <= 200; ++i) {
+            var offset = new Vec3(i * .01, -.04, -.04);
+            var point = RwRotation.trackingPoint(BOX, center, future, offset);
+            check(BOX.contains(point) && center.distanceTo(point) <= .250001, "interpolation bounds");
+            if (offset.length() > 1.5) check(point.equals(center.add(future)), "ignore teleport");
+        }
+        check(RwRotation.trackingPoint(BOX, center, future, new Vec3(Double.NaN, 0, 0)).equals(center.add(future)),
+                "ignore invalid interpolation");
+    }
+
+    private static void motionGuard() {
+        Vec3 forward = new Vec3(0, 0, .38);
+        RwMotion still = new RwMotion(), step = new RwMotion();
+        for (int i = 0; i < 6; ++i) {
+            Vec3 eye = EYE.add(0, Math.sin(i), .3 * i);
+            still.sample(BOX.getCenter(), eye);
+            step.sample(BOX.getCenter().add(0, 0, .3 * i), eye);
+        }
+        check(still.checkOffset(forward).equals(forward), "no lead from own movement");
+        check(step.checkOffset(forward).z > forward.z && step.checkOffset(forward).y == 0,
+                "world-space check while running together");
+        check(step.checkOffset(Vec3.ZERO).z > 0, "between two interpolation cycles");
+        check(step.checkOffset(forward.scale(-1)).equals(forward.scale(-1)), "opposite interpolation");
+        check(step.checkOffset(forward.scale(10)).equals(Vec3.ZERO), "discard teleport");
+        check(step.checkOffset(new Vec3(Double.NaN, 0, 0)).equals(Vec3.ZERO), "invalid estimate");
+        for (int i = 0; i <= 120; i++) {
+            Vec3 shift = step.checkOffset(forward.scale(.03 * i));
+            check(shift.length() <= 1.500001, "motion horizon");
+            for (int k = 0; k < 32; k++) {
+                double angle = k * Math.PI / 16;
+                AABB box = BOX.move(1.2 * Math.sin(angle), 0, 1.3 * Math.cos(angle));
+                Vec3 eye = EYE.add(0, 1.24 * Math.sin(angle * 2), 0);
+                Vec3 point = box.getCenter().add(.18, .75 * Math.cos(angle), -.12);
+                Vec3 safe = RwRotation.sharedPoint(box, eye, point, point, shift);
+                check(box.contains(safe), "moving aim escaped actual box");
+            }
+        }
+        System.out.println("RW motion guard PASS parallel sprint, reversal, jump, stale position, hitbox bounds");
     }
 
     private static void caps() {

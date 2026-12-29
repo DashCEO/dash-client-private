@@ -24,6 +24,8 @@ final class RwRotation {
     private Phase phase = Phase.TRACKING;
     private Angles rotateVector;
     private Vec3 desiredPoint;
+    private AABB motionCheck;
+    private double motionMargin;
     private float targetYaw, targetPitch;
     private double yawVelocity, pitchVelocity, yawAcceleration, pitchAcceleration;
     private double angularSpeed = 31, targetAngularSpeed = 31, aimError;
@@ -64,6 +66,11 @@ final class RwRotation {
 
     Step plan(AABB box, Vec3 eye, float yaw, float pitch, boolean ready, double reach,
               long now, Visibility visible, boolean airSwing) {
+        return plan(box, eye, yaw, pitch, ready, reach, now, visible, airSwing, Vec3.ZERO);
+    }
+
+    Step plan(AABB box, Vec3 eye, float yaw, float pitch, boolean ready, double reach,
+              long now, Visibility visible, boolean airSwing, Vec3 interpolation) {
         prepared = allowed = false;
         if (!valid(box, eye, yaw, pitch, reach) || stale(now, box, eye)) return null;
         initialized = true;
@@ -99,7 +106,19 @@ final class RwRotation {
             reactionStarted = now;
         }
         double lag = reaction(now, attack);
-        Vec3 projected = inset(box, point.add(motion.predict(lag)));
+        Vec3 projected = trackingPoint(box, point, motion.predict(lag), interpolation);
+        Vec3 shift = motion.checkOffset(interpolation);
+        motionCheck = null;
+        if (!aimingAtAir && shift.lengthSqr() > .0064) {
+            Vec3 relative = center.subtract(eye);
+            boolean receding = shift.dot(relative) > .70 * shift.length() * relative.horizontalDistance();
+            // Keep clearance on the moving edge, especially for a lateral crossing.
+            // This only tightens the extra test. The vanilla hitbox is never changed.
+            double pad = Math.min(receding ? .025 : .085, Math.min(box.getXsize(), box.getZsize()) * .15);
+            motionCheck = box.move(shift).deflate(pad, 0, pad);
+            motionMargin = Math.min(receding && eye.y > box.maxY ? .16 : .08, shift.lengthSqr() * .20);
+            projected = sharedPoint(box, eye, projected, point, shift);
+        }
         desiredPoint = projected.distanceToSqr(point) > 1.0e-8 && visible.clear(eye, projected) ? projected : point;
         if (aimingAtAir) {
             desiredPoint = outsideEdge(box, eye, yaw, false);
@@ -118,7 +137,8 @@ final class RwRotation {
         double inset = Math.min(.065, Math.min(box.getXsize(), Math.min(box.getYsize(), box.getZsize())) * .15);
         boolean nearEdge = inside && !intersects(box.deflate(inset), eye, current, trackingLength);
         boolean slipping = inside && !intersects(box.move(motion.velocity().scale(.6)), eye, current, trackingLength);
-        boolean risk = !inside || nearEdge || slipping;
+        boolean risk = !inside || nearEdge || slipping
+                || motionCheck != null && !intersects(motionCheck, eye, current, reach - motionMargin);
         choosePhase(now, attack, inside, risk);
         adaptSpeed(inside, nearEdge, slipping);
         float maxChange = attack ? 38 : 28;
@@ -289,6 +309,39 @@ final class RwRotation {
         return speed * delta < 0 || Math.abs(speed) < Math.abs(floor) ? floor : speed;
     }
 
+    // During LocalPlayer.tick the other entity may still be one interpolation step behind.
+    // Blend toward the known movement within the box, without adding two full predictions.
+    static Vec3 trackingPoint(AABB box, Vec3 point, Vec3 lead, Vec3 interpolation) {
+        double length = interpolation.length();
+        if (Double.isFinite(length) && length > .001 && length <= 1.5) {
+            double amount = Math.min(.60, .25 / length);
+            Vec3 offset = lead.lerp(interpolation, amount);
+            if (offset.lengthSqr() > .25 * .25) offset = offset.normalize().scale(.25);
+            return inset(box, point.add(offset));
+        }
+        return inset(box, point.add(lead));
+    }
+
+    // Project a moving target's intended point back onto the current box. Never
+    // substitute a larger box, an extended attack range, or a future ray for a real hit.
+    static Vec3 sharedPoint(AABB box, Vec3 eye, Vec3 current, Vec3 point, Vec3 shift) {
+        Vec3 center = box.getCenter();
+        double weight = Mth.clamp((shift.length() - .08) / .24, 0, 1);
+        Vec3 offset = point.subtract(center);
+        // From the apex of a jump the near body can obscure the feet of a receding target.
+        // Prefer a reachable part of the torso until both silhouettes overlap again.
+        double height = offset.y * .60 + box.getYsize() * .09;
+        if (eye.y > box.maxY && shift.lengthSqr() > .36) height = Math.max(height, box.getYsize() * .21);
+        Vec3 future = center.add(shift).add(offset.x * .42, height, offset.z * .42);
+        Vec3 ray = future.subtract(eye);
+        double len = ray.lengthSqr();
+        if (len < 1e-8) return current;
+        // Choose a depth near the far face when the two boxes separate along the view.
+        double depth = (center.subtract(eye).dot(ray)
+                + Mth.clamp(shift.dot(ray) / Math.sqrt(len), -.23, .23) * ray.horizontalDistance()) / len;
+        return current.lerp(inset(box, eye.add(ray.scale(Mth.clamp(depth, .05, 1.25)))), weight);
+    }
+
     private static Vec3 inset(AABB b, Vec3 v) {
         double x = b.getXsize() * .06, y = b.getYsize() * .06, z = b.getZsize() * .06;
         return new Vec3(Mth.clamp(v.x, b.minX + x, b.maxX - x), Mth.clamp(v.y, b.minY + y, b.maxY - y),
@@ -319,7 +372,8 @@ final class RwRotation {
                 : hit != null && visible.clear(eye, hit) && aimError <= safeError;
         boolean stable = aligned && Math.hypot(yawVelocity, pitchVelocity) < 8 + Math.min(10, motion.angularRate());
         settled = stable ? Math.min(2, settled + 1) : 0;
-        allowed = ready && settled >= 2;
+        allowed = ready && settled >= 2
+                && (motionCheck == null || intersects(motionCheck, eye, direction, reach - motionMargin));
     }
 
     boolean canStrike() { return allowed && !aimingAtAir; }

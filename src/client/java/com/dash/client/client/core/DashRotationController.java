@@ -122,7 +122,7 @@ public final class DashRotationController {
     }
 
     // Called only at vanilla movement and hand-rendering reads. Combat uses the actual player ray.
-    private static boolean manualRwView(Entity entity) {
+    public static boolean manualRwView(Entity entity) {
         return rw != null && active && silentMode && activeOwner == Owner.TRIGGER_BOT && controlledPlayer == entity;
     }
 
@@ -132,6 +132,17 @@ public final class DashRotationController {
 
     public static float viewPitch(Entity entity, float vanilla) {
         return manualRwView(entity) ? cameraPitch : vanilla;
+    }
+
+    public static Vec3 viewForward(Entity entity, Vec3 vanilla) {
+        return manualRwView(entity) ? Vec3.directionFromRotation(cameraPitch, cameraYaw) : vanilla;
+    }
+
+    /** The game has already applied a correction. Never restore an older camera over it. */
+    public static void afterRwCorrection(Minecraft client) {
+        if (rw == null || activeOwner != Owner.TRIGGER_BOT) return;
+        active = false;
+        reset(client);
     }
 
     public static float cameraYaw() {
@@ -283,7 +294,10 @@ public final class DashRotationController {
         }
         rwTick = player.tickCount;
         RwRotation.Visibility visible = (from, to) -> filters.hasClearPath(player, from, to);
-        RwRotation.Step step = rw.plan(box, eye, player.getYRot(), player.getXRot(), ready, reach, now, visible, airSwing);
+        Vec3 interpolation = target.isInterpolating()
+                ? target.getInterpolation().position().subtract(target.position()) : Vec3.ZERO;
+        RwRotation.Step step = rw.plan(box, eye, player.getYRot(), player.getXRot(), ready, reach, now,
+                visible, airSwing, interpolation);
         if (step == null) return;
         rwLimit = step.limit();
         request(client, player.getYRot() + step.yawDelta(), player.getXRot() + step.pitchDelta(),
@@ -760,9 +774,13 @@ public final class DashRotationController {
     }
 
     public static double fovTo(LocalPlayer player, Entity target) {
+        return fovTo(player, target.position());
+    }
+
+    public static double fovTo(LocalPlayer player, Vec3 point) {
         Vec3 eye = player.getEyePosition(1.0F);
-        double dx = target.getX() - eye.x;
-        double dz = target.getZ() - eye.z;
+        double dx = point.x - eye.x;
+        double dz = point.z - eye.z;
         float yawTo = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float refYaw = isActive() ? cameraYaw : player.getYRot();
         return Math.abs(Mth.wrapDegrees(yawTo - refYaw));

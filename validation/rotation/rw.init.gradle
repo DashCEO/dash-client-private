@@ -15,7 +15,8 @@ gradle.beforeProject { project ->
         tests.java.setSrcDirs([new File(suite, 'src'), project.file('validation/warden-use/src')])
         tests.java.include 'com/dash/client/client/core/RwChecks.java', 'com/dash/client/client/RwSmoke.java',
                 'dashmodulesmoke/mixin/ActiveWindowMixin.java', 'dashmodulesmoke/mixin/BackgroundWindowMixin.java',
-                'dashmodulesmoke/mixin/RwMouseAccessor.java', 'dashmodulesmoke/mixin/RwFrameMixin.java'
+                'dashmodulesmoke/mixin/RwMouseAccessor.java', 'dashmodulesmoke/mixin/RwFrameMixin.java',
+                'dashmodulesmoke/mixin/RwLocalProbe.java', 'dashmodulesmoke/mixin/RwDamageProbe.java'
         tests.resources.setSrcDirs([new File(suite, 'resources')])
         tests.compileClasspath += client.compileClasspath + client.output
         project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }

@@ -243,6 +243,16 @@ public class DashClientClient implements ClientModInitializer {
         PauseManager.step("intro playback", () -> DashIntroVideo.finish(client));
     }
 
+    public static boolean wantsRwSprint(LocalPlayer player) {
+        if (!sprintEnabled || !TriggerBot.usesRw() || SaveMode.isPaused()
+                || WardenModule.isRunning() || WardenTeach.active()) return false;
+        Minecraft client = Minecraft.getInstance();
+        if (player != client.player || client.screen != null || client.getOverlay() != null
+                || !client.isWindowActive() || player.isPassenger() || player.isSleeping()) return false;
+        dashSprintOwner = player;
+        return true;
+    }
+
     private static void tickSprint(Minecraft client) {
         LocalPlayer player = client.player;
         if (client.options.keySprint.isDown()) {
@@ -595,7 +605,8 @@ public class DashClientClient implements ClientModInitializer {
             tickNightVision(client);
 
             if (WardenTeach.active() && dashSprintOwner != null) releaseDashSprint(client);
-            if (sprintEnabled && !WardenModule.isRunning() && !WardenTeach.active()) {
+            // In RW use vanilla's sprint checks during movement, never a second write before an attack.
+            if (sprintEnabled && !TriggerBot.usesRw() && !WardenModule.isRunning() && !WardenTeach.active()) {
                 tickSprint(client);
             }
             if (autoTotemEnabled) {
@@ -613,7 +624,7 @@ public class DashClientClient implements ClientModInitializer {
                     tickPvP18(client);
                 }
             }
-            if (packetFlyEnabled && !WardenModule.isRunning()) {
+            if (packetFlyEnabled && !WardenModule.isRunning() && !TriggerBot.usesRw()) {
                 tickPacketFly(client);
             }
         });
@@ -861,7 +872,7 @@ public class DashClientClient implements ClientModInitializer {
 
     public static AimAssist.Input correctAimInput(Minecraft client, LocalPlayer player, double yaw, double pitch,
                                                   boolean physicalMovement) {
-        if (WardenModule.isRunning()) return null;
+        if (WardenModule.isRunning() || TriggerBot.usesRw()) return null;
         return AIM_ASSIST.correct(client, player, yaw, pitch, physicalMovement);
     }
 
@@ -899,12 +910,12 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void tickAim(Minecraft client) {
-        if (WardenModule.isRunning()) {
+        AimCritTiming.markTick(client.player);
+        if (WardenModule.isRunning() || TriggerBot.usesRw()) {
             AIM_ASSIST.reset();
             aimOwnsAttacksThisTick = false;
             return;
         }
-        AimCritTiming.markTick(client.player);
         AIM_ASSIST.tick(client);
         aimOwnsAttacksThisTick = AIM_ASSIST.blocksOtherAttacks(client);
         if (aimOwnsAttacksThisTick) {

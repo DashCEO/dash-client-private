@@ -50,6 +50,7 @@
     "FreelookMouseMixin",
     "FreelookRendererMixin",
     "RwMovementMixin",
+    "RwLocalPlayerMixin",
     "RwJumpMixin",
     "RwHandBobMixin",
     "RwHandRendererMixin",

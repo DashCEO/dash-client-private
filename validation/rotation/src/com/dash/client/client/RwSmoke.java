@@ -45,7 +45,7 @@ import net.minecraft.world.phys.Vec3;
 /** Test-only client fixture, loaded by rw.init.gradle exclusively in a new, private flat world. */
 public final class RwSmoke implements ClientModInitializer {
     private static final String PREFIX = "RW_SMOKE ";
-    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(8);
     private final List<EmbeddedChannel> channels = new ArrayList<>();
     private ServerPlayer target, next;
     private Vec3 anchor;
@@ -57,6 +57,31 @@ public final class RwSmoke implements ClientModInitializer {
     private Vec3 walkStart;
     private double strafeDistance;
     private static boolean watching;
+    private int wrongUpdate, missedPriorRay, audited;
+    private static volatile int resolved, damaged, serverRayOutside, outsidePose;
+    private static volatile float largestLoss;
+
+    public static void observeDamage(ServerPlayer actor, ServerPlayer target, float before) {
+        if (!actor.level().getServer().isSingleplayer()) return;
+        resolved++;
+        Vec3 from = actor.getEyePosition();
+        if (!target.getBoundingBox().contains(from) && target.getBoundingBox().clip(from,
+                from.add(actor.getViewVector(1).scale(3))).isEmpty()) serverRayOutside++;
+        // ServerPlayer.getViewVector uses the model head. Check the actual movement
+        // yaw separately since the head may update on a different simulation tick.
+        Vec3 pose = Vec3.directionFromRotation(actor.getXRot(), actor.getYRot());
+        if (!target.getBoundingBox().contains(from)
+                && target.getBoundingBox().clip(from, from.add(pose.scale(3))).isEmpty()) outsidePose++;
+        if (before > target.getHealth()) damaged++;
+        largestLoss = Math.max(largestLoss, before - target.getHealth());
+    }
+
+    private void audit(String stage) {
+        System.out.println(PREFIX + "AUDIT " + stage + " rw=" + audited + " unsynced=" + wrongUpdate
+                + " priorRayOutside=" + missedPriorRay + " serverCalls=" + resolved + " hpDrops=" + damaged
+                + " outsideHead=" + serverRayOutside + " outsidePose=" + outsidePose + " maxLoss=" + largestLoss);
+        require(wrongUpdate == 0 && missedPriorRay == 0, "attack before vanilla movement");
+    }
     private static int frames;
     private static float expectedYaw, expectedPitch;
     private static double frameDrift;
@@ -98,9 +123,21 @@ public final class RwSmoke implements ClientModInitializer {
                     && entity.getId() == next.getId()) interveningHits++;
             if (level.isClientSide() && player == Minecraft.getInstance().player && target != null
                     && entity.getId() == target.getId()) {
+                if (cancelNext) {
+                    cancelNext = false;
+                    cancelled = true;
+                    return InteractionResult.FAIL;
+                }
                 hits++;
                 if (TriggerBot.settings().rotationStyle() == RotationStyle.RW) {
                     Vec3 eye = player.getEyePosition(1.0F);
+                    var probe = (dashmodulesmoke.mixin.RwLocalProbe) player;
+                    audited++;
+                    if (Math.abs(Mth.wrapDegrees(probe.dashTest$sentYaw() - player.getYRot())) > .0001
+                            || Math.abs(probe.dashTest$sentPitch() - player.getXRot()) > .0001) wrongUpdate++;
+                    Vec3 last = Vec3.directionFromRotation(probe.dashTest$sentPitch(), probe.dashTest$sentYaw());
+                    if (!entity.getBoundingBox().contains(eye) && entity.getBoundingBox().clip(eye,
+                            eye.add(last.scale(3))).isEmpty()) missedPriorRay++;
                     if (!DashRotationController.rwReady(Minecraft.getInstance().player, (LivingEntity) entity)
                             || entity.getBoundingBox().clip(eye, eye.add(player.getViewVector(1).scale(3))).isEmpty()
                             || !CombatAttackFilters.DEFAULTS.hasClearPath(player, eye, entity.getEyePosition())) badHits++;
@@ -148,8 +185,11 @@ public final class RwSmoke implements ClientModInitializer {
                 case 9 -> strafe(mc);
                 case 10 -> lookAway(mc);
                 case 11 -> forward(mc);
-                case 12 -> quota(mc);
-                case 13 -> piercing(mc);
+                case 12 -> jumpWalk(mc);
+                case 13 -> hurdle(mc);
+                case 14 -> cancellation(mc);
+                case 15 -> quota(mc);
+                case 16 -> piercing(mc);
                 default -> throw new AssertionError("invalid stage");
             }
         } catch (Exception | LinkageError | AssertionError error) {
@@ -250,6 +290,7 @@ public final class RwSmoke implements ClientModInitializer {
         if (ticks < 65) return;
         float hp = health(mc);
         require(hits >= 2 && hp < previousHp && badHits == 0, "stationary hits=" + hits + " hp=" + hp + " bad=" + badHits);
+        audit("stationary");
         pass("stationary hits=" + hits + " hp=" + previousHp + "->" + hp + " peak=" + peak);
         peak = 0;
         lastHit = hits;
@@ -268,6 +309,8 @@ public final class RwSmoke implements ClientModInitializer {
         float hp = health(mc);
         require(movingTicks > 30 && hits - lastHit >= 3 && hp < previousHp && badHits == 0,
                 "moving hit=" + (hits - lastHit) + " hp=" + hp + " bad=" + badHits + " lateral=" + movingTicks);
+        audit("moving");
+        require(damaged == resolved && resolved == hits, "sword attacks without HP loss");
         pass("moving hits=" + (hits - lastHit) + " hp=" + previousHp + "->" + hp
                 + " peak=" + peak + " lateralTicks=" + movingTicks + " invalid=" + badHits);
         watching = false;
@@ -437,6 +480,27 @@ public final class RwSmoke implements ClientModInitializer {
         }
     }
 
+    private void verifyCollisionAngles(Minecraft mc) {
+        var player = mc.player;
+        var probe = (dashmodulesmoke.mixin.RwLocalProbe) player;
+        float yaw = DashRotationController.viewYaw(player, player.getYRot()) * (float) (Math.PI / 180);
+        double sin = Mth.sin(yaw), cos = Mth.cos(yaw);
+        double dx = player.xxa * cos - player.zza * sin, dz = player.zza * cos + player.xxa * sin;
+        Vec3 heading = new Vec3(dx, 0, dz);
+        require(!probe.dashTest$minor(Vec3.ZERO) && !probe.dashTest$minor(heading.scale(-1))
+                && probe.dashTest$minor(heading.yRot((float) Math.toRadians(7)))
+                && !probe.dashTest$minor(heading.yRot((float) Math.toRadians(9))), "collision threshold");
+        int overflow = 0;
+        for (int i = 1; i <= 512; ++i) {
+            Vec3 actual = heading.scale(.04 + i * .001);
+            double normalized = heading.dot(actual) / Math.sqrt(heading.lengthSqr() * actual.lengthSqr());
+            if (normalized > 1) overflow++;
+            require(probe.dashTest$minor(actual), "collinear step " + normalized);
+        }
+        require(overflow > 0, "roundoff case not exercised");
+        pass("512 collinear steps, rounded above one=" + overflow + ", 7 and 9 degrees, reverse, zero");
+    }
+
     private void forward(Minecraft mc) throws Exception {
         if (ticks == 1) {
             walkStart = mc.player.position();
@@ -448,13 +512,110 @@ public final class RwSmoke implements ClientModInitializer {
             double angle = Math.toDegrees(Math.atan2(-step.x, step.z));
             require(step.horizontalDistance() > .2 && Math.abs(angle - 24) < 1 && DashRotationController.isActive(),
                     "W direction=" + angle + " displacement=" + step);
+            boolean aligned = ((dashmodulesmoke.mixin.RwLocalProbe) mc.player).dashTest$minor(step);
+            System.out.println(PREFIX + "AUDIT W heading=" + angle + " player=" + mc.player.getYRot()
+                    + " alignedCollision=" + aligned);
+            require(aligned, "W and collision directions differ");
+            verifyCollisionAngles(mc);
             pass("W follows manual yaw 24, actual=" + angle);
             TriggerBot.disable();
         }
-        if (ticks == 20) {
+        if (ticks == 20) advance();
+    }
+
+    private final String[] compatible = {"Sprint", "KillAura (Crits)", "Aim Assist", "PvP 1.8", "No Slow", "Critical Assist", "Packet Fly"};
+    private int jumps, movingWithRw, groundedSprint, startCalls, startDamaged;
+    private boolean wasGrounded;
+    private int startOutsidePose;
+    private double normalSpeed;
+    private int runs;
+    private void companions(boolean on) {
+        for (var id : compatible) {
+            var module = DashClientClient.dashboardModules().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow();
+            if (module.enabled().getAsBoolean() != on) module.toggle().run();
+            require(module.enabled().getAsBoolean() == on, id);
+        }
+    }
+
+    private void jumpWalk(Minecraft mc) throws Exception {
+        var meLocal = mc.player;
+        if (ticks == 1) {
+            pose(mc, 0, 9);
+            mc.options.autoJump().set(false);
+            anchor = meLocal.position();
+            var server = mc.getSingleplayerServer();
+            server.submit(() -> {
+                var me = server.getPlayerList().getPlayer(meLocal.getUUID());
+                if (runs == 0) normalSpeed = me.getAttribute(Attributes.ATTACK_SPEED).getBaseValue();
+                // Reproduce a 1.76 attack-speed netherite sword only on the isolated fixture.
+                me.getAttribute(Attributes.ATTACK_SPEED).setBaseValue(4.16);
+                me.getInventory().setItem(me.getInventory().getSelectedSlot(), new ItemStack(Items.NETHERITE_SWORD));
+                me.inventoryMenu.broadcastFullState();
+                next.setPos(anchor.add(-8, 0, 0));
+            }).get(10, TimeUnit.SECONDS);
+            move(mc, 1.08, 2.35);
+            require(TriggerBot.update(new TriggerBot.Settings(true, RotationStyle.RW, true,
+                    DashCombat.SortMode.NEAREST, 3, 90, true, false, false, false, true,
+                    true, true, false, CombatAttackFilters.DEFAULTS, true, 0, false, 100)), "SMART settings");
+            TriggerBot.toggle();
+            companions(true);
+        }
+        if (ticks == 12) {
+            require(meLocal.getMainHandItem().is(Items.NETHERITE_SWORD)
+                    && Math.abs(meLocal.getAttributeValue(Attributes.ATTACK_SPEED) - 1.76) < .0001, "weapon speed");
+            walkStart = meLocal.position();
+            startOutsidePose = outsidePose;
+            wasGrounded = meLocal.onGround();
+            mc.options.keyUp.setDown(true);
+            mc.options.keyJump.setDown(true);
+            lastHit = hits;
+            startCalls = resolved;
+            startDamaged = damaged;
+        }
+        if (ticks > 12 && ticks <= 83) {
+            Vec3 step = meLocal.position().subtract(walkStart);
+            require(mc.options.keyUp.isDown() && mc.options.keyJump.isDown()
+                    && meLocal.input.keyPresses.forward() && meLocal.input.keyPresses.jump(), "jump or W released");
+            if (wasGrounded && !meLocal.onGround() && meLocal.getDeltaMovement().y > 0) jumps++;
+            wasGrounded = meLocal.onGround();
+            if (meLocal.onGround() && meLocal.isSprinting()) groundedSprint++;
+            if (DashRotationController.owns(Owner.TRIGGER_BOT)) movingWithRw++;
+            require(!DashRotationController.owns(Owner.KILL_AURA), "two owners");
+            require(Math.abs(step.x) < .05, "sideways drift " + step.x);
+            move(mc, 1.08, step.z + 2.55);
+            if (ticks == 83) {
+                mc.options.keyUp.setDown(false);
+                mc.options.keyJump.setDown(false);
+                companions(false);
+                TriggerBot.disable();
+                System.out.println(PREFIX + "AUDIT jumpWalk blocks=" + step.z + " jumps=" + jumps
+                        + " rwTicks=" + movingWithRw + " onGroundSprint=" + groundedSprint + " hits=" + (hits - lastHit));
+                require(jumps >= 5 && movingWithRw >= 50 && step.z > 15 && groundedSprint > 0 && hits > lastHit,
+                        "jumpWalk");
+            }
+        }
+        if (ticks == 104) {
+            audit("jumpWalk");
+            System.out.println(PREFIX + "AUDIT netherite 1.76 serverCalls=" + (resolved - startCalls)
+                    + " hpDrops=" + (damaged - startDamaged) + " outsidePose=" + (outsidePose - startOutsidePose));
+            require(resolved - startCalls >= 2 && damaged - startDamaged == resolved - startCalls
+                    && !DashRotationController.isActive(), "jump damage or release");
+            pass("W + Space, auto sprint, SMART, No Slow, Aim Assist, KillAura, PvP 1.8, Critical Assist, Packet Fly");
+            if (++runs < 3) {
+                // Shift the second and third starts relative to the entity interpolation cycle.
+                ticks = -runs;
+                jumps = movingWithRw = groundedSprint = 0;
+                mc.getSingleplayerServer().submit(() -> {
+                    var me = mc.getSingleplayerServer().getPlayerList().getPlayer(meLocal.getUUID());
+                    me.connection.teleport(anchor.x, anchor.y, anchor.z, 0, 9);
+                }).get(10, TimeUnit.SECONDS);
+                return;
+            }
+            configure(RotationStyle.RW);
             var server = mc.getSingleplayerServer();
             server.submit(() -> {
                 var me = server.getPlayerList().getPlayer(mc.player.getUUID());
+                me.getAttribute(Attributes.ATTACK_SPEED).setBaseValue(normalSpeed);
                 me.getInventory().setItem(me.getInventory().getSelectedSlot(), ItemStack.EMPTY);
                 me.inventoryMenu.broadcastFullState();
                 anchor = me.position();
@@ -464,14 +625,108 @@ public final class RwSmoke implements ClientModInitializer {
             }).get(10, TimeUnit.SECONDS);
             pose(mc, -14, 4);
         }
-        if (ticks == 34) advance();
+        if (ticks == 123) advance();
+    }
+
+    private boolean autoJump, touchedWall, cancelNext, cancelled;
+    private double apex;
+    private int obstacleOwnerTicks;
+
+    private void hurdle(Minecraft mc) throws Exception {
+        var server = mc.getSingleplayerServer();
+        var player = mc.player;
+        if (ticks == 1) {
+            mc.options.autoJump().set(autoJump);
+            apex = 0;
+            obstacleOwnerTicks = 0;
+            anchor = new Vec3(Math.floor(player.getX()) + .5, player.getY(), Math.floor(player.getZ()) + 2.5);
+            server.submit(() -> {
+                var me = server.getPlayerList().getPlayer(player.getUUID());
+                me.connection.teleport(anchor.x, anchor.y, anchor.z, -18, 6);
+                for (int x = -1; x <= 1; ++x) for (int z = 2; z <= 3; ++z) {
+                    server.overworld().setBlockAndUpdate(BlockPos.containing(anchor).offset(x, 0, z),
+                            Blocks.STONE.defaultBlockState());
+                }
+                target.setPos(anchor.add(1.15, 1, 2.45));
+                next.setPos(anchor.add(-7, 0, 0));
+            }).get(10, TimeUnit.SECONDS);
+        }
+        if (ticks == 10) TriggerBot.toggle();
+        if (ticks == 20) {
+            require(DashRotationController.isActive(), "RW before server correction");
+            server.submit(() -> server.getPlayerList().getPlayer(player.getUUID()).connection
+                    .teleport(anchor.x + .12, anchor.y, anchor.z, 0, 5)).get(10, TimeUnit.SECONDS);
+        }
+        if (ticks == 28) {
+            require(Math.abs(DashRotationController.viewYaw(player, player.getYRot())) < .001
+                    && Math.abs(DashRotationController.viewPitch(player, player.getXRot()) - 5) < .001
+                    && Math.abs(player.getX() - anchor.x - .12) < .002, "server correction overwritten");
+            walkStart = player.position();
+            mc.options.keyUp.setDown(true);
+        }
+        if (ticks > 28 && ticks <= 66) {
+            Vec3 step = player.position().subtract(walkStart);
+            if (DashRotationController.owns(Owner.TRIGGER_BOT)) obstacleOwnerTicks++;
+            if (player.horizontalCollision) touchedWall = true;
+            require(player.input.keyPresses.forward() && Math.abs(step.x) < .025, "W drift or loss at wall " + step);
+            if (!autoJump && ticks == 39) {
+                require(touchedWall && step.z < 1.3 && player.onGround(), "second control required at step " + step);
+                mc.options.keyJump.setDown(true);
+            }
+            if (!autoJump && ticks == 42) mc.options.keyJump.setDown(false);
+            apex = Math.max(apex, step.y);
+            moveToSide(mc, step.z);
+            if (ticks == 66) {
+                mc.options.keyUp.setDown(false);
+                TriggerBot.disable();
+                // Two blocks end 3.5 blocks from the initial center. Require the entire player to clear them.
+                require(apex >= 1 && step.z > 3.5 + player.getBbWidth() / 2 && obstacleOwnerTicks >= 14,
+                        "hurdle auto=" + autoJump + " apex=" + apex + " dz=" + step.z + " ticks=" + obstacleOwnerTicks);
+                pass("server correction, " + (autoJump ? "auto-jump" : "Space at wall")
+                        + " apex=" + apex + " dz=" + step.z + " RW=" + obstacleOwnerTicks);
+            }
+        }
+        if (ticks == 80) {
+            require(player.onGround() && Math.abs(player.getY() - walkStart.y) < .001, "landing after hurdle");
+            if (!autoJump) { autoJump = true; ticks = 0; return; }
+            mc.options.autoJump().set(false);
+            anchor = new Vec3(Math.floor(player.getX()) + .5, player.getY(), Math.floor(player.getZ()) + 1.5);
+            server.submit(() -> server.getPlayerList().getPlayer(player.getUUID()).connection
+                    .teleport(anchor.x, anchor.y, anchor.z, -14, 4)).get(10, TimeUnit.SECONDS);
+            move(mc, 0, 2.4);
+            advance();
+        }
+    }
+
+    private void moveToSide(Minecraft mc, double offset) throws Exception {
+        mc.getSingleplayerServer().submit(() -> {
+            target.setPos(anchor.add(1.15, 1, offset + 2.45));
+            target.setDeltaMovement(Vec3.ZERO);
+        }).get(10, TimeUnit.SECONDS);
+    }
+
+    private void cancellation(Minecraft mc) throws Exception {
+        if (ticks == 15) {
+            previousHp = health(mc);
+            startCalls = resolved;
+            lastHit = hits;
+            cancelNext = true;
+            TriggerBot.toggle();
+        }
+        require(ticks < 70, "test cancellation not observed");
+        if (!cancelled) return;
+        require(hits == lastHit && !mc.player.swinging && mc.player.getAttackStrengthScale(0) == 1
+                && resolved == startCalls && health(mc) == previousHp, "cancelled attack counted or swung");
+        TriggerBot.disable();
+        pass("Fabric veto kept cooldown, hand animation, HP and server calls unchanged");
+        advance();
     }
 
     private int batch, attempts, air, quiet;
     private boolean blocked, expectAir;
     private int interveningHits;
     private float blockerHealth;
-    private static final int[] CHANCES = {90, 50, 100};
+    private static final int[] CHANCES = {100, 90, 50};
     private void quota(Minecraft mc) throws Exception {
         int chance = CHANCES[batch];
         if (ticks == 1) {
@@ -483,7 +738,20 @@ public final class RwSmoke implements ClientModInitializer {
             }
             lastHit = hits;
             attempts = air = quiet = 0;
+            startCalls = resolved;
+            startDamaged = damaged;
             TriggerBot.toggle();
+            return;
+        }
+        if (attempts == 100) {
+            if (++quiet < 6) return;
+            audit("chance-" + chance);
+            int calls = resolved - startCalls, losses = damaged - startDamaged;
+            System.out.println(PREFIX + "AUDIT chance=" + chance + " serverCalls=" + calls + " hpDrops=" + losses);
+            require(calls == chance && losses == chance, "server damage consistency");
+            pass("chance " + chance + "% attacks=" + (hits - lastHit) + " air=" + air + " damaged=" + losses);
+            if (++batch < CHANCES.length) { ticks = 0; return; }
+            advance();
             return;
         }
         quiet++;
@@ -494,7 +762,9 @@ public final class RwSmoke implements ClientModInitializer {
             if (hits - lastHit == attempts - air) {
                 require(!blocked && mc.hitResult.getType() == net.minecraft.world.phys.HitResult.Type.MISS
                         && mc.player.raycastHitResult(1, mc.player).getType() == net.minecraft.world.phys.HitResult.Type.MISS,
-                        "unsafe air swing");
+                        "unsafe air swing blocked=" + blocked + " quiet=" + quiet + " actual=" + mc.hitResult.getType()
+                                + " next=" + mc.level.getEntity(next.getId()).position().subtract(mc.player.position())
+                                + " target=" + mc.level.getEntity(target.getId()).position().subtract(mc.player.position()));
                 air++;
                 if (expectAir) pass("blocked air swing postponed and retried");
                 expectAir = false;
@@ -525,10 +795,7 @@ public final class RwSmoke implements ClientModInitializer {
                 + " hitResult=" + mc.hitResult.getType() + " active=" + DashRotationController.isActive());
         if (attempts < 100) return;
         require(!blocked && !expectAir && hits - lastHit == chance && air == 100 - chance, "quota mismatch");
-        pass("chance " + chance + "% attacks=" + (hits - lastHit) + " air=" + air);
         TriggerBot.disable();
-        if (++batch < CHANCES.length) { ticks = 0; return; }
-        advance();
     }
 
     private void piercing(Minecraft mc) throws Exception {
@@ -602,6 +869,8 @@ public final class RwSmoke implements ClientModInitializer {
 
     private void finish(Minecraft mc) {
         finished = true;
+        mc.options.keyJump.setDown(false);
+        mc.options.keyUp.setDown(false);
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         TriggerBot.disable();

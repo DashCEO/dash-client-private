@@ -28,6 +28,8 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySelector;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
@@ -43,7 +45,7 @@ import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
-final class TriggerBot {
+public final class TriggerBot {
     static final double MIN_RANGE = 1.0;
     static final double MAX_RANGE = 6.0;
     static final int MAX_ATTACK_INTERVAL_MS = 1000;
@@ -64,6 +66,20 @@ final class TriggerBot {
     private static boolean outsideView;
     private static int performedTick = Integer.MIN_VALUE;
     private static int dispatchedAttacks;
+    private static RwIntent pendingRw;
+    private static int correctedTick = Integer.MIN_VALUE;
+
+    /** One candidate, valid only for this player's current movement update. */
+    private record RwIntent(LocalPlayer player, int tick, LivingEntity target, Settings settings,
+                            int slot, ItemStack hand, boolean air) {
+        boolean matches(LocalPlayer current) {
+            if (current != player || current.tickCount != tick || target != rotationTarget || config != settings
+                    || current.getInventory().getSelectedSlot() != slot || current.getMainHandItem() != hand) return false;
+            var last = (LocalPlayerSprintAccessor) current;
+            return current.getYRot() == last.dash$lastMovementYaw()
+                    && current.getXRot() == last.dash$lastMovementPitch();
+        }
+    }
     private static LocalPlayer attackTimerPlayer;
     private static long lastAttackNanos;
     private static int groundedTicks;
@@ -302,12 +318,15 @@ final class TriggerBot {
     static void resetRotations(Minecraft client) {
         DashRotationController.reset(client, Owner.TRIGGER_BOT);
         rotationTarget = null;
+        pendingRw = null;
         outsideView = false;
         dispatchedAttacks = 0;
     }
     private static void resetAttackTimer(LocalPlayer player) {
         if (attackTimerPlayer == player) return;
         attackTimerPlayer = player;
+        pendingRw = null;
+        correctedTick = Integer.MIN_VALUE;
         rwAttempts.reset();
         performedTick = Integer.MIN_VALUE;
         lastAttackNanos = 0;
@@ -321,7 +340,94 @@ final class TriggerBot {
         }
     }
 
+    public static void afterCorrection(Minecraft client) {
+        if (!usesRw() || client.player == null) return;
+        resetAttackTimer(client.player);
+        correctedTick = client.player.tickCount;
+        DashRotationController.afterRwCorrection(client);
+        resetRotations(client);
+        clearGrounding();
+    }
+
+    /** Run after local physics and before the game's own movement update. No attacks here. */
+    public static void prepareRw(Minecraft client, LocalPlayer player) {
+        if (!usesRw() || player != client.player) return;
+        pendingRw = null;
+        if (!readyContext(client)) {
+            clearGrounding();
+            resetRotations(client);
+            return;
+        }
+        resetAttackTimer(player);
+        if (performedTick == player.tickCount || correctedTick != Integer.MIN_VALUE
+                && player.tickCount - correctedTick <= 1) return;
+        updateGrounding(player);
+        LivingEntity selected = null;
+        // Keep the target across a manual look away, but never keep a prepared attack.
+        if (rotationTarget != null && eligible(player, rotationTarget)) {
+            double reach = Math.min(config.range(), player.entityInteractionRange());
+            AABB box = rotationTarget.getBoundingBox();
+            if (box.distanceToSqr(player.getEyePosition(1)) <= reach * reach) {
+                if (!RwView.inFrame(player, box)) {
+                    outsideView = true;
+                    DashRotationController.reset(client, Owner.TRIGGER_BOT);
+                    return;
+                }
+                if ((outsideView || rwAttempts.pendingMiss())
+                        && DashRotationController.fovTo(player, rotationTarget) <= config.fov() * .5
+                        && visiblePart(player, rotationTarget, player.getEyePosition(1))) selected = rotationTarget;
+            }
+        }
+        outsideView = false;
+        if (selected == null) selected = selectTarget(client, player);
+        if (selected == null) {
+            resetRotations(client);
+            return;
+        }
+        rotationTarget = selected;
+        boolean ready = rwOpportunity(client, player, selected);
+        boolean air = ready && rwAttempts.nextMiss(config.hitChance());
+        DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, RotationStyle.RW,
+                config.silentRotation(), ready, (float) config.range(), dispatchedAttacks, config.attackFilters(), air);
+        DashRotationController.tick(client, Owner.TRIGGER_BOT);
+        if (ready && (air ? DashRotationController.rwAirReady(player, selected)
+                : DashRotationController.rwReady(player, selected))) {
+            pendingRw = new RwIntent(player, player.tickCount, selected, config,
+                    player.getInventory().getSelectedSlot(), player.getMainHandItem(), air);
+        }
+    }
+
+    private static boolean rwOpportunity(Minecraft client, LocalPlayer player, LivingEntity target) {
+        // A charged hand and a damageable target are different conditions, notably with fast weapons.
+        return client.missTime <= 0 && target.hurtTime <= 0 && readyToStrike(player)
+                && player.getMainHandItem().isItemEnabled(client.level.enabledFeatures())
+                && player.isWithinAttackRange(target.getBoundingBox(), 0.0)
+                && target.getBoundingBox().distanceToSqr(player.getEyePosition(1)) <= config.range() * config.range();
+    }
+
+    private static boolean rwRay(LocalPlayer player, LivingEntity target) {
+        // An interpolated model can trail the last known position. Require a clear, in-range
+        // ray against BOTH boxes. Never widen them or increase reach to compensate.
+        var eye = player.getEyePosition(1);
+        double reach = Math.min(config.range(), Math.min(player.entityInteractionRange(),
+                player.entityAttackRange().effectiveMaxRange(player)));
+        var end = eye.add(player.getViewVector(1).scale(reach));
+        AABB box = target.getBoundingBox();
+        if (!clearIntersection(player, box, eye, end)) return false;
+        if (!target.isInterpolating()) return true;
+        AABB latest = box.move(target.getInterpolation().position().subtract(target.position()));
+        return player.isWithinAttackRange(latest, 0) && clearIntersection(player, latest, eye, end);
+    }
+
+    private static boolean clearIntersection(LocalPlayer player, AABB box, Vec3 eye, Vec3 end) {
+        if (box.contains(eye)) return true;
+        Vec3 hit = box.clip(eye, end).orElse(null);
+        return hit != null && config.attackFilters().hasClearPath(player, eye, hit);
+    }
+
     static void tick(Minecraft client) {
+        RwIntent intent = pendingRw;
+        pendingRw = null;
         if (!enabled || !readyContext(client)) {
             clearGrounding();
             resetRotations(client);
@@ -329,53 +435,39 @@ final class TriggerBot {
         }
         LocalPlayer player = client.player;
         resetAttackTimer(player);
-        updateGrounding(player);
         boolean rw = usesRw();
-        if (rw && performedTick == player.tickCount) return;
-        boolean ready = readyToStrike(player) && (!rw || client.missTime <= 0);
-        boolean airSwing = false;
         LivingEntity selected = null;
-        if (config.rotationEnabled()) {
-            // Pause before searching for another target. Never carry angular velocity across a pause.
-            if (rw && rotationTarget != null && eligible(player, rotationTarget)) {
-                double reach = Math.min(config.range(), player.entityInteractionRange());
-                AABB box = rotationTarget.getBoundingBox();
-                if (box.distanceToSqr(player.getEyePosition(1)) <= reach * reach) {
-                    if (!RwView.inFrame(player, box)) {
-                        outsideView = true;
-                        DashRotationController.reset(client, Owner.TRIGGER_BOT);
-                        return;
-                    }
-                    if ((outsideView || rwAttempts.pendingMiss())
-                            && DashRotationController.fovTo(player, rotationTarget) <= config.fov() * .5
-                            && visiblePart(player, rotationTarget, player.getEyePosition(1))) selected = rotationTarget;
-                }
-            }
-            outsideView = false;
-            if (selected == null) selected = selectTarget(client, player);
-            if (selected == null) {
-                resetRotations(client);
-                return;
-            }
-            rotationTarget = selected;
-            if (rw && ready && player.isWithinAttackRange(selected.getBoundingBox(), 0.0)
-                    && selected.getBoundingBox().distanceToSqr(player.getEyePosition(1)) <= config.range() * config.range()) {
-                airSwing = rwAttempts.nextMiss(config.hitChance());
-            }
-            DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, config.rotationStyle(),
-                    config.silentRotation(), ready, (float) config.range(), dispatchedAttacks, config.attackFilters(), airSwing);
-            DashRotationController.tick(client, Owner.TRIGGER_BOT);
-            client.gameRenderer.pick(1.0F);
-        } else {
-            resetRotations(client);
-        }
-        if (!ready) return;
         if (rw) {
-            if (airSwing) {
+            if (performedTick == player.tickCount) return;
+            if (DashRotationController.owns(Owner.TRIGGER_BOT)) client.gameRenderer.pick(1.0F);
+            if (intent == null || !intent.matches(player)) return;
+            selected = intent.target();
+            if (!eligible(player, selected) || !RwView.inFrame(player, selected.getBoundingBox())
+                    || DashRotationController.fovTo(player, selected) > config.fov() * .5
+                    || !rwOpportunity(client, player, selected)) return;
+            if (intent.air()) {
                 tryAirSwing(client, player, selected);
                 return;
             }
-            if (!DashRotationController.rwReady(player, selected)) return;
+            if (!DashRotationController.rwReady(player, selected) || !rwRay(player, selected)) return;
+        } else {
+            updateGrounding(player);
+            boolean ready = readyToStrike(player);
+            if (config.rotationEnabled()) {
+                selected = selectTarget(client, player);
+                if (selected == null) {
+                    resetRotations(client);
+                    return;
+                }
+                rotationTarget = selected;
+                DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, config.rotationStyle(),
+                        config.silentRotation(), ready, (float) config.range(), dispatchedAttacks, config.attackFilters());
+                DashRotationController.tick(client, Owner.TRIGGER_BOT);
+                client.gameRenderer.pick(1.0F);
+            } else {
+                resetRotations(client);
+            }
+            if (!ready) return;
         }
         if (!(config.attackFilters().pick(player, config.range()) instanceof EntityHitResult hit)
                 || !(hit.getEntity() instanceof LivingEntity target) || !eligible(player, target)
@@ -396,13 +488,22 @@ final class TriggerBot {
                 }
             }
             if (!player.isWithinAttackRange(target.getBoundingBox(), 0.0)) return;
-            if (config.sprintReset() && player.isSprinting()) {
+            boolean resetSprint = config.sprintReset() && player.isSprinting();
+            if (resetSprint) {
                 player.setSprinting(false);
                 ((LocalPlayerSprintAccessor) player).dash$syncSprinting();
             }
-            ManualHitFeedback.recordTriggerBot(client, hit);
+            // Capture readiness before vanilla consumes the cooldown. Do not report a cancelled attack.
+            boolean criticalReady = HudSettings.hitFeedback() && AimCritTiming.isReady(player);
+            if (!rw) ManualHitFeedback.recordTriggerBot(client, hit, criticalReady);
             client.gameMode.attack(player, target);
             if (rw) {
+                // Fabric can cancel attack(). Vanilla resets the cooldown only on dispatch.
+                if (player.getAttackStrengthScale(0) != 0) {
+                    if (resetSprint && client.player == player && player.isAlive()) player.setSprinting(true);
+                    return;
+                }
+                ManualHitFeedback.recordTriggerBot(client, hit, criticalReady);
                 performedTick = player.tickCount;
                 rwAttempts.performed();
             }
@@ -418,6 +519,20 @@ final class TriggerBot {
                 || !player.isWithinAttackRange(target.getBoundingBox(), 0.0)
                 || !RwView.inFrame(player, target.getBoundingBox()) || !visiblePart(player, target, player.getEyePosition(1))
                 || !player.getMainHandItem().isItemEnabled(client.level.enabledFeatures())) return;
+        // A third player can mask the selected target while the empty lane beside it stays clear.
+        // Only discharge a pending miss when both the subject and that lane are unobstructed.
+        Vec3 eye = player.getEyePosition(1);
+        Vec3 center = target.getBoundingBox().getCenter();
+        Vec3 segment = center.subtract(eye);
+        var subject = ProjectileUtil.getEntityHitResult(player, eye, center,
+                player.getBoundingBox().expandTowards(segment).inflate(1),
+                EntitySelector.CAN_BE_PICKED, segment.lengthSqr());
+        if (subject == null || subject.getEntity() != target) return;
+        if (target.isInterpolating()) {
+            var latest = target.getBoundingBox().move(target.getInterpolation().position().subtract(target.position()));
+            if (latest.contains(eye) || latest.clip(eye, eye.add(player.getViewVector(1)
+                    .scale(player.entityInteractionRange()))).isPresent()) return;
+        }
         // Never turn a planned miss into block breaking, a hit on another player, or a grass exception.
         if (client.hitResult == null || client.hitResult.getType() != HitResult.Type.MISS
                 || player.raycastHitResult(1, player).getType() != HitResult.Type.MISS) {
@@ -505,12 +620,23 @@ final class TriggerBot {
                 && eligible(player, rotationTarget)) {
             double focus = reach + DashRotationController.rwFocus(rotationTarget);
             if (distanceToBox(eye, rotationTarget.getBoundingBox()) <= focus * focus
-                    && DashRotationController.fovTo(player, rotationTarget) <= config.fov() * .5
+                    && withinTrackingFov(player, rotationTarget)
                     && RwView.inFrame(player, rotationTarget.getBoundingBox()) && visiblePart(player, rotationTarget, eye))
                 return rotationTarget;
         }
         return best;
     }
+    private static boolean withinTrackingFov(LocalPlayer player, LivingEntity previous) {
+        // Retain only an already visible target. At end tick the actual current angle
+        // must still be inside the configured FOV before any attack is permitted.
+        double halfFov = config.fov() * .5;
+        if (DashRotationController.fovTo(player, previous) <= halfFov) return true;
+        if (!previous.isInterpolating()) return false;
+        Vec3 latest = previous.getInterpolation().position();
+        return previous.position().distanceToSqr(latest) <= 1.5 * 1.5
+                && DashRotationController.fovTo(player, latest) <= halfFov;
+    }
+
     private static double distanceToBox(Vec3 eye, AABB box) {
         return eye.distanceToSqr(new Vec3(Mth.clamp(eye.x, box.minX, box.maxX),
                 Mth.clamp(eye.y, box.minY, box.maxY), Mth.clamp(eye.z, box.minZ, box.maxZ)));

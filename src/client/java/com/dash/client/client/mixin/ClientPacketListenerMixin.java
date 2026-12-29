@@ -88,6 +88,11 @@ public class ClientPacketListenerMixin {
         entity.lerpMotion(Velocity.adjustMotion(entity, received));
     }
 
+    @Inject(method = "handleMovePlayer", at = @At("TAIL"))
+    private void dash$releaseRwAfterCorrection(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
+        com.dash.client.client.TriggerBot.afterCorrection(Minecraft.getInstance());
+    }
+
     @Inject(method = "handleMovePlayer", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/multiplayer/ClientPacketListener;setValuesFromPositionPacket(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;Lnet/minecraft/world/entity/Entity;Z)Z"))
     private void dashObservePositionCorrection(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {

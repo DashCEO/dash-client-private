@@ -27,15 +27,16 @@ public final class ManualHitFeedback {
 
     public static void record(Minecraft client) {
         if (client.hitResult instanceof EntityHitResult selection) {
-            record(client, selection, DashClientClient.manualAttackSource());
+            record(client, selection, DashClientClient.manualAttackSource(),
+                    client.player != null && AimCritTiming.isReady(client.player));
         }
     }
 
-    static void recordTriggerBot(Minecraft client, EntityHitResult selection) {
-        record(client, selection, "trigger_bot");
+    static void recordTriggerBot(Minecraft client, EntityHitResult selection, boolean criticalReady) {
+        record(client, selection, "trigger_bot", criticalReady);
     }
 
-    private static void record(Minecraft client, EntityHitResult selection, String source) {
+    private static void record(Minecraft client, EntityHitResult selection, String source, boolean criticalReady) {
         LocalPlayer player = client.player;
         if (!HudSettings.hitFeedback() || SaveMode.isPaused() || player == null
                 || client.getCameraEntity() != player || player.isSpectator()
@@ -49,7 +50,7 @@ public final class ManualHitFeedback {
                 && now - hit.startedAt <= RESPONSE_NANOS && !hit.confirmed();
         logOnce(hit);
         hit = new Hit(player, target, selection.getLocation().distanceTo(player.getEyePosition()), source,
-                now, AimCritTiming.isReady(player), overlap || DashClientClient.hasUntrackedAttacks());
+                now, criticalReady, overlap || DashClientClient.hasUntrackedAttacks());
     }
 
     public static void onDamage(Minecraft client, ClientboundDamageEventPacket packet) {

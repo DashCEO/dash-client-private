@@ -66,6 +66,32 @@ final class RwMotion {
         return length > .14 ? lead.scale(.14 / length) : lead;
     }
 
+    /**
+     * Short horizon for a second, conservative ray test. The remote entity can still
+     * be interpolating when we move. Use only consistent world-space steps here.
+     * Using relative velocity twice would add the player's own sprint or jump.
+     */
+    Vec3 checkOffset(Vec3 interpolation) {
+        double length = interpolation.length();
+        if (!Double.isFinite(length) || length > 1.5) return Vec3.ZERO;
+        if (count < 3) return interpolation;
+        int i = (head + WINDOW - 1) % WINDOW;
+        Vec3 a = positions[i], b = positions[(i + WINDOW - 1) % WINDOW];
+        Vec3 step = a.subtract(b).multiply(1, 0, 1);
+        Vec3 prior = b.subtract(positions[(i + WINDOW - 2) % WINDOW]).multiply(1, 0, 1);
+        double speed = step.length();
+        double stable = Math.min(speed, prior.length());
+        if (stable < .025 || speed > .6 || step.dot(prior) < speed * prior.length() * .8
+                || step.dot(interpolation) < speed * length * .75) return interpolation;
+        // Parallel runners can have almost zero relative speed while the rendered
+        // opponent trails its new location along the ray. Allow for two updates
+        // away from the eye only. Do not extrapolate on a stop or reversal.
+        Vec3 relative = a.subtract(observers[i]);
+        boolean receding = step.dot(relative) > speed * relative.horizontalDistance() * .70;
+        double ahead = receding ? Math.min(.70, 2.05 * stable) : Math.min(.52, 1.75 * stable);
+        return interpolation.add(step.scale(Math.min(ahead, 1.5 - length) / speed));
+    }
+
     Vec3 velocity() { return velocity; }
     double motion() { return motion; }
     double closing() { return closing; }
