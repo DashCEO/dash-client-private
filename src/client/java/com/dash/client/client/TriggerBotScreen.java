@@ -20,6 +20,7 @@ final class TriggerBotScreen extends Screen {
     private boolean rotationEnabled;
     private RotationStyle rotationStyle;
     private boolean silentRotation;
+    private int hitChance;
     private DashCombat.SortMode priority;
     private double range;
     private double fov;
@@ -50,6 +51,7 @@ final class TriggerBotScreen extends Screen {
         rotationEnabled = settings.rotationEnabled();
         rotationStyle = settings.rotationStyle();
         silentRotation = settings.silentRotation();
+        hitChance = settings.hitChance();
         priority = settings.priority();
         range = settings.range();
         fov = settings.fov();
@@ -97,8 +99,13 @@ final class TriggerBotScreen extends Screen {
                     clearWidgets();
                     init();
                 }).bounds(left + 12, rowY(1), innerWidth, controlHeight).build());
-                if (rotationStyle != RotationStyle.RW) toggle(2, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
-                        () -> silentRotation, () -> silentRotation = !silentRotation);
+                if (rotationStyle == RotationStyle.RW) {
+                    addRenderableWidget(new TriggerSlider(2, DashModuleSettings.hitChanceLabel(), hitChance,
+                            TriggerBot.MIN_HIT_CHANCE, TriggerBot.MAX_HIT_CHANCE, 1, false, value -> hitChance = (int) value));
+                } else {
+                    toggle(2, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
+                            () -> silentRotation, () -> silentRotation = !silentRotation);
+                }
             }
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);
@@ -184,7 +191,8 @@ final class TriggerBotScreen extends Screen {
     private void save() {
         TriggerBot.Settings settings = new TriggerBot.Settings(rotationEnabled, rotationStyle, silentRotation,
                 priority, range, fov, players, hostile, neutral, passive, ignoreFriends, attackMode != AttackMode.NORMAL,
-                sprintReset, shieldBreaker, attackFilters, attackMode == AttackMode.SMART, minAttackIntervalMs, weaponOnly);
+                sprintReset, shieldBreaker, attackFilters, attackMode == AttackMode.SMART, minAttackIntervalMs, weaponOnly,
+                hitChance);
         if (TriggerBot.update(settings)) {
             onClose();
         } else {

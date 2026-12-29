@@ -6,7 +6,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Per-target state of DashRotationController's visible RW mode. No player writes, attack dispatch,
+ * Per-target state of DashRotationController's RW mode. No player writes, attack dispatch,
  * movement changes or packet hooks here. One plan and one feedback sample per player tick.
  */
 final class RwRotation {
@@ -33,6 +33,8 @@ final class RwRotation {
     private long reactionStarted, lastLargeCorrection = Long.MIN_VALUE, lastUpdate;
     private int settled, switchesUntilFocus;
     private boolean allowed, prepared, initialized;
+    private boolean aimingAtAir;
+    private int missSide;
     private double previousError;
     private float startYaw, startPitch;
 
@@ -57,6 +59,11 @@ final class RwRotation {
 
     Step plan(AABB box, Vec3 eye, float yaw, float pitch, boolean ready, double reach,
               long now, Visibility visible) {
+        return plan(box, eye, yaw, pitch, ready, reach, now, visible, false);
+    }
+
+    Step plan(AABB box, Vec3 eye, float yaw, float pitch, boolean ready, double reach,
+              long now, Visibility visible, boolean airSwing) {
         prepared = allowed = false;
         if (!valid(box, eye, yaw, pitch, reach) || stale(now, box, eye)) return null;
         initialized = true;
@@ -67,6 +74,10 @@ final class RwRotation {
         motion.sample(center, eye);
         double distance = center.distanceTo(eye);
         boolean attack = ready && box.distanceToSqr(eye) <= reach * reach;
+        if (aimingAtAir != (attack && airSwing)) {
+            aimingAtAir = attack && airSwing;
+            settled = missSide = 0;
+        }
         RwPoints.Point old = points.current();
         Vec3 point = points.choose(box, eye, yaw, pitch, motion.velocity(), motion.motion(), attack,
                 phase == Phase.CORRECTING || phase == Phase.RECOVERING, now, visible);
@@ -90,6 +101,14 @@ final class RwRotation {
         double lag = reaction(now, attack);
         Vec3 projected = inset(box, point.add(motion.predict(lag)));
         desiredPoint = projected.distanceToSqr(point) > 1.0e-8 && visible.clear(eye, projected) ? projected : point;
+        if (aimingAtAir) {
+            desiredPoint = outsideEdge(box, eye, yaw, false);
+            if (desiredPoint == null) {
+                settled = 0;
+                yawVelocity = pitchVelocity = 0;
+                return null;
+            }
+        }
         float[] angles = DashRotationController.anglesTo(eye, desiredPoint);
         targetYaw = desiredPoint.subtract(eye).horizontalDistanceSqr() < 1e-10 ? yaw : angles[0];
         targetPitch = angles[1];
@@ -134,7 +153,7 @@ final class RwRotation {
         y = stopLimited(y, yawDelta, acceleration, over + .17);
         p = stopLimited(p, pitchDelta, acceleration * .71, over * .55 + .105);
         double scale = smoothFactor * Math.min(1, maxChange / Math.max(1e-9, Math.hypot(y, p)));
-        if (attack && inside && !intersects(box, eye, directionAfter(y, p, scale), reach)
+        if (attack && !aimingAtAir && inside && !intersects(box, eye, directionAfter(y, p, scale), reach)
                 && intersects(box, eye, current, reach)) {
             // Shorten a potentially unsafe step along its own arc; never snap to the centre.
             double low = 0, high = scale;
@@ -148,6 +167,44 @@ final class RwRotation {
         previousError = aimError;
         prepared = true;
         return new Step((float) (y * scale), (float) (p * scale), maxChange, smoothFactor);
+    }
+
+    // Use the angular silhouette of the complete box. A lateral offset from its centre
+    // alone can still clip a corner on diagonal approaches. Keep the side for this attempt.
+    private Vec3 outsideEdge(AABB box, Vec3 eye, float yaw, boolean alternate) {
+        Vec3 center = box.getCenter();
+        double dx = center.x - eye.x, dz = center.z - eye.z;
+        if (Math.abs(dx) <= box.getXsize() * .5 && Math.abs(dz) <= box.getZsize() * .5) return null;
+        double bearing = Math.toDegrees(Math.atan2(-dx, dz));
+        double left = 0, right = 0;
+        for (int i = 0; i < 4; i++) {
+            double x = ((i & 1) == 0 ? box.minX : box.maxX) - eye.x;
+            double z = ((i & 2) == 0 ? box.minZ : box.maxZ) - eye.z;
+            double offset = Mth.wrapDegrees(Math.toDegrees(Math.atan2(-x, z)) - bearing);
+            left = Math.min(left, offset);
+            right = Math.max(right, offset);
+        }
+        double distance = Math.hypot(dx, dz);
+        if (missSide == 0) missSide = Mth.wrapDegrees(yaw - bearing) < (right + left) * .5 ? -1 : 1;
+        double margin = Mth.clamp(Math.toDegrees(Math.atan2(.14, distance)), 2.6, 7);
+        int side = alternate ? -missSide : missSide;
+        double edge = Math.toRadians(bearing + (side < 0 ? left - margin : right + margin));
+        // A low target would aim directly into the floor behind it. Keep the ray shallow.
+        double height = Math.max(eye.y - distance * .18,
+                Mth.clamp(eye.y, box.minY + .55 * box.getYsize(), box.maxY - .08 * box.getYsize()));
+        return new Vec3(eye.x - Math.sin(edge) * distance, height, eye.z + Math.cos(edge) * distance);
+    }
+
+    void blockedMiss(AABB box, Vec3 eye, Visibility airLane) {
+        if (!canSwingAtAir()) return;
+        allowed = false;
+        // If both sides are obstructed hold still, retaining the draw. Re-evaluate on
+        // subsequent attempts, so either side may reopen without periodic oscillation.
+        Vec3 other = outsideEdge(box, eye, startYaw, true);
+        if (other != null && airLane.clear(eye, other)) {
+            missSide = -missSide;
+            settled = 0;
+        }
     }
 
     private Vec3 directionAfter(double y, double p, double scale) {
@@ -258,13 +315,15 @@ final class RwRotation {
         Vec3 hit = box.contains(eye) ? eye : box.clip(eye, eye.add(direction.scale(reach))).orElse(null);
         double safeError = Mth.clamp(Math.toDegrees(Math.atan2(box.getSize() * .52,
                 Math.max(.1, box.getCenter().distanceTo(eye)))), 3.5, 15);
-        boolean stable = hit != null && visible.clear(eye, hit) && aimError <= safeError
-                && Math.hypot(yawVelocity, pitchVelocity) < 8 + Math.min(10, motion.angularRate());
+        boolean aligned = aimingAtAir ? hit == null && aimError <= 1.8
+                : hit != null && visible.clear(eye, hit) && aimError <= safeError;
+        boolean stable = aligned && Math.hypot(yawVelocity, pitchVelocity) < 8 + Math.min(10, motion.angularRate());
         settled = stable ? Math.min(2, settled + 1) : 0;
         allowed = ready && settled >= 2;
     }
 
-    boolean canStrike() { return allowed; }
+    boolean canStrike() { return allowed && !aimingAtAir; }
+    boolean canSwingAtAir() { return allowed && aimingAtAir; }
     double focusDistance() { return desiredFocusDistance; }
     Phase phase() { return phase; }
     Angles rotateVector() { return rotateVector; }

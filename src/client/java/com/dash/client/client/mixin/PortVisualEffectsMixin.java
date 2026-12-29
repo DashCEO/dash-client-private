@@ -1,6 +1,7 @@
 package com.dash.client.client.mixin;
 
 import com.dash.client.client.DashVisualEffects;
+import com.dash.client.client.RwView;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import net.minecraft.client.Camera;
@@ -23,6 +24,7 @@ abstract class PortVisualEffectsMixin {
     private void dash$beginVisualFrame(GraphicsResourceAllocator allocator, DeltaTracker ticks, boolean outline,
                                       Camera camera, Matrix4f view, Matrix4f projection, Matrix4f cullProjection,
                                       GpuBufferSlice fog, Vector4f background, boolean skyAllowed, CallbackInfo ci) {
+        RwView.capture(level, camera, view, projection);
         DashVisualEffects.beginFrame(level, camera, view, projection, ticks.getGameTimeDeltaPartialTick(false));
     }
 }

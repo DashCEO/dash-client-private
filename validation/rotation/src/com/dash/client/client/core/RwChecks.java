@@ -33,6 +33,8 @@ public final class RwChecks {
         attention();
         motion();
         safety();
+        attemptQuotas();
+        airSwings();
         variedBoxes();
         StringBuilder trace = new StringBuilder("moving,tick,yaw,pitch,change,limit,error,phase,zone,hold,focus,ray,ready,allowed\n");
         for (boolean moving : new boolean[]{false, true}) simulate(moving, trace);
@@ -164,6 +166,120 @@ public final class RwChecks {
             check(!model.canStrike(), "out-of-range hit");
         }
         System.out.println("RW safety PASS GCD edge, time discontinuity, out-of-range");
+    }
+
+    private static void attemptQuotas() {
+        for (int chance = 50; chance <= 100; chance++) {
+            RwAttempts attempts = new RwAttempts(new SplittableRandom(503 + chance));
+            RwAttempts reference = new RwAttempts(new SplittableRandom(503 + chance));
+            for (int batch = 0; batch < 4; batch++) {
+                int misses = 0;
+                for (int n = 0; n < 100; n++) {
+                    boolean miss = reference.nextMiss(chance);
+                    // An obstruction or a wait for stable aim must never redraw the decision.
+                    for (int retry = 0; retry <= (miss ? 31 : n % 5); retry++)
+                        check(attempts.nextMiss(chance) == miss, "redrawn pending attempt");
+                    if (miss) misses++;
+                    attempts.performed();
+                    attempts.performed(); // A duplicate completion cannot consume a second slot.
+                    reference.performed();
+                }
+                check(misses == 100 - chance, "incorrect quota " + chance + " batch " + batch);
+            }
+        }
+        RwAttempts attempts = new RwAttempts(new SplittableRandom(7));
+        for (int i = 0; i < 100 && !attempts.nextMiss(50); i++) attempts.performed();
+        check(attempts.nextMiss(50), "missing pending air swing");
+        check(!attempts.nextMiss(100), "100% retained pending miss");
+        attempts.performed();
+        for (int i = 0; i < 25; i++) { attempts.nextMiss(90); attempts.performed(); }
+        attempts.nextMiss(90);
+        attempts.reset();
+        int count = 0;
+        for (int i = 0; i < 100; i++) {
+            if (attempts.nextMiss(90)) count++;
+            attempts.performed();
+        }
+        check(count == 10, "incomplete batch survived reset");
+        for (int invalid : new int[]{49, 101}) {
+            try {
+                attempts.nextMiss(invalid);
+                throw new AssertionError("accepted hit chance " + invalid);
+            } catch (IllegalArgumentException expected) { /* Out of slider range. */ }
+        }
+        System.out.println("RW quotas PASS 50..100%, 204 batches, blocked retries, reset and 100% cancellation");
+    }
+
+    private static void airSwings() {
+        RwRotation overlap = new RwRotation(82);
+        check(overlap.plan(BOX.move(0, 0, -2.54), EYE, 0, 0, true, 3, 0, OPEN, true) == null
+                && !overlap.canSwingAtAir() && !overlap.canStrike(), "no free edge when inside box");
+        RwRotation obstructed = new RwRotation(83);
+        for (int i = 0; i < 6; i++) {
+            check(obstructed.plan(BOX, EYE, 0, 0, true, 3, 50L * i, OPEN, true) != null, "air intent");
+            // Simulate the final ray still being inside the target even though the goal is outside.
+            obstructed.applied(BOX, EYE, 0, 0, DashRotationController.directionVec(0, 0), true, 3, OPEN);
+            check(!obstructed.canStrike() && !obstructed.canSwingAtAir(), "intended miss became a hit");
+        }
+        check(obstructed.plan(BOX, EYE, 0, 0, true, 3, 300, (a,b) -> false, true) == null
+                && !obstructed.canSwingAtAir(), "attempted miss under cover");
+        int cases = 0;
+        for (boolean moving : new boolean[]{false, true})
+            for (double distance : new double[]{.85, 2.48})
+                for (int angle : new int[]{0, 45, 90, 135, 179, -135, -90, -45})
+                    for (double sensitivity : new double[]{0, .5, 1}) {
+                        verifyApproach(moving, distance, angle, sensitivity, ++cases);
+                    }
+        System.out.println("RW air swings PASS " + cases
+                + " stationary/moving approaches including diagonals, close range, wrap and blocked retry");
+    }
+
+    private static void verifyApproach(boolean moving, double distance, int angle, double sensitivity, int seed) {
+        RwRotation model = new RwRotation(113L + seed);
+        double gcd = DashRotationController.sensitivityStep(sensitivity);
+        double bearing = Math.toRadians(angle);
+        float yaw = angle + 65, pitch = -20;
+        int completed = 0, blocked = 0, side = 0;
+        double firstStep = 0, peak = 0;
+        // Acquire the target, try a miss with a blocked path on both sides, then return to a real hit.
+        for (int tick = 0; tick < 140; tick++) {
+            double strafe = moving ? .22 * Math.sin(tick * .16) : 0;
+            AABB box = BOX.move(-distance * Math.sin(bearing) + strafe * Math.cos(bearing),
+                    0, distance * Math.cos(bearing) - 2.54 + strafe * Math.sin(bearing));
+            boolean miss = completed == 1;
+            var step = model.plan(box, EYE, yaw, pitch, true, 3, tick * 50L, OPEN, miss);
+            check(step != null && !model.canStrike() && !model.canSwingAtAir(), "stale post-step permission");
+            var delta = DashRotationController.boundedStep(step.yawDelta(), step.pitchDelta(), pitch, step.limit(), gcd);
+            double change = Math.hypot(delta.yaw(), delta.pitch());
+            check(change <= step.limit() + 1e-5 && step.limit() <= 38, "air transition exceeded cap");
+            if (tick == 0) firstStep = change;
+            if (completed == 0) peak = Math.max(peak, change);
+            yaw += delta.yaw();
+            pitch += delta.pitch();
+            Vec3 ray = DashRotationController.directionVec(yaw, pitch);
+            model.applied(box, EYE, yaw, pitch, ray, true, 3, OPEN);
+            boolean inside = box.clip(EYE, EYE.add(ray.scale(3))).isPresent();
+            check(!model.canStrike() || (!miss && inside), "false hit during miss transition");
+            check(!model.canSwingAtAir() || (miss && !inside), "air swing intersected target after GCD");
+            if (!model.canStrike() && !model.canSwingAtAir()) continue;
+            check(change < 18, "large unsettled step authorized");
+            if (miss) {
+                float centerYaw = DashRotationController.anglesTo(EYE, box.getCenter())[0];
+                int currentSide = Mth.wrapDegrees(yaw - centerYaw) < 0 ? -1 : 1;
+                if (blocked == 0) side = currentSide;
+                else check(currentSide == (blocked < 3 ? -side : side), "changed edge while obstructed or ignored reopened lane");
+                if (blocked < 5) {
+                    boolean alternateFree = blocked == 0 || blocked == 2;
+                    model.blockedMiss(box, EYE, (from, to) -> alternateFree);
+                    check(!model.canSwingAtAir() && !model.canStrike(), "blocked action still allowed");
+                    blocked++;
+                    continue;
+                }
+            }
+            if (++completed == 3) break;
+        }
+        check(completed == 3 && blocked == 5, "stalled hit/miss/hit sequence, seed " + seed);
+        check(firstStep < 20 && peak > firstStep, "no acceleration on approach, seed " + seed);
     }
 
     private static void variedBoxes() {

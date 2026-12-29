@@ -5,9 +5,9 @@
 ## Команди з кореня проєкту в PowerShell
 
 ```powershell
-.\gradlew.bat --offline --no-parallel --max-workers=2 "-Pversion=1.0.55-rw.1" -PdashGameJava21 -I validation/rotation/rw.init.gradle checkRw
-.\gradlew.bat --offline --no-parallel --max-workers=2 "-Pversion=1.0.55-rw.1" -PdashGameJava21 build
-.\gradlew.bat --offline --no-daemon --no-parallel --max-workers=2 "-Pversion=1.0.55-rw.1" -PdashGameJava21 -I validation/rotation/rw.init.gradle runRtxSafeClient
+.\gradlew.bat --offline --no-parallel --max-workers=2 "-Pversion=1.0.56-rw.2" -PdashGameJava21 -I validation/rotation/rw.init.gradle checkRw remapRwSmoke
+.\gradlew.bat --offline --no-parallel --max-workers=2 "-Pversion=1.0.56-rw.2" -PdashGameJava21 build
+.\gradlew.bat --offline --no-daemon --no-parallel --max-workers=2 "-Pversion=1.0.56-rw.2" -PdashGameJava21 -I validation/rotation/rw.init.gradle runRtxSafeClient
 ```
 
 Параметр `--offline` підходить за наявності залежностей у кеші Gradle.
@@ -17,3 +17,12 @@
 Ігрова перевірка Windows запускається у новому світі в `validation/rotation/run/rw-<UUID>`. Публічний мультиплеєр вимкнено. Використовуються два тестові гравці на вбудованому сервері й тимчасові засоби керування фокусом вікна з наявних тестів Warden. Критерій успіху — `RW_SMOKE PASS ALL` у журналі цього запуску.
 
 Для перевірки готового клієнта завдання `remapRwSmoke` створює окремий `build/rw-qa/rw-qa.jar` для тестового інстансу. Мод вимагає параметра JVM `-Ddash.rw.test=<абсолютна директорія нового тестового інстансу>` і перевіряє відповідність директорії. Тести автоматично створюють світ, змінюють тестові налаштування і завершують гру. Не додавай цей тестовий мод до звичайної папки mods. Звичайне завдання `build` не включає тестовий мод до клієнта.
+
+## Перевірки камери й влучань
+
+- Тест повторює запис однакових дельт миші у ванільному режимі та з RW. Після кожного виклику Camera.setup порівнює видимі yaw і pitch з еталоном. Перевірку виконують на нерухомій і рухомій цілі.
+- Контролює поворот за межі кадру по горизонталі та вертикалі, утримання цілі, відновлення, Alt, передній ракурс F5, W, зміну напрямку D/A, вимкнення та шість попередніх режимів.
+- У кожній із серій 90%, 50% і 100% рахує 100 завершених спроб. Для атаки перевіряє виклик AttackEntityCallback і перетин фактичного променя з hitbox. Для промаху перевіряє MISS, замах руки та скидання часу до наступного удару. Окремо перевіряє стіну за ціллю, появу другого гравця на шляху замаху й спис.
+- Рахунок атак показує відправлені дії. Невразливість після попереднього удару може запобігти втраті здоров’я. Зміна здоров’я на вбудованому сервері перевіряється окремо від серій шансів.
+
+У звичайний JAR не входять класи тестових гравців, інструменти керування мишею та вимірювання камери.

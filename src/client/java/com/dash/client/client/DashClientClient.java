@@ -405,6 +405,10 @@ public class DashClientClient implements ClientModInitializer {
     static void captureAimOptions(java.util.Properties profile) { AIM_ASSIST.capture(profile); }
     static boolean applyAimOptions(java.util.Properties profile) { return AIM_ASSIST.apply(profile); }
     public static void updateAimFrame(Minecraft client) {
+        if (TriggerBot.usesRw()) {
+            if (AIM_ASSIST.isEnabled()) AIM_ASSIST.reset();
+            return;
+        }
         if (!WardenModule.isRunning() && !Freelook.isActive(client)) AIM_ASSIST.frame(client);
     }
 

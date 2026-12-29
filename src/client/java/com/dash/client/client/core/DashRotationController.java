@@ -7,14 +7,16 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
  * Single owner of rotation writes and mouse sensitivity quantization.
- * RW uses the player's visible view and evaluates the actual post-step ray.
+ * RW keeps the manual view separate while the physical player rotation drives the attack ray.
  */
 public final class DashRotationController {
     public enum Owner {
@@ -119,6 +121,19 @@ public final class DashRotationController {
         return owner != null && activeOwner == owner;
     }
 
+    // Called only at vanilla movement and hand-rendering reads. Combat uses the actual player ray.
+    private static boolean manualRwView(Entity entity) {
+        return rw != null && active && silentMode && activeOwner == Owner.TRIGGER_BOT && controlledPlayer == entity;
+    }
+
+    public static float viewYaw(Entity entity, float vanilla) {
+        return manualRwView(entity) ? cameraYaw : vanilla;
+    }
+
+    public static float viewPitch(Entity entity, float vanilla) {
+        return manualRwView(entity) ? cameraPitch : vanilla;
+    }
+
     public static float cameraYaw() {
         return cameraYaw;
     }
@@ -138,6 +153,11 @@ public final class DashRotationController {
             controlledPlayer.setYRot(cameraYaw);
             controlledPlayer.yHeadRot = cameraYaw;
             controlledPlayer.setXRot(cameraPitch);
+            if (rw != null) {
+                controlledPlayer.xRotO = cameraPitch;
+                controlledPlayer.yRotO = cameraYaw;
+                controlledPlayer.yHeadRotO = cameraYaw;
+            }
         }
         active = false;
         activeOwner = null;
@@ -186,6 +206,7 @@ public final class DashRotationController {
         if (!isActive()) {
             return false;
         }
+        if (!Double.isFinite(yawDelta) || !Double.isFinite(pitchDelta)) return true;
         cameraYaw += (float) yawDelta * 0.15F;
         cameraPitch = Mth.clamp(cameraPitch + (float) pitchDelta * 0.15F, -90.0F, 90.0F);
         return true;
@@ -207,6 +228,13 @@ public final class DashRotationController {
     public static void updateTarget(
             Minecraft client, Owner owner, LivingEntity target, RotationStyle style,
             boolean silent, boolean attackReady, float attackRange, int successfulAttacks, CombatAttackFilters filters) {
+        updateTarget(client, owner, target, style, silent, attackReady, attackRange, successfulAttacks, filters, false);
+    }
+
+    public static void updateTarget(
+            Minecraft client, Owner owner, LivingEntity target, RotationStyle style,
+            boolean silent, boolean attackReady, float attackRange, int successfulAttacks, CombatAttackFilters filters,
+            boolean airSwing) {
         LocalPlayer player = client.player;
         cleanupIfInactive(client);
         if (owner == null || SaveMode.isPaused() || player == null || client.level == null || target == null
@@ -225,7 +253,7 @@ public final class DashRotationController {
                 case FAST -> updateFast(client, player, target, silent, attackReady, attackRange);
                 case LEGIT -> updateLegit(client, player, target);
                 case SNAP -> updateSnap(client, player, target, silent, attackReady);
-                case RW -> updateRw(client, player, target, attackReady, attackRange, filters);
+                case RW -> updateRw(client, player, target, attackReady, attackRange, filters, airSwing);
             }
         } finally {
             dispatchOwner = null;
@@ -233,12 +261,16 @@ public final class DashRotationController {
     }
 
     private static void updateRw(Minecraft client, LocalPlayer player, LivingEntity target, boolean ready,
-                                 float range, CombatAttackFilters filters) {
+                                 float range, CombatAttackFilters filters, boolean airSwing) {
         if (rwTick == player.tickCount) return;
+        var weapon = player.entityAttackRange();
         AABB box = target.getBoundingBox();
+        // Only move a planned miss FARTHER out for a wide weapon. An actual hit
+        // must still intersect the original box and obey the configured range.
+        if (airSwing && weapon.hitboxMargin() > 0) box = box.inflate(weapon.hitboxMargin());
         Vec3 eye = player.getEyePosition(1.0F);
         double reach = Math.min(range, Math.min(player.entityInteractionRange(),
-                player.entityAttackRange().effectiveMaxRange(player)));
+                weapon.effectiveMaxRange(player)));
         long now = System.nanoTime() / 1_000_000L;
         if (!target.isAlive() || target.isRemoved() || filters == null
                 || !RwRotation.valid(box, eye, player.getYRot(), player.getXRot(), reach)) {
@@ -251,17 +283,41 @@ public final class DashRotationController {
         }
         rwTick = player.tickCount;
         RwRotation.Visibility visible = (from, to) -> filters.hasClearPath(player, from, to);
-        RwRotation.Step step = rw.plan(box, eye, player.getYRot(), player.getXRot(), ready, reach, now, visible);
+        RwRotation.Step step = rw.plan(box, eye, player.getYRot(), player.getXRot(), ready, reach, now, visible, airSwing);
         if (step == null) return;
         rwLimit = step.limit();
         request(client, player.getYRot() + step.yawDelta(), player.getXRot() + step.pitchDelta(),
-                rwLimit, rwLimit, 1, 1, false, 0L, ReturnMode.NONE);
+                rwLimit, rwLimit, 1, 1, true, 0L, ReturnMode.NONE);
         rw.applied(box, eye, player.getYRot(), player.getXRot(), player.getViewVector(1.0F), ready, reach, visible);
     }
 
     public static boolean rwReady(LocalPlayer player, LivingEntity target) {
+        return rwApplied(player, target) && rw.canStrike();
+    }
+
+    public static boolean rwAirReady(LocalPlayer player, LivingEntity target) {
+        return rwApplied(player, target) && rw.canSwingAtAir();
+    }
+
+    public static void rwBlockedMiss(LocalPlayer player, LivingEntity target) {
+        if (!rwAirReady(player, target)) return;
+        var weapon = player.entityAttackRange();
+        AABB airBox = target.getBoundingBox().inflate(Math.max(0, weapon.hitboxMargin()));
+        rw.blockedMiss(airBox, player.getEyePosition(1), (eye, point) -> {
+            Vec3 direction = point.subtract(eye).normalize();
+            Vec3 end = eye.add(direction.scale(player.blockInteractionRange()));
+            if (!CombatAttackFilters.DEFAULTS.hasClearPath(player, eye, end)) return false;
+            Vec3 offset = direction.scale(Math.max(player.entityInteractionRange(), weapon.effectiveMaxRange(player)));
+            return ProjectileUtil.getEntityHitResult(player, eye, eye.add(offset),
+                    player.getBoundingBox().expandTowards(offset).inflate(1),
+                    EntitySelector.CAN_BE_PICKED, offset.lengthSqr()) == null;
+        });
+    }
+
+    private static boolean rwApplied(LocalPlayer player, LivingEntity target) {
         return activeOwner == Owner.TRIGGER_BOT && player == controlledPlayer && rw != null && target == rwTarget
-                && rwTick == player.tickCount && rw.canStrike() && rw.rotateVector().yaw() == player.getYRot()
+                && rw.rotateVector() != null
+                && rwTick == player.tickCount && rw.rotateVector().yaw() == player.getYRot()
                 && rw.rotateVector().pitch() == player.getXRot();
     }
 

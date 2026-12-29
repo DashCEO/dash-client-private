@@ -601,16 +601,28 @@ final class DashModuleSettings {
                 option.min / 2.0, option.max / 2.0, .5);
     }
 
+    static String hitChanceLabel() {
+        return text("Шанс влучання (%)", "Шанс попадания (%)", "Hit chance (%)");
+    }
+
     private static void trigger(List<Control> out) {
         out.add(toggle("trigger.rotation", text("Доводка до цілі", "Доводка до цели", "Target rotation"), "",
                 () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
         boolean rw = TriggerBot.settings().rotationStyle() == RotationStyle.RW;
         out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"),
-                rw ? text("RW · Адаптивний рух видимої камери", "RW · Адаптивное движение камеры",
-                        "RW · Adaptive visible camera") : "",
+                rw ? text("RW · Огляд керується мишею", "RW · Обзор управляется мышью",
+                        "RW · Mouse-controlled view") : "",
                 () -> TriggerBot.settings().rotationStyle().ordinal(), v -> updateTrigger("style", v), rotationNames()));
-        if (!rw) out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
-                () -> TriggerBot.settings().silentRotation(), v -> updateTrigger("silent", v)));
+        if (rw) {
+            out.add(slider("trigger.hitChance", hitChanceLabel(),
+                    text("100% без навмисних промахів", "100% без намеренных промахов", "100% disables deliberate misses"),
+                    () -> TriggerBot.settings().hitChance(),
+                    v -> TriggerBot.update(TriggerBot.settings().withHitChance(v.intValue())),
+                    TriggerBot.MIN_HIT_CHANCE, TriggerBot.MAX_HIT_CHANCE, 1));
+        } else {
+            out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
+                    () -> TriggerBot.settings().silentRotation(), v -> updateTrigger("silent", v)));
+        }
         out.add(choice("trigger.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> TriggerBot.settings().priority().ordinal(), v -> updateTrigger("priority", v), priorityNames()));
         out.add(slider("trigger.range", text("Дальність", "Дальность", "Range"), "",
@@ -665,7 +677,7 @@ final class DashModuleSettings {
                 s.attackFilters(),
                 s.smartCriticals(),
                 field.equals("minAttackIntervalMs") ? ((Number) value).intValue() : s.minAttackIntervalMs(),
-                s.weaponOnly()));
+                s.weaponOnly(), s.hitChance()));
     }
 
     static List<Control> aimControls() {

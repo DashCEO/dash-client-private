@@ -45,7 +45,7 @@ import net.minecraft.world.phys.Vec3;
 /** Test-only client fixture, loaded by rw.init.gradle exclusively in a new, private flat world. */
 public final class RwSmoke implements ClientModInitializer {
     private static final String PREFIX = "RW_SMOKE ";
-    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+    private final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
     private final List<EmbeddedChannel> channels = new ArrayList<>();
     private ServerPlayer target, next;
     private Vec3 anchor;
@@ -56,10 +56,46 @@ public final class RwSmoke implements ClientModInitializer {
     private int oldMode;
     private Vec3 walkStart;
     private double strafeDistance;
+    private static boolean watching;
+    private static int frames;
+    private static float expectedYaw, expectedPitch;
+    private static double frameDrift;
+    private final float[] referenceYaw = new float[15], referencePitch = new float[15];
+
+    public static void observeFrame(net.minecraft.client.Camera camera) {
+        if (!watching || camera.entity() != Minecraft.getInstance().player) return;
+        frames++;
+        frameDrift = Math.max(frameDrift, Math.hypot(Mth.wrapDegrees(camera.yRot() - expectedYaw),
+                camera.xRot() - expectedPitch));
+    }
+
+    private static void mouse(Minecraft mc, double x, double y) {
+        var m = (RwMouseAccessor) mc.mouseHandler;
+        m.dashRw$dx(x);
+        m.dashRw$dy(y);
+        m.dashRw$turn(.01);
+        m.dashRw$dx(0);
+        m.dashRw$dy(0);
+    }
+
+    private void trace(Minecraft mc, int i, boolean record) {
+        mouse(mc, (i % 4 - 1) * 6, (i % 5 - 2) * 3);
+        if (record) {
+            referenceYaw[i] = mc.player.getYRot();
+            referencePitch[i] = mc.player.getXRot();
+        } else {
+            expectedYaw = referenceYaw[i];
+            expectedPitch = referencePitch[i];
+            require(Math.abs(Mth.wrapDegrees(DashRotationController.cameraYaw() - expectedYaw)) < .001
+                    && Math.abs(DashRotationController.cameraPitch() - expectedPitch) < .001, "mouse trace " + i);
+        }
+    }
 
     @Override public void onInitializeClient() {
         require(System.getProperty("dash.rw.test") != null, "isolated QA directory required");
         AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (level.isClientSide() && player == Minecraft.getInstance().player && blocked && next != null
+                    && entity.getId() == next.getId()) interveningHits++;
             if (level.isClientSide() && player == Minecraft.getInstance().player && target != null
                     && entity.getId() == target.getId()) {
                 hits++;
@@ -110,6 +146,10 @@ public final class RwSmoke implements ClientModInitializer {
                 case 7 -> switchTarget(mc);
                 case 8 -> existingModes(mc);
                 case 9 -> strafe(mc);
+                case 10 -> lookAway(mc);
+                case 11 -> forward(mc);
+                case 12 -> quota(mc);
+                case 13 -> piercing(mc);
                 default -> throw new AssertionError("invalid stage");
             }
         } catch (Exception | LinkageError | AssertionError error) {
@@ -130,10 +170,16 @@ public final class RwSmoke implements ClientModInitializer {
         var choice = DashModuleSettings.controls(trigger).stream().filter(c -> c.id().equals("trigger.style")).findFirst().orElseThrow();
         require(choice.options().size() == 7 && choice.options().get(6).equals("RW") && choice.setValue(6), "Trigger style");
         require(DashModuleSettings.controls(trigger).stream().noneMatch(c -> c.id().equals("trigger.silent")), "silent RW UI");
+        var slider = DashModuleSettings.controls(trigger).stream().filter(c -> c.id().equals("trigger.hitChance")).findFirst().orElseThrow();
+        require(TriggerBot.settings().hitChance() == 100 && slider.setValue(90), "slider default or update");
+        TriggerBot.loadSettings();
+        require(TriggerBot.settings().hitChance() == 90, "persist hit chance");
         var combat = DashModuleSettings.controls(aura).stream().filter(c -> c.id().equals("combat.style")).findFirst().orElseThrow();
         require(combat.options().size() == 6 && !combat.options().contains("RW"), "RW in KillAura");
         require(choice.setValue(2) && DashModuleSettings.controls(trigger).stream()
                 .anyMatch(c -> c.id().equals("trigger.silent")), "silent setting did not return");
+        require(TriggerBot.settings().hitChance() == 90 && DashModuleSettings.controls(trigger).stream()
+                .noneMatch(c -> c.id().equals("trigger.hitChance")), "slider isolation");
         configure(RotationStyle.RW);
         TriggerBot.loadSettings();
         require(TriggerBot.settings().rotationStyle() == RotationStyle.RW, "config round trip");
@@ -167,10 +213,15 @@ public final class RwSmoke implements ClientModInitializer {
     }
 
     private void start(Minecraft mc) throws Exception {
+        if (ticks == 39) pose(mc, -19, 6);
+        if (ticks >= 40 && ticks < 55) trace(mc, ticks - 40, true);
         if (ticks < 70) return; // Let normal spawn protection expire.
         require(mc.level.getEntity(target.getId()) != null, "target missing");
         previousHp = health(mc);
-        pose(mc, -149, -25);
+        pose(mc, -19, 6);
+        expectedYaw = -19;
+        expectedPitch = 6;
+        watching = true;
         TriggerBot.toggle();
         require(TriggerBot.isEnabled(), "disabled");
         advance();
@@ -181,8 +232,8 @@ public final class RwSmoke implements ClientModInitializer {
         double delta = Math.hypot(Mth.wrapDegrees(y - lastYaw), p - lastPitch);
         peak = Math.max(peak, delta);
         require(delta <= 38.001 && Float.isFinite(p) && Math.abs(p) <= 90, "unbounded or double step " + delta);
-        require(!DashRotationController.isActive(), "RW detached camera");
         if (DashRotationController.owns(Owner.TRIGGER_BOT)) {
+            require(DashRotationController.isActive(), "manual camera lost");
             LivingEntity clientTarget = (LivingEntity) mc.level.getEntity(target.getId());
             DashRotationController.updateTarget(mc, Owner.TRIGGER_BOT, clientTarget, RotationStyle.RW,
                     true, true, 3, hits);
@@ -195,6 +246,7 @@ public final class RwSmoke implements ClientModInitializer {
 
     private void stationary(Minecraft mc) throws Exception {
         measure(mc);
+        if (ticks >= 20 && ticks < 35) trace(mc, ticks - 20, false);
         if (ticks < 65) return;
         float hp = health(mc);
         require(hits >= 2 && hp < previousHp && badHits == 0, "stationary hits=" + hits + " hp=" + hp + " bad=" + badHits);
@@ -218,6 +270,9 @@ public final class RwSmoke implements ClientModInitializer {
                 "moving hit=" + (hits - lastHit) + " hp=" + hp + " bad=" + badHits + " lateral=" + movingTicks);
         pass("moving hits=" + (hits - lastHit) + " hp=" + previousHp + "->" + hp
                 + " peak=" + peak + " lateralTicks=" + movingTicks + " invalid=" + badHits);
+        watching = false;
+        require(frames > 10 && frameDrift < .002, "first person frames=" + frames + " drift=" + frameDrift);
+        pass("manual mouse vs vanilla, rendered frames=" + frames + " maxDrift=" + frameDrift);
         move(mc, 0, 3.37);
         advance();
     }
@@ -262,7 +317,10 @@ public final class RwSmoke implements ClientModInitializer {
     }
 
     private void switchTarget(Minecraft mc) throws Exception {
-        if (ticks == 1) TriggerBot.toggle();
+        if (ticks == 1) {
+            pose(mc, 28, 8);
+            TriggerBot.toggle();
+        }
         if (ticks == 24) {
             require(hits > lastHit && DashRotationController.owns(Owner.TRIGGER_BOT), "first target lost");
             mc.getSingleplayerServer().submit(() -> {
@@ -332,9 +390,180 @@ public final class RwSmoke implements ClientModInitializer {
             double end = mc.player.position().subtract(walkStart).horizontalDistance();
             require(end < strafeDistance && hits > lastHit && badHits == 0, "reversal during RW");
             pass("moving player D/A distance=" + strafeDistance + " finalOffset=" + end);
+            advance();
+        }
+    }
+
+    private void lookAway(Minecraft mc) throws Exception {
+        if (ticks == 1) {
+            require(DashRotationController.isActive(), "no RW prior to turn");
+            mouse(mc, 960, 0);
+            lastHit = hits;
+        }
+        if (ticks >= 5 && ticks <= 27) {
+            var field = TriggerBot.class.getDeclaredField("rotationTarget");
+            field.setAccessible(true);
+            require(hits == lastHit && !DashRotationController.owns(Owner.TRIGGER_BOT)
+                    && field.get(null) == mc.level.getEntity(target.getId()), "offscreen attack or forgotten target");
+        }
+        if (ticks == 14) pose(mc, 0, -84);
+        if (ticks == 27) pose(mc, 24, 4);
+        var alt = com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM.getOrCreate(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT);
+        if (ticks == 55) {
+            require(hits > lastHit && DashRotationController.isActive(), "reacquisition");
+            lastHit = hits;
+            net.minecraft.client.KeyMapping.set(alt, true);
+            net.minecraft.client.KeyMapping.click(alt);
+            require(Freelook.isActive(mc), "ALT key");
+        }
+        if (ticks == 73) {
+            require(hits == lastHit && !DashRotationController.isActive() && Freelook.isActive(mc), "ALT pause");
+            net.minecraft.client.KeyMapping.set(alt, false);
+        }
+        if (ticks == 97) {
+            require(hits > lastHit && DashRotationController.isActive(), "ALT resume");
+            pass("horizontal/vertical out of frame, retained entity, resume, ALT");
+            mc.options.setCameraType(CameraType.THIRD_PERSON_FRONT);
+            lastHit = hits;
+        }
+        if (ticks == 116) {
+            require(hits == lastHit && !DashRotationController.isActive(), "mirrored F5");
+            mc.options.setCameraType(CameraType.FIRST_PERSON);
+        }
+        if (ticks == 140) {
+            require(hits > lastHit && DashRotationController.isActive(), "manual F5 return");
+            pass("F5 front pause and return");
+            advance();
+        }
+    }
+
+    private void forward(Minecraft mc) throws Exception {
+        if (ticks == 1) {
+            walkStart = mc.player.position();
+            mc.options.keyUp.setDown(true);
+        }
+        if (ticks == 6) {
+            mc.options.keyUp.setDown(false);
+            Vec3 step = mc.player.position().subtract(walkStart);
+            double angle = Math.toDegrees(Math.atan2(-step.x, step.z));
+            require(step.horizontalDistance() > .2 && Math.abs(angle - 24) < 1 && DashRotationController.isActive(),
+                    "W direction=" + angle + " displacement=" + step);
+            pass("W follows manual yaw 24, actual=" + angle);
+            TriggerBot.disable();
+        }
+        if (ticks == 20) {
+            var server = mc.getSingleplayerServer();
+            server.submit(() -> {
+                var me = server.getPlayerList().getPlayer(mc.player.getUUID());
+                me.getInventory().setItem(me.getInventory().getSelectedSlot(), ItemStack.EMPTY);
+                me.inventoryMenu.broadcastFullState();
+                anchor = me.position();
+                target.setHealth(600);
+                target.setPos(anchor.add(0, 0, 2.4));
+                next.setPos(anchor.add(5, 0, 5));
+            }).get(10, TimeUnit.SECONDS);
+            pose(mc, -14, 4);
+        }
+        if (ticks == 34) advance();
+    }
+
+    private int batch, attempts, air, quiet;
+    private boolean blocked, expectAir;
+    private int interveningHits;
+    private float blockerHealth;
+    private static final int[] CHANCES = {90, 50, 100};
+    private void quota(Minecraft mc) throws Exception {
+        int chance = CHANCES[batch];
+        if (ticks == 1) {
+            require(mc.player.getMainHandItem().isEmpty(), "empty hand");
+            require(TriggerBot.update(TriggerBot.settings().withHitChance(chance)), "change chance");
+            if (chance == 50) {
+                backstop(mc, true);
+                blocked = true;
+            }
+            lastHit = hits;
+            attempts = air = quiet = 0;
+            TriggerBot.toggle();
+            return;
+        }
+        quiet++;
+        if (mc.player.getAttackStrengthScale(0) == 0) {
+            require(mc.player.swinging && badHits == 0 && hits - lastHit == attempts - air
+                    + (mc.hitResult.getType() == net.minecraft.world.phys.HitResult.Type.ENTITY ? 1 : 0),
+                    "attack callback, swing or ray mismatch");
+            if (hits - lastHit == attempts - air) {
+                require(!blocked && mc.hitResult.getType() == net.minecraft.world.phys.HitResult.Type.MISS
+                        && mc.player.raycastHitResult(1, mc.player).getType() == net.minecraft.world.phys.HitResult.Type.MISS,
+                        "unsafe air swing");
+                air++;
+                if (expectAir) pass("blocked air swing postponed and retried");
+                expectAir = false;
+            } else require(!expectAir, "pending miss replaced by hit");
+            attempts++;
+            quiet = 0;
+        }
+        if (blocked && quiet == 45) {
+            blockerHealth = mc.getSingleplayerServer().submit(() -> {
+                next.setPos(anchor.add(0, 0, 1.22));
+                return next.getHealth();
+            }).get(10, TimeUnit.SECONDS);
+        }
+        if (blocked && quiet == 55) backstop(mc, false);
+        if (blocked && quiet == 72) {
+            require(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult ray
+                    && ray.getEntity().getId() == next.getId(), "intervening player did not cover the ray");
+            float current = mc.getSingleplayerServer().submit(next::getHealth).get(10, TimeUnit.SECONDS);
+            require(interveningHits == 0 && current >= blockerHealth, "struck intervening player");
+            pass("pending miss stayed blocked by a second player after wall removal, attacks=" + interveningHits
+                    + " hp=" + blockerHealth + "->" + current);
+            mc.getSingleplayerServer().submit(() -> next.setPos(anchor.add(5, 0, 5))).get(10, TimeUnit.SECONDS);
+            blocked = false;
+            expectAir = true;
+            quiet = 0;
+        }
+        if (quiet > 100) throw new AssertionError("stalled chance=" + chance + " attempts=" + attempts
+                + " hitResult=" + mc.hitResult.getType() + " active=" + DashRotationController.isActive());
+        if (attempts < 100) return;
+        require(!blocked && !expectAir && hits - lastHit == chance && air == 100 - chance, "quota mismatch");
+        pass("chance " + chance + "% attacks=" + (hits - lastHit) + " air=" + air);
+        TriggerBot.disable();
+        if (++batch < CHANCES.length) { ticks = 0; return; }
+        advance();
+    }
+
+    private void piercing(Minecraft mc) throws Exception {
+        if (ticks == 1) {
+            var server = mc.getSingleplayerServer();
+            server.submit(() -> {
+                var me = server.getPlayerList().getPlayer(mc.player.getUUID());
+                me.getInventory().setItem(me.getInventory().getSelectedSlot(), new ItemStack(Items.IRON_SPEAR));
+                me.inventoryMenu.broadcastFullState();
+            }).get(10, TimeUnit.SECONDS);
+        }
+        if (ticks == 20) {
+            require(mc.player.getMainHandItem().is(Items.IRON_SPEAR), "spear");
+            require(TriggerBot.update(TriggerBot.settings().withHitChance(50)), "spear settings");
+            TriggerBot.toggle();
+        }
+        if (ticks <= 20) return;
+        require(ticks < 440, "stalled spear, result=" + mc.hitResult.getType() + " active=" + DashRotationController.isActive()
+                + " strength=" + mc.player.getAttackStrengthScale(0) + " yaw=" + mc.player.getYRot() + " pitch=" + mc.player.getXRot()
+                + " distance=" + mc.player.distanceTo(mc.level.getEntity(target.getId())));
+        if (mc.player.getAttackStrengthScale(0) == 0 && mc.hitResult.getType() == net.minecraft.world.phys.HitResult.Type.MISS) {
+            require(mc.player.swinging && badHits == 0 && mc.player.raycastHitResult(1, mc.player).getType()
+                    == net.minecraft.world.phys.HitResult.Type.MISS, "spear miss");
+            pass("air swing with a piercing weapon");
             pass("ALL");
             finish(mc);
         }
+    }
+
+    private void backstop(Minecraft mc, boolean build) throws Exception {
+        mc.getSingleplayerServer().submit(() -> {
+            for (int x = -2; x <= 2; x++) for (int y = 0; y <= 3; y++)
+                mc.getSingleplayerServer().overworld().setBlockAndUpdate(BlockPos.containing(anchor).offset(x, y, 3),
+                        (build ? Blocks.STONE : Blocks.AIR).defaultBlockState());
+        }).get(10, TimeUnit.SECONDS);
     }
 
     private void wall(Minecraft mc, boolean build) throws Exception {
