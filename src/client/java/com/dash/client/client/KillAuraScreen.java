@@ -89,8 +89,8 @@ final class KillAuraScreen extends Screen {
         switch (page) {
             case ROTATIONS -> {
                 addRenderableWidget(DashButton.create(rotationLabel(), button -> {
-                    RotationStyle[] values = RotationStyle.values();
-                    rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
+                    var values = RotationStyle.AURA_STYLES;
+                    rotationStyle = values.get((values.indexOf(rotationStyle) + 1) % values.size());
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(0), innerWidth, controlHeight).build());
                 toggle(1, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),

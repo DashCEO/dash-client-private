@@ -1,6 +1,7 @@
 package com.dash.client.client.core;
 
 import com.dash.client.client.SaveMode;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -12,9 +13,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Multi-algorithm silent rotation controller with decoupled visual camera,
- * GCD sensitivity quantization, and 6 genuinely distinct rotation models:
- * SpookyTime, FunTime, ArenaSpooky, Fast, Legit, and Snap.
+ * Single owner of rotation writes and mouse sensitivity quantization.
+ * RW uses the player's visible view and evaluates the actual post-step ray.
  */
 public final class DashRotationController {
     public enum Owner {
@@ -28,8 +28,11 @@ public final class DashRotationController {
         ARENA_SPOOKY("ArenaSpooky"),
         FAST("Fast"),
         LEGIT("Legit"),
-        SNAP("Snap");
+        SNAP("Snap"),
+        RW("RW");
 
+        public static final List<RotationStyle> AURA_STYLES =
+                List.of(SPOOKY_TIME, FUN_TIME, ARENA_SPOOKY, FAST, LEGIT, SNAP);
         public final String display;
 
         RotationStyle(String display) {
@@ -97,6 +100,11 @@ public final class DashRotationController {
     private static float legitPitchRem;
     private static long legitLastMs;
 
+    private static RwRotation rw;
+    private static LivingEntity rwTarget;
+    private static int rwTick = Integer.MIN_VALUE;
+    private static float rwLimit;
+
     private DashRotationController() {
     }
 
@@ -147,6 +155,10 @@ public final class DashRotationController {
         fastStartMs = fastLastRandMs = fastRandInterval = 0L;
         legitYawVel = legitPitchVel = legitYawRem = legitPitchRem = 0.0F;
         legitLastMs = 0L;
+        rw = null;
+        rwTarget = null;
+        rwTick = Integer.MIN_VALUE;
+        rwLimit = 0;
     }
 
     /** An inactive module must not release another module's rotation state. */
@@ -188,10 +200,21 @@ public final class DashRotationController {
     public static void updateTarget(
             Minecraft client, Owner owner, LivingEntity target, RotationStyle style,
             boolean silent, boolean attackReady, float attackRange, int successfulAttacks) {
+        updateTarget(client, owner, target, style, silent, attackReady, attackRange,
+                successfulAttacks, CombatAttackFilters.DEFAULTS);
+    }
+
+    public static void updateTarget(
+            Minecraft client, Owner owner, LivingEntity target, RotationStyle style,
+            boolean silent, boolean attackReady, float attackRange, int successfulAttacks, CombatAttackFilters filters) {
         LocalPlayer player = client.player;
         cleanupIfInactive(client);
         if (owner == null || SaveMode.isPaused() || player == null || client.level == null || target == null
-                || target.level() != client.level) return;
+                || target.level() != client.level || style == null || (style == RotationStyle.RW && owner != Owner.TRIGGER_BOT)) {
+            reset(client, owner);
+            return;
+        }
+        if (owner == activeOwner && (rw != null) != (style == RotationStyle.RW)) reset(client);
         claim(client, owner);
         dispatchOwner = owner;
         try {
@@ -202,10 +225,48 @@ public final class DashRotationController {
                 case FAST -> updateFast(client, player, target, silent, attackReady, attackRange);
                 case LEGIT -> updateLegit(client, player, target);
                 case SNAP -> updateSnap(client, player, target, silent, attackReady);
+                case RW -> updateRw(client, player, target, attackReady, attackRange, filters);
             }
         } finally {
             dispatchOwner = null;
         }
+    }
+
+    private static void updateRw(Minecraft client, LocalPlayer player, LivingEntity target, boolean ready,
+                                 float range, CombatAttackFilters filters) {
+        if (rwTick == player.tickCount) return;
+        AABB box = target.getBoundingBox();
+        Vec3 eye = player.getEyePosition(1.0F);
+        double reach = Math.min(range, Math.min(player.entityInteractionRange(),
+                player.entityAttackRange().effectiveMaxRange(player)));
+        long now = System.nanoTime() / 1_000_000L;
+        if (!target.isAlive() || target.isRemoved() || filters == null
+                || !RwRotation.valid(box, eye, player.getYRot(), player.getXRot(), reach)) {
+            reset(client, Owner.TRIGGER_BOT);
+            return;
+        }
+        if (rwTarget != target || rw == null || player.tickCount - rwTick != 1 || rw.stale(now, box, eye)) {
+            rw = new RwRotation(ThreadLocalRandom.current().nextLong());
+            rwTarget = target;
+        }
+        rwTick = player.tickCount;
+        RwRotation.Visibility visible = (from, to) -> filters.hasClearPath(player, from, to);
+        RwRotation.Step step = rw.plan(box, eye, player.getYRot(), player.getXRot(), ready, reach, now, visible);
+        if (step == null) return;
+        rwLimit = step.limit();
+        request(client, player.getYRot() + step.yawDelta(), player.getXRot() + step.pitchDelta(),
+                rwLimit, rwLimit, 1, 1, false, 0L, ReturnMode.NONE);
+        rw.applied(box, eye, player.getYRot(), player.getXRot(), player.getViewVector(1.0F), ready, reach, visible);
+    }
+
+    public static boolean rwReady(LocalPlayer player, LivingEntity target) {
+        return activeOwner == Owner.TRIGGER_BOT && player == controlledPlayer && rw != null && target == rwTarget
+                && rwTick == player.tickCount && rw.canStrike() && rw.rotateVector().yaw() == player.getYRot()
+                && rw.rotateVector().pitch() == player.getXRot();
+    }
+
+    public static double rwFocus(LivingEntity target) {
+        return rw != null && rwTarget == target ? rw.focusDistance() : 0;
     }
 
     /** 1. SpookyTime: OU micro-drift, smooth multipoint traversal, zero attack-tick spikes, GCD remainder accumulator. */
@@ -518,6 +579,11 @@ public final class DashRotationController {
             return;
         }
         tickCounter++;
+        // request() already applied and validated this tick's RW step. Never replay a stale goal.
+        if (rw != null) {
+            if (rwTick != player.tickCount) reset(client, owner);
+            return;
+        }
         if (!active) return;
 
         boolean holding = (tickCounter - lastRequestTick <= 1L) || System.currentTimeMillis() < holdUntilMs;
@@ -562,8 +628,16 @@ public final class DashRotationController {
         float yawDelta = Mth.clamp(Mth.wrapDegrees(goalYaw - player.getYRot()), -yawLim, yawLim);
         float pitchDelta = Mth.clamp(goalPitch - player.getXRot(), -pitchLim, pitchLim);
 
-        float qYaw = quantize(client, yawDelta);
-        float qPitch = quantize(client, pitchDelta);
+        double gcd = sensitivityStep(client.options.sensitivity().get());
+        float qYaw, qPitch;
+        if (rw != null) {
+            var delta = boundedStep(yawDelta, pitchDelta, player.getXRot(), rwLimit, gcd);
+            qYaw = delta.yaw();
+            qPitch = delta.pitch();
+        } else {
+            qYaw = quantize(gcd, yawDelta);
+            qPitch = quantize(gcd, pitchDelta);
+        }
 
         float nextYaw = player.getYRot() + qYaw;
         float nextPitch = Mth.clamp(player.getXRot() + qPitch, -90.0F, 90.0F);
@@ -573,14 +647,39 @@ public final class DashRotationController {
     }
 
     public static float quantize(Minecraft client, float delta) {
-        double sens = client.options.sensitivity().get();
+        return quantize(sensitivityStep(client.options.sensitivity().get()), delta);
+    }
+
+    static double sensitivityStep(double sens) {
         double f = sens * 0.6 + 0.2;
-        double gcd = f * f * f * 1.2;
+        return f * f * f * 1.2;
+    }
+
+    private static float quantize(double gcd, float delta) {
         if (gcd <= 1.0E-6) return delta;
         return (float) (Math.round(delta / gcd) * gcd);
     }
 
-    private static float[] anglesTo(Vec3 from, Vec3 to) {
+    /** Quantize once. If rounding crosses a limit, stay on the sensitivity lattice. */
+    static RwRotation.Angles boundedStep(float yaw, float pitch, float startPitch, float limit, double gcd) {
+        if (!(gcd > 1.0e-6) || !Double.isFinite(gcd) || !(limit > 0)
+                || !Float.isFinite(yaw) || !Float.isFinite(pitch)) return new RwRotation.Angles(0, 0);
+        double scale = Math.min(1, limit / Math.max(1e-9, Math.hypot(yaw, pitch)));
+        double y = quantize(gcd, (float) (yaw * scale));
+        double p = quantize(gcd, (float) (pitch * scale));
+        if (Math.abs(startPitch + p) > 90) {
+            double available = 90 - Math.abs(startPitch);
+            p = Math.copySign(Math.floor(available / gcd) * gcd, p);
+        }
+        if (Math.hypot(y, p) > limit) {
+            y = Math.copySign(Math.floor(Math.abs(yaw * scale) / gcd) * gcd, yaw);
+            p = Math.copySign(Math.floor(Math.min(Math.abs(pitch * scale),
+                    90 - Math.signum(pitch) * startPitch) / gcd) * gcd, pitch);
+        }
+        return new RwRotation.Angles((float) y, (float) p);
+    }
+
+    static float[] anglesTo(Vec3 from, Vec3 to) {
         double dx = to.x - from.x;
         double dy = to.y - from.y;
         double dz = to.z - from.z;
@@ -590,7 +689,7 @@ public final class DashRotationController {
         return new float[]{yaw, pitch};
     }
 
-    private static Vec3 directionVec(float yawDeg, float pitchDeg) {
+    static Vec3 directionVec(float yawDeg, float pitchDeg) {
         float f = pitchDeg * (float) (Math.PI / 180.0);
         float g = -yawDeg * (float) (Math.PI / 180.0);
         float h = Mth.cos(g);

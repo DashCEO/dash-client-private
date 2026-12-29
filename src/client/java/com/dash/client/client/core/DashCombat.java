@@ -84,7 +84,8 @@ public final class DashCombat {
         auraRange = DashCombatSettings.range(auraRange);
         auraFov = DashCombatSettings.fov(auraFov);
         auraTrackingExtra = DashCombatSettings.trackingExtra(auraTrackingExtra);
-        if (rotationStyle == null) rotationStyle = DashRotationController.RotationStyle.SPOOKY_TIME;
+        if (rotationStyle == null || !DashRotationController.RotationStyle.AURA_STYLES.contains(rotationStyle))
+            rotationStyle = DashRotationController.RotationStyle.SPOOKY_TIME;
         if (sortMode == null) sortMode = SortMode.NEAREST;
     }
 

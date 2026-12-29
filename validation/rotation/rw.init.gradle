@@ -1,0 +1,72 @@
+import org.gradle.api.tasks.SourceSetContainer
+
+// Only -I validation/rotation/rw.init.gradle enables this test fixture. No release dependencies.
+gradle.beforeProject { project ->
+    if (project.path != ':') return
+    project.afterEvaluate {
+        def suite = project.file('validation/rotation').canonicalFile
+        def root = new File(suite, 'run').canonicalFile
+        def isolated = new File(root, 'rw-' + UUID.randomUUID()).canonicalFile
+        if (root.parentFile != suite || isolated.parentFile != root || isolated.exists())
+            throw new GradleException('Fresh RW sandbox required')
+        def sources = project.extensions.getByType(SourceSetContainer)
+        def client = sources.getByName('client')
+        def tests = sources.create('rwChecks')
+        tests.java.setSrcDirs([new File(suite, 'src'), project.file('validation/warden-use/src')])
+        tests.java.include 'com/dash/client/client/core/RwChecks.java', 'com/dash/client/client/RwSmoke.java',
+                'dashmodulesmoke/mixin/ActiveWindowMixin.java', 'dashmodulesmoke/mixin/BackgroundWindowMixin.java',
+                'dashmodulesmoke/mixin/RwMouseAccessor.java'
+        tests.resources.setSrcDirs([new File(suite, 'resources')])
+        tests.compileClasspath += client.compileClasspath + client.output
+        project.tasks.named(tests.compileJavaTaskName) { dependsOn(project.tasks.named(client.classesTaskName)) }
+        def fixture = project.tasks.register('packageRwSmoke', org.gradle.jvm.tasks.Jar) {
+            from(tests.output)
+            archiveFileName.set('rw-qa-named.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('rw-qa'))
+        }
+        def loader = project.plugins.getPlugin('net.fabricmc.fabric-loom-remap').class.classLoader
+        project.tasks.register('remapRwSmoke', loader.loadClass('net.fabricmc.loom.task.RemapJarTask')) {
+            inputFile.set(fixture.flatMap { it.archiveFile })
+            archiveFileName.set('rw-qa.jar')
+            destinationDirectory.set(project.layout.buildDirectory.dir('rw-qa'))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
+        client.runtimeClasspath += tests.output
+        def runtime = project.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        project.tasks.register('checkRw', JavaExec) {
+            dependsOn(project.tasks.named(tests.classesTaskName))
+            mainClass.set('com.dash.client.client.core.RwChecks')
+            classpath = client.runtimeClasspath
+            javaLauncher.set(runtime)
+            workingDir = project.layout.buildDirectory.dir('rw-math').get().asFile
+            doFirst { workingDir.mkdirs() }
+        }
+        def loom = project.extensions.getByName('loom')
+        loom.mods.create('dash-rw-smoke') { sourceSet(tests) }
+        loom.runs.named('rtxSafeClient') {
+            runDir(isolated.absolutePath)
+            if (getRunDirectory().get().asFile.canonicalFile != isolated) throw new GradleException('Wrong game directory')
+            ideConfigGenerated(false)
+            vmArg('-Ddash.rw.test=' + isolated.absolutePath)
+            vmArg '-Ddash.rtxBorderless=false'
+            vmArg '-Ddash.rtxFpsCap=60'
+            vmArg '-Ddash.skipStartupIntro=true'
+            vmArg '-Dhttp.proxyHost=127.0.0.1'
+            vmArg '-Dhttp.proxyPort=1'
+            vmArg '-Dhttps.proxyHost=127.0.0.1'
+            vmArg '-Dhttps.proxyPort=1'
+            programArgs('--username', 'DashRwLocal', '--width', '854', '--height', '480',
+                    '--disableMultiplayer', '--proxyHost', '127.0.0.1', '--proxyPort', '1')
+            task {
+                dependsOn(project.tasks.named(tests.classesTaskName))
+                doLast {
+                    def log = new File(isolated, 'logs/latest.log')
+                    if (!log.isFile() || !log.getText('UTF-8').contains('RW_SMOKE PASS ALL'))
+                        throw new GradleException("Missing RW success marker in " + log)
+                }
+            }
+        }
+    }
+}

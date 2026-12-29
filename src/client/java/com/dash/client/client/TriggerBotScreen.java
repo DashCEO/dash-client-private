@@ -94,9 +94,10 @@ final class TriggerBotScreen extends Screen {
                 addRenderableWidget(DashButton.create(rotationLabel(), button -> {
                     RotationStyle[] values = RotationStyle.values();
                     rotationStyle = values[(rotationStyle.ordinal() + 1) % values.length];
-                    button.setMessage(rotationLabel());
+                    clearWidgets();
+                    init();
                 }).bounds(left + 12, rowY(1), innerWidth, controlHeight).build());
-                toggle(2, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
+                if (rotationStyle != RotationStyle.RW) toggle(2, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
                         () -> silentRotation, () -> silentRotation = !silentRotation);
             }
             case TARGETS -> {

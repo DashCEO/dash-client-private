@@ -604,9 +604,12 @@ final class DashModuleSettings {
     private static void trigger(List<Control> out) {
         out.add(toggle("trigger.rotation", text("Доводка до цілі", "Доводка до цели", "Target rotation"), "",
                 () -> TriggerBot.settings().rotationEnabled(), v -> updateTrigger("rotation", v)));
-        out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
+        boolean rw = TriggerBot.settings().rotationStyle() == RotationStyle.RW;
+        out.add(choice("trigger.style", text("Тип ротацій", "Тип ротаций", "Rotation style"),
+                rw ? text("RW · Адаптивний рух видимої камери", "RW · Адаптивное движение камеры",
+                        "RW · Adaptive visible camera") : "",
                 () -> TriggerBot.settings().rotationStyle().ordinal(), v -> updateTrigger("style", v), rotationNames()));
-        out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
+        if (!rw) out.add(toggle("trigger.silent", text("Приховане обертання", "Скрытое вращение", "Silent rotation"), "",
                 () -> TriggerBot.settings().silentRotation(), v -> updateTrigger("silent", v)));
         out.add(choice("trigger.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> TriggerBot.settings().priority().ordinal(), v -> updateTrigger("priority", v), priorityNames()));
@@ -759,7 +762,9 @@ final class DashModuleSettings {
 
     private static void combat(List<Control> out) {
         out.add(choice("combat.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
-                () -> DashCombat.rotationStyle.ordinal(), v -> combatChange(() -> DashCombat.rotationStyle = RotationStyle.values()[v]), rotationNames()));
+                () -> RotationStyle.AURA_STYLES.indexOf(DashCombat.rotationStyle),
+                v -> combatChange(() -> DashCombat.rotationStyle = RotationStyle.AURA_STYLES.get(v)),
+                RotationStyle.AURA_STYLES.stream().map(value -> value.display).toList()));
         out.add(choice("combat.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
                 () -> DashCombat.sortMode.ordinal(), v -> combatChange(() -> DashCombat.sortMode = DashCombat.SortMode.values()[v]), priorityNames()));
         out.add(slider("combat.range", text("Дальність", "Дальность", "Range"), "",

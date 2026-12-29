@@ -305,13 +305,15 @@ final class TriggerBot {
             }
             rotationTarget = selected;
             DashRotationController.updateTarget(client, Owner.TRIGGER_BOT, selected, config.rotationStyle(),
-                    config.silentRotation(), ready, (float) config.range(), dispatchedAttacks);
+                    config.silentRotation(), ready, (float) config.range(), dispatchedAttacks, config.attackFilters());
             DashRotationController.tick(client, Owner.TRIGGER_BOT);
             client.gameRenderer.pick(1.0F);
         } else {
             resetRotations(client);
         }
         if (!ready) return;
+        if (config.rotationEnabled() && config.rotationStyle() == RotationStyle.RW
+                && !DashRotationController.rwReady(player, selected)) return;
         if (!(config.attackFilters().pick(player, config.range()) instanceof EntityHitResult hit)
                 || !(hit.getEntity() instanceof LivingEntity target) || !eligible(player, target)
                 || selected != null && selected != target) return;
@@ -391,6 +393,15 @@ final class TriggerBot {
                 case FOV -> angle;
             };
             if (score < bestScore) { bestScore = score; best = living; }
+        }
+        // Retention only: never displace a valid in-range target or extend the attack ray.
+        if (best == null && config.rotationStyle() == RotationStyle.RW && rotationTarget != null
+                && eligible(player, rotationTarget)) {
+            double focus = reach + DashRotationController.rwFocus(rotationTarget);
+            if (distanceToBox(eye, rotationTarget.getBoundingBox()) <= focus * focus
+                    && DashRotationController.fovTo(player, rotationTarget) <= config.fov() * .5
+                    && config.attackFilters().hasClearPath(player, eye, rotationTarget.getEyePosition(1.0F)))
+                return rotationTarget;
         }
         return best;
     }

@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dashmodulesmoke.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["BackgroundWindowMixin", "ActiveWindowMixin", "RwMouseAccessor"],
+  "injectors": {"defaultRequire": 1}
+}

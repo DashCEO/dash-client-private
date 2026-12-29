@@ -844,7 +844,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 if (!control.setValue(index)) failed();
                 closePopup();
                 if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")
-                        || control.id().equals("warden.style")) refreshModuleControls();
+                        || control.id().equals("warden.style") || control.id().equals("trigger.style")) refreshModuleControls();
             }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
             default -> { }
