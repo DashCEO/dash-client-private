@@ -1,0 +1,28 @@
+// Offline-only test mod. Uses retail jars of the two products in separate JVMs.
+allprojects { p ->
+    if (p != p.rootProject) return
+    p.afterEvaluate {
+        def suite = p.file("validation/modules/scene")
+        def client = p.sourceSets.client
+        def checks = p.sourceSets.create("sceneChecks")
+        checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src")])
+        checks.java.include("com/dash/client/client/SceneSmoke.java", "dashmodulesmoke/mixin/ActiveWindowMixin.java")
+        checks.resources.setSrcDirs([new File(suite, "resources")])
+        checks.compileClasspath += client.compileClasspath + client.output
+        p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }
+        def fixture = p.tasks.register("packageSceneSmoke", org.gradle.jvm.tasks.Jar) {
+            from(checks.output)
+            archiveFileName.set("scene-qa-named.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("scene-qa"))
+        }
+        def loader = p.plugins.getPlugin("net.fabricmc.fabric-loom-remap").class.classLoader
+        p.tasks.register("remapSceneSmoke", loader.loadClass("net.fabricmc.loom.task.RemapJarTask")) {
+            inputFile.set(fixture.flatMap { it.archiveFile })
+            archiveFileName.set("scene-qa.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("scene-qa"))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
+    }
+}

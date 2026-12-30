@@ -29,6 +29,7 @@ public final class MirrorSession {
     private final MirrorControls controls = new MirrorControls();
     private final ClientPacketListener owner;
     private final MirrorViewer viewer;
+    private LanScene scene;
     private boolean wasConnected, f8;
     private MirrorSession(MirrorLink link, ClientPacketListener owner, MirrorViewer viewer) {
         this.link = link;
@@ -82,11 +83,14 @@ public final class MirrorSession {
         if (live != null || SaveMode.isPaused() || mc.level != null || mc.getConnection() != null)
             throw new IOException("BUSY");
         lastFailure = null;
-        live = new MirrorSession(MirrorLink.join(invitation), null, view);
+        boolean scene = invitation != null && invitation.strip().startsWith("lan2:");
+        live = new MirrorSession(scene ? MirrorLink.joinScene(invitation) : MirrorLink.join(invitation), null, view);
+        if (scene) live.scene = new LanScene();
         mc.setScreen(view);
     }
 
     static boolean hosting() { return live != null && live.owner != null; }
+    static boolean viewingScene() { return live != null && live.scene != null; }
     static boolean connected() { return live != null && live.link.connected(); }
     static String invitation() { return hosting() ? live.link.invite() : null; }
     static String failure() { return lastFailure; }
@@ -99,6 +103,7 @@ public final class MirrorSession {
         session.controls.grant(false, System.nanoTime());
         session.link.close();
         session.video.close();
+        if (session.scene != null) session.scene.close();
     }
 
     private void fail(Minecraft mc, String reason) {
@@ -111,6 +116,7 @@ public final class MirrorSession {
 
     static String message(String reason) {
         return switch (reason) {
+            case "SCENE" -> text("Не вдалося відкрити світ LAN", "Не удалось открыть мир LAN", "Could not open LAN scene");
             case "EXPIRED" -> text("Створи новий код", "Создай новый код", "Create a new invitation");
             case "ADDRESS", "INVITE", "AUTH" -> text("Перевір код LAN", "Проверь код LAN", "Check the LAN code");
             case "BIND", "CONNECT" -> text("Перевір мережу й код", "Проверь сеть и код", "Check LAN and invitation");
@@ -139,8 +145,23 @@ public final class MirrorSession {
         String error = link.failure() != null ? link.failure() : video.failure();
         if (error != null || SaveMode.isPaused()) { fail(mc, error == null ? "PAUSED" : error); return; }
         if (owner == null) {
-            if (mc.screen != viewer || mc.level != null) { stop(); return; }
+            if (mc.screen != viewer || scene == null && mc.level != null) { stop(); return; }
             if (!link.connected()) return;
+            if (scene != null) {
+                if (!scene.ready()) return;
+                try {
+                    for (int i = 0; i < 8; i++) {
+                        byte[] frame = link.poll();
+                        if (frame == null) break;
+                        scene.receive(frame, viewer);
+                    }
+                    viewer.transmit(link);
+                } catch (IOException | RuntimeException errorInScene) {
+                    com.mojang.logging.LogUtils.getLogger().warn("LAN scene failed", errorInScene);
+                    fail(mc, "SCENE");
+                }
+                return;
+            }
             byte[] image = null;
             for (byte[] f; (f = link.poll()) != null;) {
                 if (f[0] == 2) image = f;
@@ -207,7 +228,7 @@ public final class MirrorSession {
     }
 
     static boolean hasRecentFrame(MirrorViewer screen) {
-        return live != null && live.viewer == screen && live.video.recent();
+        return live != null && live.viewer == screen && (live.scene != null ? live.scene.fresh() : live.video.recent());
     }
 
     static boolean draw(MirrorViewer screen, net.minecraft.client.gui.GuiGraphics g, int w, int h) {

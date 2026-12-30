@@ -45,6 +45,7 @@ final class MirrorLink implements AutoCloseable {
     private record SessionKeys(SecretKeySpec display, SecretKeySpec input) {}
     private final ArrayBlockingQueue<GameInput> inputs = new ArrayBlockingQueue<>(8);
     private final boolean hosting;
+    private final boolean scene;
     private final Thread worker;
     private volatile Thread reader;
     private volatile ServerSocket listener;
@@ -55,13 +56,26 @@ final class MirrorLink implements AutoCloseable {
 
     static MirrorLink host(Inet4Address bind, int port) throws IOException {
         if (!privateAddress(bind) || port < 0 || port > 65535) throw new IOException("ADDRESS");
-        return new MirrorLink(new InetSocketAddress(bind, port), null);
+        return new MirrorLink(new InetSocketAddress(bind, port), null, false);
+    }
+
+    static MirrorLink hostScene(Inet4Address bind, int port) throws IOException {
+        if (!privateAddress(bind) || port < 0 || port > 65535) throw new IOException("ADDRESS");
+        return new MirrorLink(new InetSocketAddress(bind, port), null, true);
     }
 
     static MirrorLink join(String invite) throws IOException {
+        return join(invite, false);
+    }
+
+    static MirrorLink joinScene(String invite) throws IOException {
+        return join(invite, true);
+    }
+
+    private static MirrorLink join(String invite, boolean scene) throws IOException {
         if (invite == null || invite.length() > 100) throw new IOException("INVITE");
         String[] parts = invite.trim().split(":", -1);
-        if (parts.length != 4 || !parts[0].equals("dash1") || parts[3].length() != 43)
+        if (parts.length != 4 || !parts[0].equals(scene ? "lan2" : "dash1") || parts[3].length() != 43)
             throw new IOException("INVITE");
         String[] octets = parts[1].split("\\.", -1);
         if (octets.length != 4) throw new IOException("INVITE");
@@ -77,7 +91,7 @@ final class MirrorLink implements AutoCloseable {
             throw new IOException("INVITE");
         }
         if (key.length != 32 || !ENCODER.encodeToString(key).equals(parts[3])) throw new IOException("INVITE");
-        return new MirrorLink(new InetSocketAddress(host, port), key);
+        return new MirrorLink(new InetSocketAddress(host, port), key, scene);
     }
 
     private static int number(String s, int max) throws IOException {
@@ -96,8 +110,9 @@ final class MirrorLink implements AutoCloseable {
         return address instanceof Inet4Address && (address.isLoopbackAddress() || address.isSiteLocalAddress());
     }
 
-    private MirrorLink(InetSocketAddress address, byte[] key) {
+    private MirrorLink(InetSocketAddress address, byte[] key, boolean scene) {
         hosting = key == null;
+        this.scene = scene;
         worker = Thread.ofPlatform().daemon().name(hosting ? "Dash mirror host" : "Dash mirror viewer")
                 .unstarted(() -> run(address, key));
         worker.start();
@@ -165,7 +180,7 @@ final class MirrorLink implements AutoCloseable {
             server.bind(address, 2);
             server.setSoTimeout(1000);
             long expires = System.nanoTime() + LIFETIME;
-            invitation = "dash1:" + address.getAddress().getHostAddress() + ":" + server.getLocalPort()
+            invitation = (scene ? "lan2:" : "dash1:") + address.getAddress().getHostAddress() + ":" + server.getLocalPort()
                     + ":" + ENCODER.encodeToString(key);
             while (failure == null && System.nanoTime() - expires < 0) {
                 Socket candidate;
@@ -231,14 +246,15 @@ final class MirrorLink implements AutoCloseable {
         byte[] hello = new byte[36], challenge = new byte[32], proof = new byte[32];
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HELLO_MS);
         var out = socket.getOutputStream();
+        int expectedProtocol = scene ? 0x4C414E32 : MAGIC;
         if (hosting) {
             random.nextBytes(hello);
-            ByteBuffer.wrap(hello).putInt(MAGIC);
+            ByteBuffer.wrap(hello).putInt(expectedProtocol);
             out.write(hello);
             readUntil(socket, challenge, deadline);
         } else {
             readUntil(socket, hello, deadline);
-            if (ByteBuffer.wrap(hello).getInt() != MAGIC) return null;
+            if (ByteBuffer.wrap(hello).getInt() != expectedProtocol) return null;
             random.nextBytes(challenge);
             out.write(challenge);
         }

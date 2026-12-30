@@ -47,8 +47,8 @@ public final class DoubleSessionScreen extends Screen {
                 button -> save()).bounds(left, top + 181, half, 20).build());
         addRenderableWidget(Button.builder(Component.literal(text("Скасувати", "Отмена", "Cancel")),
                 button -> onClose()).bounds(left + half + 6, top + 181, span - half - 6, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(text("Другий ПК · підключитися за кодом",
-                "Второй ПК · подключиться по коду", "PC 2 · join with code")),
+        addRenderableWidget(Button.builder(Component.literal(text("Підключитися за кодом · 3D або відео",
+                "Подключиться по коду · 3D или видео", "Join with code · 3D or video")),
                 button -> minecraft.setScreen(new MirrorJoinScreen(this))).bounds(left, top + 154, span, 20).build());
     }
 
@@ -87,9 +87,9 @@ public final class DoubleSessionScreen extends Screen {
             case UNSUPPORTED -> 0xFFFF9292;
             case UNKNOWN -> enabled ? 0xFFFFCE83 : 0xFFA6B8CE;
         });
-        String info = text("ПК 1 · Збережи адресу й увімкни режим. У грі введи /dashmirror. ПК 2 · Використай код замість повторного входу.",
-                "ПК 1 · Включи режим и сохрани адрес. В игре введи /dashmirror. ПК 2 · Используй код вместо второго входа.",
-                "PC 1 · Enable and save the address, then type /dashmirror in game. PC 2 · Use the code instead of logging in again.");
+        String info = text("3D · Введи код з LAN Companion на ПК 2 до входу на сервер. Адреса вгорі потрібна для відео через /dashmirror.",
+                "3D · Введи код из LAN Companion на ПК 2 до входа на сервер. Адрес выше нужен для видео через /dashmirror.",
+                "3D · Enter the LAN Companion code from PC 2 before joining the server. The address above is for /dashmirror video.");
         int y = top + 111;
         for (var line : font.split(Component.literal(info), span - 4)) {
             g.drawCenteredString(font, line, width / 2, y, 0xFFB9BBD2);

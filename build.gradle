@@ -131,6 +131,30 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
+// The publishing client and the small LAN host share codecs, never entry points.
+def companionOnly = ['**/LanCompanion*.class', '**/LanPairScreen*.class']
+tasks.named('jar') { exclude companionOnly }
+def companionNamed = tasks.register('companionNamed', Jar) {
+    archiveFileName.set("lan-companion-named.jar")
+    destinationDirectory.set(layout.buildDirectory.dir('companion'))
+    from(sourceSets.client.output) {
+        include companionOnly
+        include '**/MirrorLink*.class', '**/MirrorControls*.class', '**/LanPose*.class', '**/LanTerrain*.class'
+    }
+    from('src/companion/resources') {
+        filesMatching('fabric.mod.json') { expand(version: project.version) }
+    }
+}
+def companionRelease = tasks.register('remapCompanion', net.fabricmc.loom.task.RemapJarTask) {
+    inputFile.set(companionNamed.flatMap { it.archiveFile })
+    archiveFileName.set("lan-companion-${project.version}.jar")
+    destinationDirectory.set(layout.buildDirectory.dir('libs'))
+    addNestedDependencies.set(false)
+    includesClientOnlyClasses.set(true)
+    classpath.from(sourceSets.client.compileClasspath, sourceSets.client.output)
+}
+tasks.named('assemble') { dependsOn(companionRelease) }
+
 publishing {
     publications {
         create("mavenJava", MavenPublication) {

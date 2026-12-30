@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "dash-scene-smoke",
+  "version": "1.0.0",
+  "environment": "client",
+  "depends": {"fabric-api": "*", "fabricloader": "*", "minecraft": "1.21.11"},
+  "mixins": ["scene-test.mixins.json"],
+  "entrypoints": {"client": ["com.dash.client.client.SceneSmoke"]}
+}

@@ -290,7 +290,7 @@ public class DashClientClient implements ClientModInitializer {
 
     private static void registerModuleTick(ClientTickEvents.EndTick callback) {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (!SaveMode.isPaused()) callback.onEndTick(client);
+            if (!SaveMode.isPaused() && !MirrorSession.viewingScene()) callback.onEndTick(client);
         });
     }
 
@@ -595,6 +595,7 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(DashClientClient::tickAim);
         registerModuleTick(DashHudLayout::tick);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (MirrorSession.viewingScene()) return;
             if (SaveMode.isPaused()) {
                 PauseManager.discardBindingInput();
                 if (ConsumableBind.hasPendingPauseCleanup()) {

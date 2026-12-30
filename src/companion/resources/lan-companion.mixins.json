@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.dash.client.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "LanCompanionInputMixin",
+    "LanCompanionMovementMixin",
+    "LanCompanionMouseMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

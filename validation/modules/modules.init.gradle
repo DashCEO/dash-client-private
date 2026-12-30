@@ -10,11 +10,12 @@ allprojects { p ->
                 "com/dash/client/client/UseMovementChecks.java", "com/dash/client/client/ImportedRenderChecks.java",
                 "com/dash/client/client/ItemChecks.java", "com/dash/client/client/SkyProgramChecks.java",
                 "dashmodulesmoke/mixin/ActiveWindowMixin.java", "dashmodulesmoke/mixin/LocalEndpointMixin.java", "NoSlowTest.java", "ActionModulesTest.java")
+        checks.java.include("com/dash/client/client/LanTerrainChecks.java")
         checks.resources.setSrcDirs([new File(suite, "resources")])
         checks.compileClasspath += client.compileClasspath + client.output
         p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }
         def runtime = p.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-        ["MirrorLinkChecks", "MirrorControlsChecks", "ImportedRenderChecks", "ItemChecks", "NoSlowTest", "ActionModulesTest", "SkyProgramChecks"].each { test ->
+        ["LanTerrainChecks", "MirrorLinkChecks", "MirrorControlsChecks", "ImportedRenderChecks", "ItemChecks", "NoSlowTest", "ActionModulesTest", "SkyProgramChecks"].each { test ->
             p.tasks.register("run" + test, JavaExec) {
                 dependsOn(p.tasks.named(checks.classesTaskName))
                 mainClass.set("com.dash.client.client." + test)

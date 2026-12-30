@@ -1,0 +1,21 @@
+{
+  "lan_companion.open": "LAN Companion",
+  "lan_companion.waiting": "LAN · Очікування",
+  "lan_companion.ready": "LAN · З’єднано",
+  "lan_companion.server": "Адреса дозволеного сервера",
+  "lan_companion.copy": "Копіювати код",
+  "lan_companion.back": "До списку серверів",
+  "lan_companion.start": "Дозволити показ і створити код",
+  "lan_companion.stop": "Зупинити показ",
+  "lan_companion.handoff": "Керує ПК 1  ·  F8 повернути  ·  F9 стоп",
+  "lan_companion.view": "LAN  ·  F8 передати керування  ·  F9 стоп",
+  "lan_companion.help": "Передавай навколишній світ і рухи лише з дозволу сервера та у своїй приватній мережі. ПК 1 спостерігає, доки ти не передаси керування клавішею F8. F9 зупиняє показ.",
+  "lan_companion.invite": "Введи приватний код на ПК 1 у Double Session до входу на сервер. Код одноразовий, діє 5 хвилин.",
+  "lan_companion.join": "Підключено. Повернися до списку та увійди на вказаний сервер з цього ПК. Залиш ПК 1 підключеним. F8 передає керування, F9 зупиняє показ.",
+  "lan_companion.wrong_server": "Перевір з’єднання та адресу сервера.",
+  "lan_companion.network": "Перевір адресу локальної мережі.",
+  "lan_companion.invalid": "Перевір адресу та порт сервера.",
+  "lan_companion.denied": "Сервер заборонив показ.",
+  "lan_companion.expired": "Час вийшов. Створи новий код.",
+  "lan_companion.ended": "Показ через LAN завершено."
+}

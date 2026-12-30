@@ -45,6 +45,18 @@ public final class MirrorLinkChecks {
 
     public static void main(String[] args) throws Exception {
         var loopback = (Inet4Address) InetAddress.getByAddress(new byte[]{127,0,0,1});
+        try (var host = MirrorLink.hostScene(loopback, 0)) {
+            await(() -> host.invite() != null, "scene invitation");
+            String code = host.invite();
+            require(code.startsWith("lan2:"), "different scene protocol");
+            reject(code);
+            try (var scene = MirrorLink.joinScene(code)) {
+                await(() -> scene.connected() && host.connected(), "scene pairing");
+                require(host.invite() == null, "single use");
+                require(host.send(new byte[]{41, 1, 2}), "scene frame");
+                await(() -> Arrays.equals(scene.poll(), new byte[]{41, 1, 2}), "received scene");
+            }
+        }
         for (byte[] wrongBind : List.of(new byte[4], new byte[]{(byte)192, 0, 2, 1})) {
             try {
                 MirrorLink.host((Inet4Address)InetAddress.getByAddress(wrongBind), 0).close();

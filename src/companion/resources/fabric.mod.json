@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "lan-companion",
+  "name": "LAN Companion",
+  "version": "${version}",
+  "description": "Share one game over a private LAN. Explicit pairing and player-controlled handoff.",
+  "environment": "client",
+  "entrypoints": { "client": ["com.dash.client.client.LanCompanion"] },
+  "mixins": ["lan-companion.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "breaks": {
+    "dash-client": "*",
+    "dash-visuals": "*"
+  }
+}

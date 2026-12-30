@@ -1,0 +1,21 @@
+{
+  "lan_companion.open": "LAN Companion",
+  "lan_companion.waiting": "LAN · Waiting",
+  "lan_companion.ready": "LAN · Paired",
+  "lan_companion.server": "Allowed server address",
+  "lan_companion.copy": "Copy code",
+  "lan_companion.back": "To server list",
+  "lan_companion.start": "Allow sharing and create code",
+  "lan_companion.stop": "Stop sharing",
+  "lan_companion.handoff": "PC 1 controls  ·  F8 reclaim  ·  F9 stop",
+  "lan_companion.view": "LAN  ·  F8 hand over  ·  F9 stop",
+  "lan_companion.help": "Share the nearby world and your movement only where the server allows it. Use your private network. PC 1 watches until you explicitly hand over control with F8. F9 stops sharing.",
+  "lan_companion.invite": "Enter this private code on PC 1 in Double Session. Pair before joining the server. Single use, valid for 5 minutes.",
+  "lan_companion.join": "Paired. Return to the list and join the specified server here on PC 2. Keep PC 1 connected. F8 toggles control. F9 stops sharing.",
+  "lan_companion.wrong_server": "Check pairing and server address.",
+  "lan_companion.network": "Check your private LAN address.",
+  "lan_companion.invalid": "Check server address and port.",
+  "lan_companion.denied": "Server denied sharing.",
+  "lan_companion.expired": "Code expired. Create a new code.",
+  "lan_companion.ended": "LAN sharing ended."
+}

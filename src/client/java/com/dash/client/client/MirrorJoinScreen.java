@@ -45,9 +45,9 @@ final class MirrorJoinScreen extends Screen {
     @Override public void render(GuiGraphics g, int x, int y, float dt) {
         super.render(g, x, y, dt);
         g.drawCenteredString(font, title, width / 2, top, 0xFFFFFFFF);
-        String info = text("На першому ПК у грі введи /dashmirror. Встав код з нього тут. На сервер входить тільки перший ПК.",
-                "На первом ПК в игре введи /dashmirror. Вставь его код сюда. На сервер входит только первый ПК.",
-                "Type /dashmirror in game on PC 1. Paste its code here. Only PC 1 logs into the server.");
+        String info = text("3D · Створи код у LAN Companion на ПК 2. Після з’єднання зайди на сервер тільки з ПК 2. Для відео підійде код /dashmirror.",
+                "3D · Создай код в LAN Companion на ПК 2. После подключения зайди на сервер только с ПК 2. Для видео используй код /dashmirror.",
+                "3D · Get the code from LAN Companion on PC 2, then join the server only from PC 2. Video accepts /dashmirror codes.");
         int lineY = top + 23;
         for (var line : font.split(Component.literal(info), w - 4)) {
             g.drawCenteredString(font, line, width / 2, lineY, 0xFFDADEFA);

@@ -12,7 +12,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
-/** This screen never enters a world or opens a connection to a Minecraft server. */
+/** The view may use a display-only ClientLevel. It never signs in to a game server. */
 final class MirrorViewer extends Screen {
     private final Screen back;
     private int serial, keys, taps, slot, health, food;
@@ -47,6 +47,15 @@ final class MirrorViewer extends Screen {
     }
 
     boolean hasVideo() { return shown; }
+    void status(LanPose sample) {
+        serial = sample.serial();
+        visible = sample.visible();
+        health = sample.health();
+        food = sample.food();
+        slot = sample.slot();
+        statusAt = System.nanoTime();
+    }
+    @Override public boolean isPauseScreen() { return false; }
     boolean hasControl() { return locked; }
     void disconnected(String code) { reason = MirrorSession.message(code); reset(); }
 
@@ -95,6 +104,10 @@ final class MirrorViewer extends Screen {
 
     @Override public boolean keyPressed(KeyEvent event) {
         if (event.key() == GLFW.GLFW_KEY_ESCAPE) { onClose(); return true; }
+        if (MirrorSession.viewingScene() && minecraft.options.keyTogglePerspective.matches(event)) {
+            minecraft.options.setCameraType(minecraft.options.getCameraType().cycle());
+            return true;
+        }
         if (locked) for (var k : bindings) if (k.matches(event)) change(k, true);
         return true;
     }
@@ -137,16 +150,19 @@ final class MirrorViewer extends Screen {
     @Override public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partial) {}
 
     @Override public void render(GuiGraphics g, int x, int y, float tick) {
-        shown = reason == null && fresh() && MirrorSession.draw(this, g, width, height);
+        boolean scene = MirrorSession.viewingScene();
+        shown = reason == null && fresh() && (scene ? MirrorSession.hasRecentFrame(this) : MirrorSession.draw(this, g, width, height));
         int cx = width / 2, cy = height / 2;
         if (!shown) {
             g.fill(0, 0, width, height, 0xFF11141B);
             g.drawCenteredString(font, title, cx, cy - 18, 0xFFFFFFFF);
-            String wait = MirrorSession.connected()
+            String wait = scene && MirrorSession.connected()
+                    ? text("ПК 2 підключено · чекаємо входу у світ", "ПК 2 подключён · ждём входа в мир", "PC 2 paired · waiting for world")
+                    : MirrorSession.connected()
                     ? text("Чекаємо на гру першого ПК", "Ожидаем игру первого ПК", "Waiting for host gameplay")
                     : text("Підключення…", "Подключение…", "Connecting…");
             g.drawCenteredString(font, reason != null ? reason : wait, cx, cy, reason == null ? 0xFFADBBDC : 0xFFFFA28F);
-        } else {
+        } else if (!scene) {
             g.nextStratum();
             g.fill(cx - 4, cy, cx + 5, cy + 1, 0xEFFFFFFF);
             g.fill(cx, cy - 4, cx + 1, cy + 5, 0xEFFFFFFF);
@@ -154,7 +170,11 @@ final class MirrorViewer extends Screen {
                     text("Їжа ", "Еда ", "Food ") + food, cx, height - 15, 0xFFFFFFFF);
         }
         String label = locked ? text("Керування", "Управление", "Control") : text("Перегляд", "Просмотр", "Viewing");
-        g.drawString(font, "LAN  ·  " + label + "  ·  Esc", 7, 6, locked ? 0xFF91FFC7 : 0xFFFFFFFF);
+        String info = (scene ? "LAN 3D" : "LAN") + "  ·  " + label + "  ·  Esc";
+        int left = scene ? cx - font.width(info) / 2 : 7;
+        int top = scene ? height - 66 : 6;
+        if (scene) g.fill(left - 4, top - 3, left + font.width(info) + 4, top + 11, 0xBF10141E);
+        g.drawString(font, info, left, top, locked ? 0xFF91FFC7 : 0xFFFFFFFF);
     }
 
     @Override public void removed() { reset(); MirrorSession.stop(); }
