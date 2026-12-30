@@ -57,7 +57,8 @@ final class LanScene implements AutoCloseable {
     private LanTerrain terrain;
     private ClientLevel world;
     private final Map<Integer, LivingEntity> actors = new HashMap<>();
-    private long lastPose;
+    private long lastPose, lastHud;
+    private long nextHudRequest;
     private int lastSlot = -1, lastItem = -1;
 
     // Populate render registries from the client's own vanilla resources, as for a new local world.
@@ -148,8 +149,30 @@ final class LanScene implements AutoCloseable {
     boolean ready() { return registries.isDone(); }
     boolean fresh() { return world != null && lastPose != 0 && System.nanoTime() - lastPose < 400_000_000L; }
 
-    void receive(byte[] frame, MirrorViewer screen) throws IOException {
+    void update(MirrorLink link, LanViewer screen) throws IOException {
+        if (!ready()) return;
+        for (int i = 0; i < 8; i++) {
+            byte[] frame = link.poll();
+            if (frame == null) break;
+            receive(frame, screen);
+        }
+        // Pairing can precede login by minutes. Input expires in 350 ms, so negotiate only
+        // after a live pose, retrying if the request was lost or the host was still loading.
+        long now = System.nanoTime();
+        if (fresh() && lastHud == 0 && (nextHudRequest == 0 || now - nextHudRequest >= 0)) {
+            if (link.sendInput(LanHud.request())) nextHudRequest = now + 1_000_000_000L;
+        }
+        if (mc.screen == screen) screen.transmit(link);
+        else screen.neutral(link);
+    }
+
+    private void receive(byte[] frame, LanViewer screen) throws IOException {
         if (world != null && (mc.level != world || mc.getConnection() != view)) throw new IOException("BUSY");
+        if (frame[0] == LanHud.KIND && world != null && mc.player != null) {
+            LanHud.apply(mc.player, frame);
+            lastHud = System.nanoTime();
+            return;
+        }
         if (frame[0] == 42 && world != null) {
             terrain.receive(world, frame);
             return;
@@ -170,11 +193,12 @@ final class LanScene implements AutoCloseable {
         world.setTimeFromServer(world.getGameTime(), p.time(), false);
         world.setRainLevel(p.rain());
         world.setThunderLevel(p.thunder());
-        player.setHealth(Math.max(1, p.health()));
+        if (lastHud == 0 || lastPose - lastHud > 400_000_000L) player.setHealth(Math.max(1, p.health()));
         player.getFoodData().setFoodLevel(p.food());
         if (p.slot() != lastSlot || p.item() != lastItem) {
             player.getInventory().setSelectedSlot(p.slot());
-            player.getInventory().setItem(p.slot(), LanPose.display(p.item()));
+            if (net.minecraft.world.item.Item.getId(player.getMainHandItem().getItem()) != p.item())
+                player.getInventory().setItem(p.slot(), LanPose.display(p.item()));
             lastSlot = p.slot();
             lastItem = p.item();
         }
@@ -233,6 +257,7 @@ final class LanScene implements AutoCloseable {
             view.close();
         }
         lastSlot = lastItem = -1;
+        nextHudRequest = lastHud = lastPose = 0;
         actors.clear();
         terrain = null;
         world = null;

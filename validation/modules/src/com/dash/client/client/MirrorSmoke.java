@@ -129,8 +129,9 @@ final class MirrorSmoke {
                     .map(Button.class::cast).findFirst().orElseThrow();
             for (int i=0; i < 128 && !network.getMessage().getString().contains("127.0.0.1"); i++) click(mc,0);
             check(network.getMessage().getString().contains("127.0.0.1"), "test only on loopback");
-            click(mc,1);
-            check(MirrorSession.hosting(), "host button");
+            click(mc,1); // Switch from the new 3D default to video.
+            click(mc,2);
+            check(MirrorSession.hosting() && !MirrorSession.sendingScene(), "video host button");
             mc.screen.onClose();
             advance();
         } else if (phase == 3 && MirrorSession.invitation() != null) {

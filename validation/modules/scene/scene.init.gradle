@@ -6,7 +6,8 @@ allprojects { p ->
         def client = p.sourceSets.client
         def checks = p.sourceSets.create("sceneChecks")
         checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src")])
-        checks.java.include("com/dash/client/client/SceneSmoke.java", "dashmodulesmoke/mixin/ActiveWindowMixin.java")
+        checks.java.include("com/dash/client/client/SceneSmoke.java", "com/dash/client/client/SceneDisplayChecks.java",
+                "dashmodulesmoke/mixin/ActiveWindowMixin.java")
         checks.resources.setSrcDirs([new File(suite, "resources")])
         checks.compileClasspath += client.compileClasspath + client.output
         p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }

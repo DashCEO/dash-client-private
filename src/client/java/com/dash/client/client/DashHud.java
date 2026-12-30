@@ -167,10 +167,10 @@ final class DashHud {
         panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
         DashUIRenderer.drawString(graphics, font, text("Рух", "Движ.", "Move"), x + 6, y + 3,
                 HudSettings.textColor(mutedColor()), false);
-        drawKey(graphics, font, x + 44, y, "W", client.options.keyUp.isDown());
-        drawKey(graphics, font, x + 58, y, "A", client.options.keyLeft.isDown());
-        drawKey(graphics, font, x + 72, y, "S", client.options.keyDown.isDown());
-        drawKey(graphics, font, x + 86, y, "D", client.options.keyRight.isDown());
+        drawKey(graphics, font, x + 44, y, "W", client.options.keyUp.isDown() || MirrorSession.held(client.options.keyUp));
+        drawKey(graphics, font, x + 58, y, "A", client.options.keyLeft.isDown() || MirrorSession.held(client.options.keyLeft));
+        drawKey(graphics, font, x + 72, y, "S", client.options.keyDown.isDown() || MirrorSession.held(client.options.keyDown));
+        drawKey(graphics, font, x + 86, y, "D", client.options.keyRight.isDown() || MirrorSession.held(client.options.keyRight));
     }
 
     private static void drawKey(GuiGraphics graphics, Font font, int x, int y, String label, boolean pressed) {

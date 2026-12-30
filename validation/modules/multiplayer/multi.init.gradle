@@ -1,0 +1,30 @@
+// Offline-only test mod. Uses retail jars of the two products in separate JVMs.
+allprojects { p ->
+    if (p != p.rootProject) return
+    p.afterEvaluate {
+        def suite = p.file("validation/modules/multiplayer")
+        def client = p.sourceSets.client
+        def checks = p.sourceSets.create("multiChecks")
+        checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src"), p.file("validation/modules/scene/src")])
+        checks.java.include("com/dash/client/client/MultiSmoke.java", "com/dash/client/client/SceneDisplayChecks.java",
+                "dashmodulesmoke/mixin/ActiveWindowMixin.java")
+        checks.resources.setSrcDirs([new File(suite, "resources")])
+        checks.compileClasspath += client.compileClasspath + client.output
+        p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }
+
+        def fixture = p.tasks.register("packageMultiSmoke", org.gradle.jvm.tasks.Jar) {
+            from(checks.output)
+            archiveFileName.set("multi-qa-named.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("multi-qa"))
+        }
+        def loader = p.plugins.getPlugin("net.fabricmc.fabric-loom-remap").class.classLoader
+        p.tasks.register("remapMultiSmoke", loader.loadClass("net.fabricmc.loom.task.RemapJarTask")) {
+            inputFile.set(fixture.flatMap { it.archiveFile })
+            archiveFileName.set("multi-qa.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("multi-qa"))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
+    }
+}

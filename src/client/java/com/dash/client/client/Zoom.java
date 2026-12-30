@@ -51,6 +51,15 @@ public final class Zoom {
         magnification = START_MAGNIFICATION;
     }
 
+    static boolean viewKey(Minecraft client, net.minecraft.client.input.KeyEvent event, boolean pressed) {
+        if (key == null || !key.matches(event)) return false;
+        if (pressed && activePlayer == null && MirrorSession.localView(client)) {
+            activePlayer = client.player;
+            magnification = START_MAGNIFICATION;
+        } else if (!pressed) reset();
+        return true;
+    }
+
     private static boolean isActive(Minecraft client) {
         if (key == null || SaveMode.isPaused()) return false;
 
@@ -60,6 +69,8 @@ public final class Zoom {
         }
 
         LocalPlayer player = client.player;
+        if (MirrorSession.viewingScene()) return player != null && player == activePlayer
+                && client.isWindowActive() && MirrorSession.localView(client) && client.getOverlay() == null;
         if (!key.isDown() || player == null || !player.isAlive() || client.level == null
                 || client.screen != null || client.getOverlay() != null || client.isPaused()
                 || !client.isWindowActive() || !client.mouseHandler.isMouseGrabbed()) {

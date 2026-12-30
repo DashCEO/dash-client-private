@@ -23,7 +23,7 @@ final class LanPairScreen extends Screen {
     private int index, left, top, span;
     private String draft;
     private EditBox server;
-    private Button network, action, copy;
+    private Button network, action, copy, view;
     private Component message;
 
     LanPairScreen(Screen parent, String address) {
@@ -82,13 +82,17 @@ final class LanPairScreen extends Screen {
             }
             refresh();
         }).bounds(left, top + 80, span, 20).build());
-        int half = (span - 6) / 2;
+        int backWidth = Math.min((span - 6) / 2, font.width(label("back")) + 20);
+        int primaryWidth = span - backWidth - 6;
+        view = addRenderableWidget(Button.builder(label("viewer_open"), b -> {
+            if (!LanCompanion.active()) minecraft.setScreen(new LanCompanionJoinScreen(this));
+        }).bounds(left, top + 190, primaryWidth, 20).build());
         copy = addRenderableWidget(Button.builder(label("copy"), b -> {
             String code = LanCompanion.invitation();
             if (code != null) minecraft.keyboardHandler.setClipboard(code);
-        }).bounds(left, top + 190, half, 20).build());
+        }).bounds(left, top + 190, primaryWidth, 20).build());
         addRenderableWidget(Button.builder(label("back"), b -> onClose())
-                .bounds(left + half + 6, top + 190, span - half - 6, 20).build());
+                .bounds(left + primaryWidth + 6, top + 190, backWidth, 20).build());
         refresh();
     }
 
@@ -106,6 +110,8 @@ final class LanPairScreen extends Screen {
                 + "  ·  " + address.getHostAddress() + "   ›"));
         action.setMessage(label(active ? "stop" : "start"));
         action.active = active || address != null;
+        view.visible = view.active = !active;
+        copy.visible = active;
         copy.active = LanCompanion.invitation() != null;
     }
 

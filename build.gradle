@@ -131,7 +131,7 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
-// The publishing client and the small LAN host share codecs, never entry points.
+// Each edition may host or view. Only the display, input and LAN codecs are common.
 def companionOnly = ['**/LanCompanion*.class', '**/LanPairScreen*.class']
 tasks.named('jar') { exclude companionOnly }
 def companionNamed = tasks.register('companionNamed', Jar) {
@@ -140,6 +140,7 @@ def companionNamed = tasks.register('companionNamed', Jar) {
     from(sourceSets.client.output) {
         include companionOnly
         include '**/MirrorLink*.class', '**/MirrorControls*.class', '**/LanPose*.class', '**/LanTerrain*.class'
+        include '**/LanScene*.class', '**/LanViewer*.class', '**/LanHud*.class', '**/LanPublisher*.class'
     }
     from('src/companion/resources') {
         filesMatching('fabric.mod.json') { expand(version: project.version) }

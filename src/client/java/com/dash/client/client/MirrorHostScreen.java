@@ -16,7 +16,8 @@ import net.minecraft.network.chat.Component;
 final class MirrorHostScreen extends Screen {
     private final List<Inet4Address> addresses = new ArrayList<>();
     private int index, left, top, w;
-    private Button network, action, copy;
+    private Button network, mode, action, copy;
+    private boolean scene = !MirrorSession.hosting() || MirrorSession.sendingScene();
     private String error;
 
     MirrorHostScreen() {
@@ -47,12 +48,19 @@ final class MirrorHostScreen extends Screen {
         network = addRenderableWidget(Button.builder(Component.empty(), b -> {
             index = (index + 1) % addresses.size();
             refresh();
-        }).bounds(left, top + 23, w, 20).build());
+        }).bounds(left, top + 23, w - 84, 20).build());
+        mode = addRenderableWidget(Button.builder(Component.empty(), b -> {
+            scene = !scene;
+            refresh();
+        }).bounds(left + w - 78, top + 23, 78, 20).build());
         action = addRenderableWidget(Button.builder(Component.empty(), b -> {
             error = null;
             if (MirrorSession.hosting()) MirrorSession.stop();
             else if (index < addresses.size()) {
-                try { MirrorSession.host(minecraft, addresses.get(index)); }
+                try {
+                    if (scene) MirrorSession.hostScene(minecraft, addresses.get(index));
+                    else MirrorSession.host(minecraft, addresses.get(index));
+                }
                 catch (IOException | SecurityException problem) { error = MirrorSession.message("BIND"); }
             }
             refresh();
@@ -70,6 +78,8 @@ final class MirrorHostScreen extends Screen {
 
     private void refresh() {
         boolean active = MirrorSession.hosting();
+        mode.active = !active;
+        mode.setMessage(Component.literal((scene ? "3D" : text("Відео", "Видео", "Video")) + "   ›"));
         network.active = !active && addresses.size() > 1;
         var a = addresses.isEmpty() ? null : addresses.get(index);
         if (active) network.setMessage(Component.literal(MirrorSession.connected()
@@ -79,7 +89,8 @@ final class MirrorHostScreen extends Screen {
                 : (a.isLoopbackAddress() ? text("Цей ПК", "Этот ПК", "This PC") : "LAN") + "  ·  " + a.getHostAddress() + "   ›"));
         action.active = active || a != null && MirrorSession.eligible(minecraft);
         action.setMessage(Component.literal(active ? text("Зупинити показ", "Остановить показ", "Stop sharing")
-                : text("Показати гру · створити код", "Показать игру · создать код", "Share gameplay · create code")));
+                : scene ? text("Створити 3D-код для ПК 2", "Создать 3D-код для ПК 2", "Create 3D code for PC 2")
+                : text("Створити відеокод", "Создать видеокод", "Create video code")));
         copy.active = MirrorSession.invitation() != null;
     }
 
@@ -88,7 +99,10 @@ final class MirrorHostScreen extends Screen {
         g.drawCenteredString(font, title, width / 2, top + 3, 0xFFFFFFFF);
         g.fill(left, top + 17, left + w, top + 18, DashAppearance.menuAccent() | 0xFF000000);
         String code = MirrorSession.invitation();
-        String info = text("Інший ПК бачить гру. F8 передає й повертає керування. Меню та чат не транслюються.",
+        String info = scene ? text("ПК 2 бачить світ, хотбар, броню й ефекти. Введи код у LAN Companion. F8 — керування, F9 — зупинити.",
+                "ПК 2 видит мир, хотбар, броню и эффекты. Введи код в LAN Companion. F8 — управление, F9 — остановить.",
+                "PC 2 sees the world, hotbar, armor and effects. Enter the code in LAN Companion. F8 for control, F9 to stop.")
+                : text("Інший ПК бачить гру. F8 передає й повертає керування. Меню та чат не транслюються.",
                 "Второй ПК видит игру. F8 передаёт и возвращает управление. Меню и чат не транслируются.",
                 "PC 2 sees gameplay. F8 grants or reclaims control. Menus and chat are excluded.");
         if (!action.active) info = text("У Multiplayer увімкни Double Session для цієї адреси. Перевір дозвіл сервера.",

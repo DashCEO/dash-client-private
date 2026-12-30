@@ -348,6 +348,46 @@ public class DashClientClient implements ClientModInitializer {
         return openMenuKey != null && openMenuKey.matches(event);
     }
 
+    static String dashboardKeyLabel() {
+        return openMenuKey == null ? "" : openMenuKey.getTranslatedKeyMessage().getString();
+    }
+
+    // The replica has no connected game listener. Only run modules whose outputs belong to this screen.
+    static boolean localModule(DashboardModule module) {
+        return switch (module.id()) {
+            case "Atmosphere", "Cosmic Sky", "SkyShader", "Jump Circles", "Motion Blur",
+                    "Target ESP", "Target Render", "Night Vision", "Background Blur", "No Render",
+                    "Freelook", "China Hat", "Wings", "Goth Skin", "RadiusVisualizer", "PlayerChams",
+                    "WardenESP", "Watermark", "Target HUD", "FPS Counter", "Keystrokes", "Potion HUD",
+                    "Armor HUD", "Keybinds", "Hide Empty", "Name Protect", "Waypoints", "No Fire",
+                    "SwingAnimation", "Radar", "Ore Highlight" -> true;
+            default -> false;
+        };
+    }
+
+    static boolean localShortcut(KeyEvent event) {
+        for (var module : dashboardModules()) {
+            if (!localModule(module)) continue;
+            var key = DashModuleBindings.bindingFor(module);
+            if (key == null || key.isUnbound() || !key.matches(event)) continue;
+            module.toggle().run();
+            return true;
+        }
+        return false;
+    }
+
+    private static void tickLocalView(Minecraft client) {
+        if (SaveMode.isPaused() || client.level == null || client.player == null) return;
+        DashHudLayout.tick(client);
+        DashTelemetry.tick(client, radarHudEnabled, false);
+        TargetActivity.tick(client);
+        TerrainVisuals.refresh(client);
+        tickNightVision(client);
+        OreHighlight.tick(client);
+        TargetEsp.tick(client, MirrorSession.localView(client) && TargetEsp.aimTrackingEnabled()
+                ? getAimedTarget(client) : null);
+    }
+
     static boolean hudWidgetFeatureEnabled(DashHudLayout.Widget widget) {
         return switch (widget) {
             case WATERMARK -> hudEnabled;
@@ -595,7 +635,10 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(DashClientClient::tickAim);
         registerModuleTick(DashHudLayout::tick);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (MirrorSession.viewingScene()) return;
+            if (MirrorSession.viewingScene()) {
+                tickLocalView(client);
+                return;
+            }
             if (SaveMode.isPaused()) {
                 PauseManager.discardBindingInput();
                 if (ConsumableBind.hasPendingPauseCleanup()) {

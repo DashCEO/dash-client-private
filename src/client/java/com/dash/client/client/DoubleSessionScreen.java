@@ -16,7 +16,7 @@ public final class DoubleSessionScreen extends Screen {
     private int left, top, span;
     private EditBox server;
     private String error;
-    private final Component fieldLabel = Component.literal(text("Адреса сервера", "Адрес сервера", "Server IP"));
+    private final Component fieldLabel = Component.literal(text("Вхід із ПК 1 · адреса сервера", "Вход с ПК 1 · адрес сервера", "PC 1 login · server address"));
 
     public DoubleSessionScreen(Screen parent) {
         super(Component.literal("Double Session"));
@@ -47,8 +47,8 @@ public final class DoubleSessionScreen extends Screen {
                 button -> save()).bounds(left, top + 181, half, 20).build());
         addRenderableWidget(Button.builder(Component.literal(text("Скасувати", "Отмена", "Cancel")),
                 button -> onClose()).bounds(left + half + 6, top + 181, span - half - 6, 20).build());
-        addRenderableWidget(Button.builder(Component.literal(text("Підключитися за кодом · 3D або відео",
-                "Подключиться по коду · 3D или видео", "Join with code · 3D or video")),
+        addRenderableWidget(Button.builder(Component.literal(text("Вхід із ПК 2 · ввести код",
+                "Вход с ПК 2 · ввести код", "PC 2 login · enter code")),
                 button -> minecraft.setScreen(new MirrorJoinScreen(this))).bounds(left, top + 154, span, 20).build());
     }
 
@@ -87,9 +87,9 @@ public final class DoubleSessionScreen extends Screen {
             case UNSUPPORTED -> 0xFFFF9292;
             case UNKNOWN -> enabled ? 0xFFFFCE83 : 0xFFA6B8CE;
         });
-        String info = text("3D · Введи код з LAN Companion на ПК 2 до входу на сервер. Адреса вгорі потрібна для відео через /dashmirror.",
-                "3D · Введи код из LAN Companion на ПК 2 до входа на сервер. Адрес выше нужен для видео через /dashmirror.",
-                "3D · Enter the LAN Companion code from PC 2 before joining the server. The address above is for /dashmirror video.");
+        String info = text("Усі модулі · увімкни й збережи адресу, зайди з ПК 1 та введи /dashmirror. Для локальних ефектів на ПК 1 введи код з ПК 2.",
+                "Все модули · включи и сохрани адрес, войди с ПК 1 и введи /dashmirror. Для локальных эффектов на ПК 1 введи код с ПК 2.",
+                "All modules · enable and save, join on PC 1 and use /dashmirror. For local effects on PC 1, enter the code from PC 2.");
         int y = top + 111;
         for (var line : font.split(Component.literal(info), span - 4)) {
             g.drawCenteredString(font, line, width / 2, y, 0xFFB9BBD2);

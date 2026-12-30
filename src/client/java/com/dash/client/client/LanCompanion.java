@@ -21,7 +21,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
 import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -40,8 +39,7 @@ public final class LanCompanion implements ClientModInitializer {
     private String server;
     private long deadline;
     private ClientPacketListener owner;
-    private ClientLevel currentLevel;
-    private LanTerrain terrain;
+    private final LanPublisher publisher = new LanPublisher();
     private boolean f8;
 
     @Override public void onInitializeClient() {
@@ -72,7 +70,10 @@ public final class LanCompanion implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             if (active != null && active.owner == handler) stop();
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> stop());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
+            if (mc.screen instanceof LanCompanionViewer viewer) viewer.endView();
+            stop();
+        });
         ClientTickEvents.START_CLIENT_TICK.register(mc -> {
             if (active == null) return;
             try {
@@ -190,34 +191,18 @@ public final class LanCompanion implements ClientModInitializer {
         }
         boolean visible = inGame(mc);
         boolean pressed = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F8);
-        if (mc.level != currentLevel) {
-            currentLevel = mc.level;
+        if (publisher.changeLevel(mc)) {
             controls.grant(false, now);
-            terrain = new LanTerrain();
             f8 = pressed;
         }
-        if (!visible || !mc.isWindowActive() || localInput(mc)) controls.grant(false, now);
+        if (!visible || !mc.isWindowActive() || LanPublisher.localInput(mc)) controls.grant(false, now);
         else if (pressed && !f8) toggleControl(mc);
         f8 = pressed;
-        controls.advance(now);
-        for (byte[] input; (input = link.pollInput()) != null;) controls.apply(mc, input, now);
-        if (!link.send(LanPose.capture(mc, controls.serial(), visible))) {
-            controls.grant(false, now);
-            return;
-        }
-        if (visible) terrain.send(mc, link::send);
-    }
-
-    private static boolean localInput(Minecraft mc) {
-        var o = mc.options;
-        for (var key : o.keyHotbarSlots) if (key.isDown()) return true;
-        return o.keyUp.isDown() || o.keyDown.isDown() || o.keyLeft.isDown() || o.keyRight.isDown()
-                || o.keyJump.isDown() || o.keyShift.isDown() || o.keySprint.isDown()
-                || o.keyUse.isDown() || o.keyAttack.isDown();
+        publisher.publish(mc, link, controls, now, visible);
     }
 
     static void toggleControl(Minecraft mc) {
-        if (paired() && active.inGame(mc) && mc.isWindowActive() && !localInput(mc))
+        if (paired() && active.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc))
             active.controls.grant(!active.controls.granted(), System.nanoTime());
     }
 
@@ -228,7 +213,7 @@ public final class LanCompanion implements ClientModInitializer {
     private static boolean controlling() {
         if (!granted()) return false;
         Minecraft mc = Minecraft.getInstance();
-        if (active.inGame(mc) && mc.isWindowActive() && !localInput(mc)) return true;
+        if (active.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc)) return true;
         active.controls.grant(false, System.nanoTime());
         return false;
     }

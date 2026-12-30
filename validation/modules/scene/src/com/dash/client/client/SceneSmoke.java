@@ -159,8 +159,9 @@ public final class SceneSmoke implements ClientModInitializer {
                     marker = p.blockPosition().offset(0, 1, 6);
                     var server = mc.getSingleplayerServer();
                     server.execute(() -> {
+                        SceneDisplayChecks.Hotbar.seed(server.getPlayerList().getPlayer(p.getUUID()));
                         var stand = new net.minecraft.world.entity.decoration.ArmorStand(
-                                server.overworld(), marker.getX()+1.5, marker.getY()-1, marker.getZ()-2.5);
+                                server.overworld(), x, y, z + 2.5);
                         stand.setNoGravity(true);
                         server.overworld().addFreshEntity(stand);
                         for (int i = -2; i <= 2; i++) for (int j = -1; j <= 2; j++)
@@ -186,6 +187,7 @@ public final class SceneSmoke implements ClientModInitializer {
                         System.out.println("SCENE moved=" + moved + " jumped=" + jumped + " turned=" + turned + " grant=" + LanCompanion.granted());
                     if (moved && jumped && turned && ready("sent")) {
                         check(LanCompanion.granted(), "control unexpectedly revoked");
+                        check(p.getInventory().getSelectedSlot() == 4, "selected slot not applied on PC 2");
                         pass("explicit F8, movement, jump and yaw");
                         mc.options.keyLeft.setDown(true);
                         next();
@@ -207,6 +209,8 @@ public final class SceneSmoke implements ClientModInitializer {
     private static final class Viewer extends Test {
         private BlockPos marker;
         private int seenTicks;
+        private final SceneDisplayChecks display = new SceneDisplayChecks();
+        private boolean checkingDisplay;
         private double x, z;
 
         @Override void step(Minecraft mc) throws Exception {
@@ -227,6 +231,15 @@ public final class SceneSmoke implements ClientModInitializer {
                 return;
             }
             check(MirrorSession.failure() == null, "viewer closed " + MirrorSession.failure());
+            if (checkingDisplay) {
+                if (!display.finished(mc)) return;
+                checkingDisplay = false;
+                pass("9 hotbar slots, stripped names, crosshair, C zoom, Right Shift, Midnight and Esc");
+                signal("seen");
+                next();
+                return;
+            }
+            if (stage == 5 && !display.controlMenuClosed(mc)) return;
             check(mc.screen instanceof MirrorViewer, "viewer closed early");
             check(!mc.hasSingleplayerServer() && mc.getCurrentServer() == null, "unexpected server login");
             var view = (MirrorViewer)mc.screen;
@@ -249,14 +262,16 @@ public final class SceneSmoke implements ClientModInitializer {
                 pass("visible actor and independent camera mode");
                 photo(mc, "viewer-3d");
                 pass("native ClientLevel with gold marker and no server login");
-                signal("seen");
-                next();
+                checkingDisplay = true;
             } else if (stage == 4 && mc.level.getBlockState(marker).is(Blocks.EMERALD_BLOCK)) {
                 x = mc.player.getX(); z = mc.player.getZ();
                 pass("changed block updated in native ClientLevel");
                 signal("updated");
                 next();
             } else if (stage == 5 && view.hasControl()) {
+                pass("dashboard holds neutral input and returns to manual control");
+                view.keyPressed(new KeyEvent(53, 0, 0));
+                view.keyReleased(new KeyEvent(53, 0, 0));
                 view.keyPressed(new KeyEvent(87, 0, 0));
                 view.keyPressed(new KeyEvent(32, 0, 0));
                 next();
@@ -270,6 +285,11 @@ public final class SceneSmoke implements ClientModInitializer {
                     view.keyReleased(new KeyEvent(32, 0, 0));
                 }
                 if (ticks >= 12 && !ready("sent") && Math.hypot(mc.player.getX()-x, mc.player.getZ()-z) > .2) {
+                    if (mc.player.getInventory().getSelectedSlot() != 4 || !SceneDisplayChecks.Hotbar.ready(mc.player)) {
+                        check(ticks < 120, "viewer hotbar selection did not synchronize");
+                        return;
+                    }
+                    pass("F8 hotbar selection reached PC 2 and returned to PC 1");
                     photo(mc, "viewer-moved");
                     pass("motion returned to native world");
                     signal("sent");

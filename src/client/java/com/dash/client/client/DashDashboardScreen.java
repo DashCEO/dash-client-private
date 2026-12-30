@@ -29,6 +29,8 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private static final DashHudLayout.Widget[] ELEMENTS = DashHudLayout.Widget.values();
     private static final DashLanguage[] LANGUAGES = DashLanguage.values();
     private static final Nav[] NAV = Nav.values();
+    private static final Nav[] LAN_NAV = { Nav.ALL, Nav.MOVEMENT, Nav.RENDER, Nav.VISUAL, Nav.CLIENT,
+            Nav.CONFIGS, Nav.FRIENDS, Nav.WAYPOINTS, Nav.SETTINGS, Nav.SEARCH };
     private static final List<String> THEMES = List.of("Obsidian", "Lavender", "Cyberpunk", "Midnight", "Oceanic", "Ember", "Forest", "Rose", "Mono");
     private static final String VERSION = FabricLoader.getInstance().getModContainer("dash-client")
             .map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("1.21.11");
@@ -95,7 +97,10 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         input.setMaxLength(96);
         input.visible = false;
         if (modules.isEmpty()) {
-            for (var module : DashClientClient.dashboardModules()) modules.add(new ModuleRow(module));
+            for (var module : DashClientClient.dashboardModules()) {
+                if (parent instanceof MirrorViewer && !DashClientClient.localModule(module)) continue;
+                modules.add(new ModuleRow(module));
+            }
             for (int i = 0; i < ELEMENTS.length; i++) elementToggles[i] = DashHudLayout.enabled(ELEMENTS[i]) ? 1 : 0;
         }
         layoutWidth = -1;
@@ -251,20 +256,23 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         icon(g, Icon.DASH, r.x + (wide ? 16 : 12), wide ? 32 : 27, wide ? 21 : 16, accent);
         if (wide) {
             heading(g, "Dash Client", r.x + 43, 36, TEXT, railWidth - 48);
-            label(g, "Client Categories", r.x + 16, 86, MUTED, railWidth - 24);
+            label(g, parent instanceof MirrorViewer ? text("LAN · На цьому ПК", "LAN · На этом ПК", "LAN · Local view")
+                    : "Client Categories", r.x + 16, 86, MUTED, railWidth - 24);
         }
         int top = wide ? 108 : 61;
         int step = wide ? 32 : 26;
-        int visible = wide ? NAV.length : Math.max(1, (panelHeight - 115) / step);
-        navOffset = wide ? 0 : Mth.clamp(navOffset, 0, Math.max(0, NAV.length - visible));
+        Nav[] navigation = parent instanceof MirrorViewer ? LAN_NAV : NAV;
+        int visible = wide ? navigation.length : Math.max(1, (panelHeight - 115) / step);
+        navOffset = wide ? 0 : Mth.clamp(navOffset, 0, Math.max(0, navigation.length - visible));
         int settingsStart = Nav.CONFIGS.ordinal();
         int settingsFooter = Nav.SETTINGS.ordinal();
-        for (int i = navOffset; i < Math.min(NAV.length, navOffset + visible); i++) {
+        for (int row = navOffset; row < Math.min(navigation.length, navOffset + visible); row++) {
+            Nav nav = navigation[row];
+            int i = nav.ordinal();
             int y = wide && i >= settingsStart
                     ? (i < settingsFooter ? 384 + (i - settingsStart) * step : 548 + (i - settingsFooter) * step)
-                    : top + (i - navOffset) * step;
+                    : top + (row - navOffset) * step;
             if (wide && i == settingsStart) label(g, "Settings", r.x + 16, 363, MUTED, railWidth - 24);
-            Nav nav = NAV[i];
             boolean selectedNav = nav == category;
             int rowHeight = wide ? 27 : 25;
             boolean hover = inside(lastMouseX, lastMouseY, r.x + 7, y, r.right() - 7, y + rowHeight);

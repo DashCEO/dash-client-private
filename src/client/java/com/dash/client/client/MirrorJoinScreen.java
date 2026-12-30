@@ -27,6 +27,8 @@ final class MirrorJoinScreen extends Screen {
         var hint = Component.literal(text("Встав одноразовий код", "Вставь одноразовый код", "Paste the single-use code"));
         code = new EditBox(font, left, top + 66, w, 20, hint);
         code.setMaxLength(100);
+        code.addFormatter((part, offset) -> net.minecraft.util.FormattedCharSequence.forward(
+                "*".repeat(part.length()), net.minecraft.network.chat.Style.EMPTY));
         code.setHint(hint);
         code.setResponder(value -> error = null);
         addRenderableWidget(code);

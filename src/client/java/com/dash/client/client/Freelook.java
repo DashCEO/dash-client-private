@@ -43,10 +43,25 @@ public final class Freelook {
         consumePresses();
     }
 
+    static boolean viewKey(Minecraft client, net.minecraft.client.input.KeyEvent event, boolean pressed) {
+        if (key == null || !key.matches(event)) return false;
+        if (!pressed) reset();
+        else if (enabled && activePlayer == null && client.player != null && MirrorSession.localView(client)) {
+            activePlayer = client.player;
+            activeLevel = client.level;
+            yaw = activePlayer.getYRot();
+            pitch = activePlayer.getXRot();
+        }
+        return true;
+    }
+
     public static boolean isActive(Minecraft client) {
         boolean pressed = consumePresses();
         LocalPlayer player = client.player;
         ClientLevel level = client.level;
+        if (MirrorSession.viewingScene()) return enabled && !SaveMode.isPaused() && activePlayer != null
+                && player == activePlayer && activeLevel == level && client.getOverlay() == null
+                && client.isWindowActive() && MirrorSession.localView(client);
         if (!enabled || key == null || !key.isDown() || SaveMode.isPaused()
                 || player == null || level == null || !player.isAlive()
                 || client.getCameraEntity() != player || client.screen != null || client.getOverlay() != null

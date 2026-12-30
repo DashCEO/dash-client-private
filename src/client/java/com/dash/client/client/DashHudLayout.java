@@ -407,7 +407,8 @@ public final class DashHudLayout {
     }
 
     public static void recordLeftClick(Minecraft client) {
-        if (client.screen != null || client.level == null || SaveMode.isPaused() || !enabled(Widget.CPS)) return;
+        if (client.screen != null && !MirrorSession.localView(client) || client.level == null
+                || SaveMode.isPaused() || !enabled(Widget.CPS)) return;
         long now = System.nanoTime();
         expireClicks(now);
         if (clickCount == CLICKS.length) {
