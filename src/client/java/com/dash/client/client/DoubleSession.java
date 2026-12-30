@@ -112,6 +112,7 @@ public final class DoubleSession {
         } catch (IOException | IllegalArgumentException | SecurityException invalid) {
             LogUtils.getLogger().warn("Double Session preferences unreadable, using disabled state");
         }
+        MirrorSession.register();
         PayloadTypeRegistry.playS2C().register(Declaration.TYPE, Declaration.CODEC);
         ClientPlayConnectionEvents.INIT.register((handler, client) -> {
             var data = handler.getServerData();
@@ -128,6 +129,8 @@ public final class DoubleSession {
             });
         });
     }
+
+    static boolean blocked() { return last == Support.UNSUPPORTED; }
 
     static Selection selection() { return selected; }
 

@@ -37,6 +37,8 @@
     "LocalPlayerSprintAccessor",
     "NoSlowMixin",
     "ActionInputMixin",
+    "MirrorGameMixin",
+    "MirrorInputMixin",
     "FreeCamPlayerMixin",
     "SwingAnimationMixin",
     "ItemTrackerPacketMixin",

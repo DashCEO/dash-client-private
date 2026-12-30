@@ -1,0 +1,216 @@
+package com.dash.client.client;
+
+import static com.dash.client.client.DashLanguage.text;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.nio.ByteBuffer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Input;
+import org.lwjgl.glfw.GLFW;
+
+/** One normal Minecraft connection. Only the explicitly shared world view leaves the host. */
+public final class MirrorSession {
+    private static MirrorSession live;
+    private static boolean openRequested;
+    private static String lastFailure;
+    private final MirrorLink link;
+    private final MirrorVideo video = new MirrorVideo();
+    private final MirrorControls controls = new MirrorControls();
+    private final ClientPacketListener owner;
+    private final MirrorViewer viewer;
+    private boolean wasConnected, f8;
+    private MirrorSession(MirrorLink link, ClientPacketListener owner, MirrorViewer viewer) {
+        this.link = link;
+        this.owner = owner;
+        this.viewer = viewer;
+    }
+
+    static void register() {
+        ClientSendMessageEvents.ALLOW_COMMAND.register(command -> {
+            if (!command.trim().equalsIgnoreCase("dashmirror")) return true;
+            openRequested = !SaveMode.isPaused();
+            return false;
+        });
+        ClientTickEvents.START_CLIENT_TICK.register(mc -> {
+            if (openRequested) {
+                openRequested = false;
+                if (mc.player != null && mc.screen == null && !SaveMode.isPaused()) mc.setScreen(new MirrorHostScreen());
+            }
+            if (live != null) live.tick(mc);
+        });
+        ClientPlayConnectionEvents.DISCONNECT.register((connection, mc) -> {
+            if (live != null && live.owner == connection) stop();
+        });
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> stop());
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("dash-client", "mirror_status"), (g, delta) -> {
+            if (!hosting()) return;
+            Minecraft mc = Minecraft.getInstance();
+            String hint = !connected() ? "LAN  ·  /dashmirror" : live.controls.granted()
+                    ? text("ПК 2 керує · F8 повернути", "ПК 2 управляет · F8 вернуть", "PC 2 in control · F8 reclaim")
+                    : text("Перегляд · F8 передати", "Просмотр · F8 передать", "Watching · F8 hand over");
+            int x = (mc.getWindow().getGuiScaledWidth() - mc.font.width(hint)) / 2;
+            g.fill(x - 5, 34, x + mc.font.width(hint) + 5, 49, 0xC510101A);
+            g.drawString(mc.font, hint, x, 37, live.controls.granted() ? 0xFFFFCA80 : 0xFF90EBC7);
+        });
+    }
+
+    static boolean eligible(Minecraft mc) {
+        if (SaveMode.isPaused() || mc.level == null || mc.player == null || mc.getConnection() == null) return false;
+        var server = mc.getCurrentServer();
+        if (server == null) return mc.hasSingleplayerServer();
+        return !DoubleSession.blocked() && DoubleSession.selection().matches(server.ip);
+    }
+
+    static void host(Minecraft mc, Inet4Address bind) throws IOException {
+        if (live != null || !eligible(mc)) throw new IOException("SERVER");
+        lastFailure = null;
+        live = new MirrorSession(MirrorLink.host(bind, 0), mc.getConnection(), null);
+    }
+
+    static void join(Minecraft mc, String invitation, MirrorViewer view) throws IOException {
+        if (live != null || SaveMode.isPaused() || mc.level != null || mc.getConnection() != null)
+            throw new IOException("BUSY");
+        lastFailure = null;
+        live = new MirrorSession(MirrorLink.join(invitation), null, view);
+        mc.setScreen(view);
+    }
+
+    static boolean hosting() { return live != null && live.owner != null; }
+    static boolean connected() { return live != null && live.link.connected(); }
+    static String invitation() { return hosting() ? live.link.invite() : null; }
+    static String failure() { return lastFailure; }
+    static boolean granted() { return hosting() && live.controls.granted(); }
+
+    static void stop() {
+        MirrorSession session = live;
+        live = null;
+        if (session == null) return;
+        session.controls.grant(false, System.nanoTime());
+        session.link.close();
+        session.video.close();
+    }
+
+    private void fail(Minecraft mc, String reason) {
+        lastFailure = reason;
+        stop();
+        if (viewer != null && mc.screen == viewer) viewer.disconnected(reason);
+        else if (owner != null && mc.player != null)
+            mc.gui.setOverlayMessage(Component.literal("Double Session · " + message(reason)), false);
+    }
+
+    static String message(String reason) {
+        return switch (reason) {
+            case "EXPIRED" -> text("Створи новий код", "Создай новый код", "Create a new invitation");
+            case "ADDRESS", "INVITE", "AUTH" -> text("Перевір код LAN", "Проверь код LAN", "Check the LAN code");
+            case "BIND", "CONNECT" -> text("Перевір мережу й код", "Проверь сеть и код", "Check LAN and invitation");
+            case "SERVER" -> text("Перевір вибраний сервер", "Проверь выбранный сервер", "Check selected server");
+            case "VIDEO", "capture", "encode", "decode", "display" ->
+                    text("Помилка відео", "Ошибка видео", "Video failed");
+            default -> text("Сеанс завершено", "Сеанс завершён", "Session ended");
+        };
+    }
+
+    private boolean inGame(Minecraft mc) {
+        return mc.screen == null && mc.getOverlay() == null && !mc.isPaused() && mc.player != null
+                && mc.player.isAlive() && owner == mc.getConnection() && !SaveMode.isPaused();
+    }
+
+    public static void capture() {
+        if (!hosting() || !connected()) return;
+        Minecraft mc = Minecraft.getInstance();
+        MirrorSession s = live;
+        if (s.inGame(mc) && mc.level != null && (mc.getCurrentServer() == null || !DoubleSession.blocked())) {
+            s.video.capture(mc, s.link::send);
+        }
+    }
+
+    private void tick(Minecraft mc) {
+        String error = link.failure() != null ? link.failure() : video.failure();
+        if (error != null || SaveMode.isPaused()) { fail(mc, error == null ? "PAUSED" : error); return; }
+        if (owner == null) {
+            if (mc.screen != viewer || mc.level != null) { stop(); return; }
+            if (!link.connected()) return;
+            byte[] image = null;
+            for (byte[] f; (f = link.poll()) != null;) {
+                if (f[0] == 2) image = f;
+                else if (f[0] == 1 && f.length == 9) viewer.status(ByteBuffer.wrap(f));
+                else { fail(mc, "PROTOCOL"); return; }
+            }
+            if (image != null) video.accept(image);
+            viewer.transmit(link);
+            return;
+        }
+        if (mc.getConnection() != owner || !eligible(mc)) { fail(mc, "SERVER"); return; }
+        if (!link.connected()) return;
+        long now = System.nanoTime();
+        long sent = video.lastSent();
+        boolean visible = inGame(mc) && sent != 0 && now - sent < 500_000_000L;
+        boolean pressed = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F8);
+        if (!wasConnected) {
+            wasConnected = true;
+            f8 = pressed;
+            mc.gui.setOverlayMessage(Component.literal(text("Другий ПК підключено · F8 передає керування",
+                    "Второй ПК подключён · F8 передаёт управление", "PC 2 connected · F8 hands over control")), false);
+        }
+        if (!visible || !mc.isWindowActive() || localInput(mc)) controls.grant(false, now);
+        else if (pressed && !f8) toggleControl(mc);
+        f8 = pressed;
+        controls.advance(now);
+        for (byte[] input; (input = link.pollInput()) != null;) controls.apply(mc, input, now);
+        var player = mc.player;
+        link.send(ByteBuffer.allocate(9).put((byte)1).putInt(controls.serial()).put((byte)(visible ? 1 : 0))
+                .put((byte)player.getInventory().getSelectedSlot()).put((byte)Math.clamp((int)Math.ceil(player.getHealth()), 0, 255))
+                .put((byte)player.getFoodData().getFoodLevel()).array());
+    }
+
+    private static boolean localInput(Minecraft mc) {
+        var o = mc.options;
+        return o.keyUp.isDown() || o.keyDown.isDown() || o.keyLeft.isDown() || o.keyRight.isDown()
+                || o.keyJump.isDown() || o.keyShift.isDown() || o.keySprint.isDown()
+                || o.keyUse.isDown() || o.keyAttack.isDown();
+    }
+
+    static void toggleControl(Minecraft mc) {
+        if (hosting() && connected() && live.inGame(mc) && mc.isWindowActive())
+            live.controls.grant(!live.controls.granted(), System.nanoTime());
+    }
+
+    public static void localMouseMoved() {
+        if (granted()) live.controls.grant(false, System.nanoTime());
+    }
+
+    private static boolean controlling() {
+        return granted() && connected() && live.inGame(Minecraft.getInstance());
+    }
+
+    public static boolean down(KeyMapping k) {
+        return controlling() && live.controls.down(MirrorControls.binding(Minecraft.getInstance().options, k));
+    }
+
+    public static boolean click(KeyMapping k) {
+        return controlling() && live.controls.click(MirrorControls.binding(Minecraft.getInstance().options, k));
+    }
+
+    public static Input movement(Input local) {
+        return controlling() ? live.controls.movement(local) : local;
+    }
+
+    static boolean hasRecentFrame(MirrorViewer screen) {
+        return live != null && live.viewer == screen && live.video.recent();
+    }
+
+    static boolean draw(MirrorViewer screen, net.minecraft.client.gui.GuiGraphics g, int w, int h) {
+        return live != null && live.viewer == screen && live.video.draw(g, w, h);
+    }
+}

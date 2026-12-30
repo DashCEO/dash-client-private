@@ -60,6 +60,10 @@ public final class ModuleSmoke implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         require(System.getProperty("dash.module.test") != null, "isolated directory");
+        if (java.util.Set.of("host", "viewer").contains(System.getProperty("dash.module.run", ""))) {
+            new MirrorSmoke().run();
+            return;
+        }
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -99,7 +103,7 @@ public final class ModuleSmoke implements ClientModInitializer {
         var field = mc.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
                 .findFirst().orElseThrow();
         var buttons = mc.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast).toList();
-        require(buttons.size() == 3, "toggle/save/cancel");
+        require(buttons.size() == 4, "toggle/save/cancel/LAN");
         field.setValue("test.invalid:99999");
         press(buttons.get(0));
         press(buttons.get(1));
@@ -226,17 +230,40 @@ public final class ModuleSmoke implements ClientModInitializer {
         }).get(10, TimeUnit.SECONDS);
     }
 
+    private void noSlowRule(Minecraft mc, boolean enabled) throws Exception {
+        var server = mc.getSingleplayerServer();
+        var id = mc.player.getUUID();
+        server.submit(() -> {
+            var player = server.getPlayerList().getPlayer(id);
+            require(ServerPlayNetworking.canSend(player, NoSlowPermission.TYPE), "No Slow channel missing");
+            ServerPlayNetworking.send(player, new NoSlowPermission(enabled));
+        }).get(10, TimeUnit.SECONDS);
+    }
+
     private void transport(Minecraft mc) throws Exception {
         var value = DoubleSession.status("test.invalid", System.nanoTime());
         if (ticks == 30) {
             require(value == DoubleSession.Support.UNKNOWN, "unconfirmed until the server declares support");
+            require(MirrorSession.eligible(mc), "selected game can share its own view");
+            MirrorSession.host(mc, (java.net.Inet4Address)java.net.InetAddress.getByName("127.0.0.1"));
+            require(MirrorSession.hosting(), "started loopback sharing");
+            require(NoSlow.allowed(mc), "ordinary connection before server policy");
+            noSlowRule(mc, false);
             declare(mc, DoubleSession.Support.UNSUPPORTED);
         } else if (ticks == 50) {
             require(value == DoubleSession.Support.UNSUPPORTED, "server denial over Fabric");
+            require(!MirrorSession.hosting() && !MirrorSession.eligible(mc), "stop on denial");
+            require(!NoSlow.allowed(mc) && NoSlowPermission.access(mc) == NoSlowPermission.Access.SERVER_DENIED,
+                    "explicit No Slow opt-out");
+            noSlowRule(mc, true);
             declare(mc, DoubleSession.Support.SUPPORTED);
         } else if (ticks == 70) {
             require(value == DoubleSession.Support.SUPPORTED, "server acceptance over Fabric");
+            require(!MirrorSession.hosting() && MirrorSession.eligible(mc), "no auto-restart on permission");
+            require(NoSlow.allowed(mc), "restore No Slow after policy change");
+            pass("No Slow without handshake, explicit server opt-out, re-enable over Fabric");
             DoubleSession.save(new DoubleSession.Selection("test.invalid", false));
+            require(!MirrorSession.eligible(mc), "disabled LAN on selected network server");
             declare(mc, DoubleSession.Support.SUPPORTED);
         } else if (ticks == 90) {
             DoubleSession.save(new DoubleSession.Selection("test.invalid", true));

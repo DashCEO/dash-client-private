@@ -84,15 +84,20 @@ public final class NoSlowTest {
         require(decode(1), "explicit allowance");
         require(!decode(0) && !decode(2) && !decode() && !decode(1, 0), "revocation and malformed payloads");
         require(!NoSlowPermission.access(null).allowed(), "outside a world");
-        require(NoSlowPermission.localAccess(false, true, 1).allowed(), "private integrated world");
-        require(NoSlowPermission.localAccess(true, true, 1).allowed(), "solo LAN host");
-        require(!NoSlowPermission.localAccess(true, false, 1).allowed(), "not world owner");
-        require(!NoSlowPermission.localAccess(true, true, 0).allowed(), "host not joined");
-        require(!NoSlowPermission.localAccess(true, true, 2).allowed(), "LAN guest present");
+        require(NoSlowPermission.sessionAccess(true, false, false).allowed(), "integrated world");
+        require(NoSlowPermission.sessionAccess(true, true, false).allowed(), "LAN with or without guests");
+        require(NoSlowPermission.sessionAccess(false, false, false) == NoSlowPermission.Access.MULTIPLAYER,
+                "ordinary remote connection without an extension");
+        for (boolean local : new boolean[] {false, true}) {
+            for (boolean published : new boolean[] {false, true}) {
+                require(!NoSlowPermission.sessionAccess(local, published, true).allowed(), "explicit server denial");
+                require(NoSlowPermission.sessionAccess(local, published, false).allowed(), "ordinary session");
+            }
+        }
         for (var state : NoSlowPermission.Access.values()) {
             boolean permitted = state == NoSlowPermission.Access.PRIVATE_WORLD
-                    || state == NoSlowPermission.Access.SOLO_HOST
-                    || state == NoSlowPermission.Access.REMOTE_GRANTED;
+                    || state == NoSlowPermission.Access.LAN
+                    || state == NoSlowPermission.Access.MULTIPLAYER;
             require(state.allowed() == permitted, "session gate " + state);
             var active = new NoSlow.Settings(true, true, true);
             require(active.multiplier(true, true, 0.2F, state.allowed()) == (permitted ? 1.0F : 0.2F), "session multiplier " + state);
@@ -115,7 +120,7 @@ public final class NoSlowTest {
             }
         }
         require(food > 0, "empty registry");
-        System.out.println("PASS NoSlow: 32 continuous ticks, 4 masks x 4 combinations of ground and crossbow, profiles, permission codec, "
+        System.out.println("PASS NoSlow: 32 continuous ticks, 4 masks x 4 combinations of ground and crossbow, profiles, LAN, multiplayer without handshake, server opt-out codec, "
                 + food + " edible stacks, both golden apples, potion, milk, honey, bow/crossbow, shield, trident");
     }
 }

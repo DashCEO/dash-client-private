@@ -26,7 +26,7 @@ public final class DoubleSessionScreen extends Screen {
     @Override protected void init() {
         span = Math.min(318, width - 32);
         left = (width - span) / 2;
-        top = (height - 180) / 2;
+        top = (height - 204) / 2;
         server = new EditBox(font, left, top + 38, span, 20, fieldLabel);
         server.setMaxLength(261);
         server.setHint(Component.literal("example.org:25565"));
@@ -44,9 +44,12 @@ public final class DoubleSessionScreen extends Screen {
         }).bounds(left, top + 65, span, 20).build());
         int half = (span - 6) / 2;
         addRenderableWidget(Button.builder(Component.literal(text("Зберегти", "Сохранить", "Save")),
-                button -> save()).bounds(left, top + 156, half, 20).build());
+                button -> save()).bounds(left, top + 181, half, 20).build());
         addRenderableWidget(Button.builder(Component.literal(text("Скасувати", "Отмена", "Cancel")),
-                button -> onClose()).bounds(left + half + 6, top + 156, span - half - 6, 20).build());
+                button -> onClose()).bounds(left + half + 6, top + 181, span - half - 6, 20).build());
+        addRenderableWidget(Button.builder(Component.literal(text("Другий ПК · підключитися за кодом",
+                "Второй ПК · подключиться по коду", "PC 2 · join with code")),
+                button -> minecraft.setScreen(new MirrorJoinScreen(this))).bounds(left, top + 154, span, 20).build());
     }
 
     private Component toggleLabel() {
@@ -78,22 +81,15 @@ public final class DoubleSessionScreen extends Screen {
             return;
         }
         var support = enabled ? DoubleSession.status(draft, System.nanoTime()) : DoubleSession.Support.UNKNOWN;
-        String status = enabled ? support.label() : text("Стандартний вхід", "Стандартный вход", "Standard login");
+        String status = enabled ? (support == DoubleSession.Support.UNKNOWN ? text("Один вхід · показ через LAN", "Один вход · показ через LAN", "One login · LAN sharing") : support.label()) : text("Стандартний вхід", "Стандартный вход", "Standard login");
         g.drawCenteredString(font, status, width / 2, top + 95, switch (support) {
             case SUPPORTED -> 0xFF8BE4BC;
             case UNSUPPORTED -> 0xFFFF9292;
             case UNKNOWN -> enabled ? 0xFFFFCE83 : 0xFFA6B8CE;
         });
-        String info = !enabled
-                ? text("Налаштування діє лише для введеної адреси.", "Настройка действует только для указанного адреса.",
-                    "This setting applies only to the specified address.")
-                : support == DoubleSession.Support.UNKNOWN
-                ? text("Очікуємо відповідь під час звичайного входу. Повторний вхід може від’єднати перший пристрій.",
-                       "Ожидаем ответ при обычном входе. Повторный вход может отключить первое устройство.",
-                       "Waiting for a declaration during a normal login. A second login may disconnect the first device.")
-                : text("Остання відповідь сервера. Паралельними сеансами керує сам сервер.",
-                       "Последний ответ сервера. Параллельными сеансами управляет сам сервер.",
-                       "Last server response. The server controls parallel sessions.");
+        String info = text("ПК 1 · Збережи адресу й увімкни режим. У грі введи /dashmirror. ПК 2 · Використай код замість повторного входу.",
+                "ПК 1 · Включи режим и сохрани адрес. В игре введи /dashmirror. ПК 2 · Используй код вместо второго входа.",
+                "PC 1 · Enable and save the address, then type /dashmirror in game. PC 2 · Use the code instead of logging in again.");
         int y = top + 111;
         for (var line : font.split(Component.literal(info), span - 4)) {
             g.drawCenteredString(font, line, width / 2, y, 0xFFB9BBD2);

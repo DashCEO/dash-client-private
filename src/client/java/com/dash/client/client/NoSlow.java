@@ -142,10 +142,8 @@ public final class NoSlow {
         Minecraft client = Minecraft.getInstance();
         var access = NoSlowPermission.access(client);
         if (access == NoSlowPermission.Access.NO_WORLD) return text("Поза грою", "Вне игры", "Not in a world");
-        if (access == NoSlowPermission.Access.LAN) return text("LAN. Активно лише для власника без гостей.",
-                "LAN. Работает только у хозяина без гостей.", "LAN. Only active for a host playing alone.");
-        if (access == NoSlowPermission.Access.REMOTE_DENIED) return text("Неактивно. Немає дозволу сервера.",
-                "Неактивно. Нет разрешения сервера.", "Inactive. Server permission not received.");
+        if (access == NoSlowPermission.Access.SERVER_DENIED)
+            return text("Вимкнено сервером", "Отключено сервером", "Disabled by this server");
         int age = client.player.tickCount - lastTick;
         return switch (age >= 0 && age < 200 ? last : Feedback.READY) {
             case READY -> text("Готово", "Готово", "Ready");

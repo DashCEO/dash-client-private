@@ -6,7 +6,7 @@ allprojects { p ->
         def client = p.sourceSets.client
         def checks = p.sourceSets.create("moduleChecks")
         checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src"), p.file("validation/no-slow")])
-        checks.java.include("com/dash/client/client/ModuleSmoke.java", "com/dash/client/client/SessionChecks.java",
+        checks.java.include("com/dash/client/client/Mirror*.java", "com/dash/client/client/ModuleSmoke.java", "com/dash/client/client/SessionChecks.java",
                 "com/dash/client/client/UseMovementChecks.java", "com/dash/client/client/ImportedRenderChecks.java",
                 "com/dash/client/client/ItemChecks.java", "com/dash/client/client/SkyProgramChecks.java",
                 "dashmodulesmoke/mixin/ActiveWindowMixin.java", "dashmodulesmoke/mixin/LocalEndpointMixin.java", "NoSlowTest.java", "ActionModulesTest.java")
@@ -14,7 +14,7 @@ allprojects { p ->
         checks.compileClasspath += client.compileClasspath + client.output
         p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }
         def runtime = p.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-        ["ImportedRenderChecks", "ItemChecks", "NoSlowTest", "ActionModulesTest", "SkyProgramChecks"].each { test ->
+        ["MirrorLinkChecks", "MirrorControlsChecks", "ImportedRenderChecks", "ItemChecks", "NoSlowTest", "ActionModulesTest", "SkyProgramChecks"].each { test ->
             p.tasks.register("run" + test, JavaExec) {
                 dependsOn(p.tasks.named(checks.classesTaskName))
                 mainClass.set("com.dash.client.client." + test)
