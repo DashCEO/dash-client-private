@@ -6,6 +6,7 @@
   "client": [
     "LanCompanionInputMixin",
     "LanCompanionMovementMixin",
+    "LanCompanionKeyboardMixin",
     "LanCompanionMouseMixin"
   ],
   "injectors": { "defaultRequire": 1 }

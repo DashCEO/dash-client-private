@@ -89,6 +89,39 @@ public final class LanTerrainChecks {
         check(LanTerrain.readLight(wire) == null && LanTerrain.readLight(wire).isEmpty()
                 && LanTerrain.readLight(wire).get(0, 0, 0) == 15
                 && LanTerrain.readLight(wire).get(1, 2, 3) == 11 && !wire.hasRemaining(), "light layers");
+        for (int dim = 0; dim < 3; dim++) {
+            int full = dim == 0 ? 24 : 16, floor = dim == 0 ? -4 : 0;
+            var normal = LanPose.Layout.fit(dim, floor, full, 60);
+            check(normal.displayY(1032.75) == 1032.75 && normal.covers(floor, full, 60), "unmodified vanilla Y");
+            for (int min : new int[]{-100, -8, -4, 0, 4, 8}) {
+                for (int height : new int[]{8, 16, 24, 32, 64}) {
+                    for (int sectionY = min; sectionY < min + height; sectionY++) {
+                        var fit = LanPose.Layout.fit(dim, min, height, sectionY);
+                        double y = fit.displayY(sectionY * 16 + .25);
+                        check(fit.covers(min, height, sectionY) && fit.sections() == full
+                                && y >= floor * 16 && y < (floor + full) * 16, "position outside view");
+                        check(y == (sectionY - fit.sourceMin() + floor) * 16 + .25, "offset drift");
+                    }
+                }
+            }
+        }
+        var oldWorld = LanPose.Layout.fit(0, 0, 16, 5);
+        check(oldWorld.displayY(82.5) == 82.5, "short overworld Y must be preserved");
+        wire.clear();
+        codec.writeSections(wire, Arrays.copyOf(column, 16), oldWorld.sourceMin(), oldWorld.sections());
+        wire.flip();
+        palette.clear();
+        palette.add(Blocks.AIR.defaultBlockState());
+        containers.clear();
+        check(wire.get() == 24, "padded section count");
+        for (int n = -4; n < 20; n++) {
+            var copy = LanTerrain.readSection(factory, registry, wire, palette, new BlockPos(0, n * 16, 0), containers);
+            check(copy.getBlockState(2, 9, 4).is(n >= 0 && n < 16 ? Blocks.CHEST : Blocks.AIR), "incorrect padding");
+        }
+        check(!wire.hasRemaining() && containers.size() == 16, "short world column length");
+        check(MirrorLink.isReset(new byte[]{44,1}) && !MirrorLink.isReset(new byte[]{44,1,0})
+                && !MirrorLink.isReset(new byte[]{44,0}), "invalid scene control frame");
+        System.out.println("PASS LAN projection: 3 layouts, custom heights, section padding, exact reset marker");
         for (byte[] bad : new byte[][] {{0, 0}, {16, 1}, {0, 1, 42, 42}, {16, 0, 0, 0, 0}}) {
             try {
                 LanTerrain.readSection(factory, registry, ByteBuffer.wrap(bad), palette, BlockPos.ZERO, containers);

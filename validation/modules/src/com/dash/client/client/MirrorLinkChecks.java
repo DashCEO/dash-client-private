@@ -55,6 +55,22 @@ public final class MirrorLinkChecks {
                 require(host.invite() == null, "single use");
                 require(host.send(new byte[]{41, 1, 2}), "scene frame");
                 await(() -> Arrays.equals(scene.poll(), new byte[]{41, 1, 2}), "received scene");
+                require(!scene.resetScene() && !scene.sendTerrain(new byte[]{42}), "only host can publish");
+                for (int i = 0; i < 3; i++) require(host.sendTerrain(new byte[]{42,0}), "old world column");
+                require(host.resetScene() && host.send(new byte[]{41,7}) && host.sendTerrain(new byte[]{42,7}),
+                        "world reset, pose, column order");
+                await(() -> MirrorLink.isReset(scene.poll()), "missing world boundary");
+                for (byte kind : new byte[]{41,42}) {
+                    var received = new byte[1][];
+                    await(() -> (received[0] = scene.poll()) != null, "missing post-reset frame");
+                    require(Arrays.equals(received[0], new byte[]{kind,7}), "stale data after world change");
+                }
+                byte[] terrain = new byte[MirrorLink.MAX_FRAME];
+                boolean saturated = false;
+                for (int i = 0; i < 128; i++) if (!host.sendTerrain(terrain)) { saturated = true; break; }
+                require(saturated && host.send(new byte[]{41}) && host.send(new byte[]{43}),
+                        "terrain must leave two slots free for pose and hotbar");
+                System.out.println("PASS LAN reset order and reserved slots under terrain backpressure");
             }
         }
         for (byte[] wrongBind : List.of(new byte[4], new byte[]{(byte)192, 0, 2, 1})) {

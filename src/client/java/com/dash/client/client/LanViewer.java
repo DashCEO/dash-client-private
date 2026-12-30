@@ -105,6 +105,13 @@ abstract class LanViewer extends Screen {
         reset();
     }
 
+    void resetScene() {
+        visible = shown = false;
+        serial = 0;
+        statusAt = 0;
+        resetLocal();
+    }
+
     void neutral(MirrorLink link) {
         if (serial > 0 && fresh()) link.sendInput(MirrorControls.encode(serial, 0, 0, 0, 0));
     }

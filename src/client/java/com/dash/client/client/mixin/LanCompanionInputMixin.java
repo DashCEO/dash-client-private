@@ -5,6 +5,8 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.KeyboardHandler;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.player.KeyboardInput;
@@ -36,6 +38,15 @@ abstract class LanCompanionMovementMixin {
             require = 1, allow = 1)
     private Input companion$movement(Input input) {
         return LanCompanion.movement(input);
+    }
+}
+
+@Mixin(KeyboardHandler.class)
+abstract class LanCompanionKeyboardMixin {
+    @Inject(method = "keyPress", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
+            target = "Lcom/mojang/blaze3d/platform/FramerateLimitTracker;onInputReceived()V"), cancellable = true)
+    private void companion$handoff(long window, int action, KeyEvent event, CallbackInfo ci) {
+        if (LanCompanion.hostKey(Minecraft.getInstance(), event.key(), action)) ci.cancel();
     }
 }
 

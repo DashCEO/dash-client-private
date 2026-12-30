@@ -36,11 +36,26 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.dimension.LevelStem;
+import net.minecraft.world.level.Level;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.Connection;
+import net.minecraft.server.network.ServerConfigurationPacketListenerImpl;
+import dashmodulesmoke.mixin.KeyboardInvoker;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
 /** Two distinct retail installations, local flat world and loopback pairing only. */
 public final class MultiSmoke implements ClientModInitializer {
     private static final boolean REVERSE = Boolean.getBoolean("dash.scene.reverse");
+    private static final String TRAVEL = System.getProperty("dash.scene.travel", "full");
+    private static final boolean CUSTOM = TRAVEL.equals("full") || TRAVEL.equals("custom") || TRAVEL.equals("late");
+    private static final boolean RECONFIG = TRAVEL.equals("full") || TRAVEL.equals("reconfig");
+    private static final boolean LATE = TRAVEL.equals("late");
+    private static final Identifier ARENA = Identifier.fromNamespaceAndPath("qa", "arena");
     @Override public void onInitializeClient() {
         String role = System.getProperty("dash.scene.role");
         Test test = switch (role) {
@@ -57,6 +72,95 @@ public final class MultiSmoke implements ClientModInitializer {
         long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
         int stage, ticks;
         boolean finished;
+        private int travel, stable;
+        private boolean grantedForHop;
+        private net.minecraft.client.multiplayer.ClientLevel previous;
+        boolean arrived(Minecraft mc, boolean hasControl, boolean rendered) throws Exception {
+            if (travel == 0) {
+                if (!mc.level.getBlockState(Server.MARKER).is(Blocks.EMERALD_BLOCK)) return false;
+                previous = mc.level;
+                if (TRAVEL.equals("full")) {
+                    if (!ready("hold-before-hop")) signal("hold-before-hop");
+                    if (!hasControl) return false;
+                    mc.screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_LEFT_SHIFT, 0, GLFW.GLFW_MOD_SHIFT));
+                    travel = 1;
+                    return false;
+                }
+                signal("travel-start");
+                travel = CUSTOM && !LATE ? 1 : 3;
+            }
+            if (travel == 1) {
+                if (!rendered || !mc.level.getBlockState(Server.MARKER).is(Blocks.REDSTONE_BLOCK)
+                        || !SceneDisplayChecks.Hotbar.ready(mc.player) || ++stable < 30) return false;
+                check(!hasControl && !mc.player.isCrouching(), "old controls retained in new world");
+                mc.screen.keyReleased(new KeyEvent(GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0));
+                check(previous != mc.level, "stale hub scene in custom world");
+                check(mc.level.getBlockState(Server.MARKER.east()).isAir(), "stale hub terrain");
+                check(mc.level.getEntitiesOfClass(net.minecraft.world.entity.decoration.ArmorStand.class,
+                        mc.player.getBoundingBox().inflate(10)).isEmpty(), "stale hub actor");
+                pass("custom arena terrain, no stale player or blocks, hotbar refreshed");
+                photo(mc, "custom-arena");
+                previous = mc.level;
+                signal("arena-seen");
+                travel = 2;
+                stable = 0;
+            }
+            if (travel == 2) {
+                if (!rendered || !mc.level.getBlockState(Server.MARKER).is(Blocks.EMERALD_BLOCK)
+                        || !SceneDisplayChecks.Hotbar.ready(mc.player) || ++stable < 15) return false;
+                check(previous != mc.level, "stale scene after returning to hub");
+                previous = mc.level;
+                pass("back to hub without new code");
+                signal("hub-seen");
+                travel = 3;
+                stable = 0;
+            }
+            if (RECONFIG) {
+                if (!rendered || !mc.level.getBlockState(Server.MARKER.above()).is(Blocks.LAPIS_BLOCK)
+                        || !SceneDisplayChecks.Hotbar.ready(mc.player) || ++stable < 20) return false;
+                check(previous != mc.level, "old level retained after reconfigure");
+                pass("new play session rendered on existing LAN link");
+                photo(mc, "after-reconfigure");
+            }
+            check(!hasControl, "no automatic control after travelling");
+            return true;
+        }
+        void beforeHop(Minecraft mc, boolean granted) throws Exception {
+            if (!TRAVEL.equals("full") || !ready("hold-before-hop") || ready("travel-start")) return;
+            if (!grantedForHop) {
+                check(!granted, "must be read-only until first F8");
+                key(mc, GLFW.GLFW_KEY_F8);
+                grantedForHop = true;
+            } else if (granted && mc.player.isShiftKeyDown()) {
+                pass("remote Shift held on host during transition");
+                signal("travel-start");
+            }
+        }
+        boolean readyForControl(Minecraft mc) {
+            if (mc.screen != null || mc.getOverlay() != null || mc.level == null || mc.player == null) return false;
+            return mc.player.onGround() && mc.level.getBlockState(Server.MARKER).is(Blocks.EMERALD_BLOCK);
+        }
+        static void key(Minecraft mc, int code) {
+            var keyboard = (KeyboardInvoker)(Object)mc.keyboardHandler;
+            var event = new KeyEvent(code, 0, 0);
+            keyboard.localKey(mc.getWindow().handle(), GLFW.GLFW_PRESS, event);
+            keyboard.localKey(mc.getWindow().handle(), GLFW.GLFW_REPEAT, event);
+            keyboard.localKey(mc.getWindow().handle(), GLFW.GLFW_RELEASE, event);
+        }
+        static void f8(Minecraft mc, java.util.function.BooleanSupplier granted) {
+            check(!granted.getAsBoolean(), "unexpected automatic handoff");
+            mc.options.toggleSprint().set(true);
+            if (!mc.options.keySprint.isDown()) mc.options.keySprint.setDown(true);
+            mc.options.keySprint.setDown(false);
+            check(mc.options.keySprint.isDown(), "fixture must retain toggle sprint");
+            key(mc, GLFW.GLFW_KEY_F8);
+            check(granted.getAsBoolean(), "short F8 press with toggled sprint");
+            key(mc, GLFW.GLFW_KEY_F8);
+            check(!granted.getAsBoolean(), "F8 reclaim");
+            key(mc, GLFW.GLFW_KEY_F8);
+            check(granted.getAsBoolean(), "F8 second grant");
+            pass("real keyboard callback: short F8 press, repeat ignored, revoke, regrant with sprint latched");
+        }
         boolean ready(String name) { return Files.isRegularFile(pair.resolve(name)); }
         void signal(String name) throws Exception { write(name, "OK"); }
         void write(String name, String data) throws Exception {
@@ -124,13 +228,25 @@ public final class MultiSmoke implements ClientModInitializer {
 
     private static final class Server extends Test {
         private static final BlockPos MARKER = new BlockPos(-11, -59, 6);
+        private int hop;
+        private long returnAt;
+        private Connection guest;
+        private static WorldDimensions dimensions(net.minecraft.core.HolderLookup.Provider registries) {
+            var flat = WorldPresets.createFlatWorldDimensions(registries);
+            if (!CUSTOM) return flat;
+            var map = new java.util.LinkedHashMap<>(flat.dimensions());
+            var main = map.get(LevelStem.OVERWORLD);
+            map.put(ResourceKey.create(Registries.LEVEL_STEM, ARENA),
+                    new LevelStem(main.type(), new FlatLevelSource(((FlatLevelSource) main.generator()).settings())));
+            return new WorldDimensions(map);
+        }
         @Override void step(Minecraft mc) throws Exception {
             if (stage == 1) {
                 var rules = new GameRules(FeatureFlags.DEFAULT_FLAGS);
                 rules.set(GameRules.SPAWN_MOBS, false, null);
                 mc.createWorldOpenFlows().createFreshLevel("local-only", new LevelSettings("Loopback",
                         GameType.CREATIVE, false, Difficulty.PEACEFUL, true, rules, WorldDataConfiguration.DEFAULT),
-                        new WorldOptions(1810L, false, false), WorldPresets::createFlatWorldDimensions, mc.screen);
+                        new WorldOptions(1810L, false, false), Server::dimensions, mc.screen);
                 next();
                 return;
             }
@@ -155,14 +271,15 @@ public final class MultiSmoke implements ClientModInitializer {
                 server.submit(() -> {
                     var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
                     check(player != null, "real guest not found");
-                    player.teleportTo(server.overworld(), -10.5, -60, .5, java.util.Set.of(), 0, 0, false);
+                    var start = LATE ? server.getLevel(ResourceKey.create(Registries.DIMENSION, ARENA)) : server.overworld();
+                    player.teleportTo(start, -10.5, -60, .5, java.util.Set.of(), 0, 0, false);
                     SceneDisplayChecks.Hotbar.seed(player);
                     var stand = new net.minecraft.world.entity.decoration.ArmorStand(
-                            server.overworld(), player.getX(), player.getY(), player.getZ() + 2.5);
+                            start, player.getX(), player.getY(), player.getZ() + 2.5);
                     stand.setNoGravity(true);
-                    server.overworld().addFreshEntity(stand);
+                    start.addFreshEntity(stand);
                     for (int i=-2; i<=2; i++) for (int j=-1; j<=2; j++)
-                        server.overworld().setBlockAndUpdate(MARKER.offset(i,j,0),
+                        start.setBlockAndUpdate(MARKER.offset(i,j,0),
                                 (i == 0 ? Blocks.GOLD_BLOCK : Blocks.DIAMOND_BLOCK).defaultBlockState());
                     return true;
                 }).get(10, TimeUnit.SECONDS);
@@ -171,10 +288,60 @@ public final class MultiSmoke implements ClientModInitializer {
                 next();
             } else if (stage == 4 && ready("seen")) {
                 server.submit(() -> {
-                    server.overworld().setBlockAndUpdate(MARKER, Blocks.EMERALD_BLOCK.defaultBlockState());
+                    var start = LATE ? server.getLevel(ResourceKey.create(Registries.DIMENSION, ARENA)) : server.overworld();
+                    start.setBlockAndUpdate(MARKER, Blocks.EMERALD_BLOCK.defaultBlockState());
                     return true;
                 }).get(10, TimeUnit.SECONDS);
                 next();
+            } else if (stage == 5 && hop == 0 && ready("travel-start") && CUSTOM && !LATE) {
+                server.submit(() -> {
+                    var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
+                    var world = server.getLevel(ResourceKey.create(Registries.DIMENSION, ARENA));
+                    check(world != null, "missing custom server dimension");
+                    player.teleportTo(world, -10.5, -60, .5, java.util.Set.of(), 0, 0, false);
+                    world.setBlockAndUpdate(MARKER, Blocks.REDSTONE_BLOCK.defaultBlockState());
+                    for (int side : new int[]{-3, 3}) for (int height = -1; height < 3; height++)
+                        world.setBlockAndUpdate(MARKER.offset(side,height,0), Blocks.REDSTONE_BLOCK.defaultBlockState());
+                    return true;
+                }).get(10, TimeUnit.SECONDS);
+                pass("hub to custom arena, same coordinates and overworld type");
+                hop = 1;
+            } else if (stage == 5 && hop == 1 && ready("arena-seen")) {
+                server.submit(() -> {
+                    var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
+                    player.teleportTo(server.overworld(), -10.5, -60, .5, java.util.Set.of(), 0, 0, false);
+                    return true;
+                }).get(10, TimeUnit.SECONDS);
+                hop = 2;
+            } else if (stage == 5 && hop < 3 && RECONFIG && ready(CUSTOM ? "hub-seen" : "travel-start")) {
+                guest = server.submit(() -> {
+                    var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
+                    var connection = server.getConnection().getConnections().stream()
+                            .filter(c -> c.getPacketListener() == player.connection).findFirst().orElseThrow();
+                    player.connection.switchToConfig();
+                    return connection;
+                }).get(10, TimeUnit.SECONDS);
+                pass("started vanilla reconfiguration");
+                hop = 3;
+            } else if (stage == 5 && hop == 3 && guest.getPacketListener() instanceof ServerConfigurationPacketListenerImpl config) {
+                if (Boolean.getBoolean("dash.scene.slow")) {
+                    if (returnAt == 0) returnAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+                    if (System.nanoTime() < returnAt) return;
+                    pass("12 seconds without a player during reconfiguration");
+                }
+                server.submit(() -> { config.returnToWorld(); return true; }).get(10, TimeUnit.SECONDS);
+                hop = 4;
+            } else if (stage == 5 && hop == 4 && server.getPlayerCount() == 2) {
+                server.submit(() -> {
+                    var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
+                    check(guest.getPacketListener() == player.connection, "reconfiguration must retain TCP connection");
+                    player.teleportTo(server.overworld(), -10.5, -60, .5, java.util.Set.of(), 0, 0, false);
+                    SceneDisplayChecks.Hotbar.seed(player);
+                    server.overworld().setBlockAndUpdate(MARKER.above(), Blocks.LAPIS_BLOCK.defaultBlockState());
+                    return true;
+                }).get(10, TimeUnit.SECONDS);
+                pass("new play listener, identical server connection");
+                hop = 5;
             } else if (stage == 5 && ready("left") && ready("host-still-here")) {
                 server.submit(() -> {
                     var player = server.getPlayerList().getPlayerByName("LocalSceneQA");
@@ -225,7 +392,13 @@ public final class MultiSmoke implements ClientModInitializer {
                 next();
                 return;
             }
-            check(mc.getConnection() == original && original.getConnection().isConnected(), "lost original TCP login");
+            check(original.getConnection().isConnected(), "lost original TCP login");
+            if (stage == 8 && RECONFIG && mc.getConnection() == null) {
+                check(MirrorSession.hosting() && !MirrorSession.granted(), "lost pairing during reconfiguration");
+                return;
+            }
+            check(mc.getConnection() != null && mc.getConnection().getConnection() == original.getConnection(),
+                    "different server connection");
             if (stage == 3 && !opened) {
                 check(ticks < 80, "the /dashmirror screen did not open");
                 if (!(mc.screen instanceof MirrorHostScreen panel)) return;
@@ -246,6 +419,7 @@ public final class MultiSmoke implements ClientModInitializer {
                 pass("PC 1 /dashmirror, 3D button, loopback selection");
             }
             check(stage >= 10 || MirrorSession.hosting(), "host stopped " + MirrorSession.failure());
+            if (stage == 8) beforeHop(mc, MirrorSession.granted());
             if (stage == 3 && MirrorSession.invitation() != null) {
                 write("invite", MirrorSession.invitation());
                 mc.screen.onClose();
@@ -297,10 +471,11 @@ public final class MultiSmoke implements ClientModInitializer {
                 pass("PC 1 Night Vision effect applied and cleared by client ticks, Watermark toggled and restored");
                 signal("resumed");
                 next();
-            } else if (stage == 8 && ready("updated")) {
+            } else if (stage == 8 && ready("updated") && readyForControl(mc)) {
+                if (RECONFIG) check(mc.getConnection() != original, "play listener did not change");
                 x = mc.player.getX(); y = mc.player.getY(); z = mc.player.getZ();
                 photo(mc, "host-3d");
-                MirrorSession.toggleControl(mc);
+                f8(mc, MirrorSession::granted);
                 check(MirrorSession.granted(), "F8 handoff failed");
                 next();
             } else if (stage == 9) {
@@ -317,6 +492,11 @@ public final class MultiSmoke implements ClientModInitializer {
             } else if (stage == 10) {
                 mc.options.keyLeft.setDown(false);
                 check(!MirrorSession.granted(), "host keyboard should reclaim control");
+                if (LATE) {
+                    key(mc, GLFW.GLFW_KEY_F9);
+                    check(!MirrorSession.hosting() && !MirrorSession.granted(), "F9 did not stop the host");
+                    pass("F9 ends sharing while keeping the player connected");
+                }
                 signal("reclaimed");
                 next();
             } else if (stage == 11 && ready("left") && !MirrorSession.hosting()) {
@@ -383,8 +563,18 @@ public final class MultiSmoke implements ClientModInitializer {
                 return;
             }
             check(mc.screen instanceof LanCompanionViewer, "lost companion screen");
-            if (mc.level == null || mc.player == null) return;
             var view = (LanCompanionViewer) mc.screen;
+            if (LATE && stage == 5 && ready("sent")) {
+                if (view.reason == null) return;
+                check(!view.hasControl() && mc.level == null && mc.getConnection() == null, "F9 viewer cleanup");
+                view.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE, 0, 0));
+                signal("left");
+                pass("PC 2 released the scene after host F9");
+                next();
+                return;
+            }
+            check(view.reason == null, "companion view failed");
+            if (mc.level == null || mc.player == null) return;
             check(mc.getConnection() != null && !mc.getConnection().getConnection().isConnected(), "unexpected TCP connection on viewer");
             if (stage == 2 && mc.level.getBlockState(Server.MARKER).is(Blocks.GOLD_BLOCK)
                     && SceneDisplayChecks.Hotbar.ready(mc.player) && ++seenTicks > 45) {
@@ -396,9 +586,10 @@ public final class MultiSmoke implements ClientModInitializer {
                 pass("standalone PC 2 rendered native scene and sanitized inventory, local F5");
                 signal("seen");
                 next();
-            } else if (stage == 3 && ready("resumed") && mc.level.getBlockState(Server.MARKER).is(Blocks.EMERALD_BLOCK)
-                    && SceneDisplayChecks.Hotbar.ready(mc.player) && ++seenTicks > 60) {
-                check(world == mc.level && !view.hasControl(), "session changed while menu was open");
+            } else if (stage == 3 && ready("resumed") && SceneDisplayChecks.Hotbar.ready(mc.player) && ++seenTicks > 60) {
+                if (!ready("travel-start") && !ready("hold-before-hop"))
+                    check(world == mc.level && !view.hasControl(), "session changed while menu was open");
+                if (!arrived(mc, view.hasControl(), view.hasVideo())) return;
                 x = mc.player.getX(); z = mc.player.getZ();
                 pass("same scene and HUD after host closed ClickGUI");
                 signal("updated");
@@ -424,7 +615,7 @@ public final class MultiSmoke implements ClientModInitializer {
                     pass("replicated movement and server-selected hotbar are visible on PC 2");
                     signal("sent");
                 }
-                if (ready("reclaimed") && !view.hasControl()) {
+                if (!LATE && ready("reclaimed") && !view.hasControl()) {
                     view.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE, 0, 0));
                     signal("left");
                     next();
@@ -467,6 +658,7 @@ public final class MultiSmoke implements ClientModInitializer {
                         && connection.getRemoteAddress() instanceof InetSocketAddress remote && remote.getAddress().isLoopbackAddress()
                         && mc.getCurrentServer().ip.equals(address), "must be a real multiplayer connection to loopback");
                 var p = mc.player;
+                if (stage == 6) beforeHop(mc, LanCompanion.granted());
                 if (stage == 4 && p.onGround() && ready("marker") && Math.abs(p.getX()+10.5) < .2) {
                     check(!LanCompanion.granted(), "view only by default");
                     x = p.getX(); y = p.getY(); z = p.getZ();
@@ -475,8 +667,9 @@ public final class MultiSmoke implements ClientModInitializer {
                 } else if (stage == 5 && ready("seen")) {
                     photo(mc, "host-3d");
                     next();
-                } else if (stage == 6 && ready("updated")) {
-                    LanCompanion.toggleControl(mc);
+                } else if (stage == 6 && ready("updated") && readyForControl(mc)) {
+                    x = p.getX(); y = p.getY(); z = p.getZ();
+                    f8(mc, LanCompanion::granted);
                     check(LanCompanion.granted(), "F8 handoff");
                     next();
                 } else if (stage == 7) {
@@ -567,7 +760,8 @@ public final class MultiSmoke implements ClientModInitializer {
                 photo(mc, "viewer-3d");
                 pass("native ClientLevel with gold marker and no server login");
                 checkingDisplay = true;
-            } else if (stage == 4 && mc.level.getBlockState(marker).is(Blocks.EMERALD_BLOCK)) {
+            } else if (stage == 4 && arrived(mc, view.hasControl(), view.hasVideo())) {
+                display.afterTravel(mc);
                 x = mc.player.getX(); z = mc.player.getZ();
                 pass("changed block updated in native ClientLevel");
                 signal("updated");

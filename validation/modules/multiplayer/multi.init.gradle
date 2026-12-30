@@ -7,7 +7,7 @@ allprojects { p ->
         def checks = p.sourceSets.create("multiChecks")
         checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src"), p.file("validation/modules/scene/src")])
         checks.java.include("com/dash/client/client/MultiSmoke.java", "com/dash/client/client/SceneDisplayChecks.java",
-                "dashmodulesmoke/mixin/ActiveWindowMixin.java")
+                "dashmodulesmoke/mixin/ActiveWindowMixin.java", "dashmodulesmoke/mixin/KeyboardInvoker.java")
         checks.resources.setSrcDirs([new File(suite, "resources")])
         checks.compileClasspath += client.compileClasspath + client.output
         p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }

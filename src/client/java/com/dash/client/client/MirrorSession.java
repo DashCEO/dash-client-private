@@ -2,7 +2,6 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.nio.ByteBuffer;
@@ -25,14 +24,13 @@ public final class MirrorSession {
     private final MirrorLink link;
     private final MirrorVideo video = new MirrorVideo();
     private final MirrorControls controls = new MirrorControls();
-    private final ClientPacketListener owner;
+    private final LanPublisher.Login login;
     private final MirrorViewer viewer;
     private LanScene scene;
-    private boolean wasConnected, f8;
     private LanPublisher publisher;
     private MirrorSession(MirrorLink link, ClientPacketListener owner, MirrorViewer viewer) {
         this.link = link;
-        this.owner = owner;
+        this.login = owner == null ? null : new LanPublisher.Login(owner);
         this.viewer = viewer;
     }
 
@@ -49,9 +47,9 @@ public final class MirrorSession {
             }
             if (live != null) live.tick(mc);
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((connection, mc) -> {
-            if (live != null && live.owner == connection) stop();
-        });
+        ClientPlayConnectionEvents.DISCONNECT.register((connection, mc) -> mc.execute(() -> {
+            if (hosting() && live.login.owns(connection) && !connection.getConnection().isConnected()) stop();
+        }));
         ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> stop());
     }
 
@@ -87,7 +85,7 @@ public final class MirrorSession {
         mc.setScreen(view);
     }
 
-    static boolean hosting() { return live != null && live.owner != null; }
+    static boolean hosting() { return live != null && live.login != null; }
     static boolean viewingScene() { return live != null && live.scene != null; }
     static boolean localView(Minecraft mc) {
         return viewingScene() && mc.screen == live.viewer && live.scene.fresh();
@@ -125,7 +123,7 @@ public final class MirrorSession {
             viewer.disconnected(reason);
             if (mc.screen != viewer && !SaveMode.isPaused()) mc.setScreen(viewer);
         }
-        else if (owner != null && mc.player != null)
+        else if (login != null && mc.player != null)
             mc.gui.setOverlayMessage(Component.literal("Double Session · " + message(reason)), false);
     }
 
@@ -144,7 +142,7 @@ public final class MirrorSession {
 
     private boolean inGame(Minecraft mc) {
         return mc.screen == null && mc.getOverlay() == null && !mc.isPaused() && mc.player != null
-                && mc.player.isAlive() && owner == mc.getConnection() && !SaveMode.isPaused();
+                && mc.player.isAlive() && login != null && login.live(mc) && !SaveMode.isPaused();
     }
 
     public static void capture() {
@@ -159,7 +157,7 @@ public final class MirrorSession {
     private void tick(Minecraft mc) {
         String error = link.failure() != null ? link.failure() : video.failure();
         if (error != null || SaveMode.isPaused()) { fail(mc, error == null ? "PAUSED" : error); return; }
-        if (owner == null) {
+        if (login == null) {
             if (mc.screen != viewer) {
                 if (scene == null || !viewer.inSettings()) { stop(); return; }
                 // Child settings pages may dismiss directly to the game.
@@ -190,31 +188,28 @@ public final class MirrorSession {
             viewer.transmit(link);
             return;
         }
-        if (mc.getConnection() != owner || !eligible(mc)) { fail(mc, "SERVER"); return; }
-        if (mc.isWindowActive() && InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F9)) {
-            stop();
+        long now = System.nanoTime();
+        var phase = login.phase(mc, now);
+        if (phase == LanPublisher.Phase.ENDED || (!mc.hasSingleplayerServer() && DoubleSession.blocked())) {
+            fail(mc, "SERVER");
             return;
         }
+        if (phase == LanPublisher.Phase.LOADING) {
+            controls.grant(false, now);
+            if (publisher != null) publisher.suspend();
+            return;
+        }
+        if (!eligible(mc)) { fail(mc, "SERVER"); return; }
         if (!link.connected()) return;
-        long now = System.nanoTime();
         long sent = video.lastSent();
         boolean visible = inGame(mc) && (publisher != null || sent != 0 && now - sent < 500_000_000L);
-        boolean pressed = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F8);
-        if (!wasConnected) {
-            wasConnected = true;
-            f8 = pressed;
-        }
-        if (publisher != null && publisher.changeLevel(mc)) {
-            controls.grant(false, now);
-            f8 = pressed;
-        }
         if (!visible || !mc.isWindowActive() || LanPublisher.localInput(mc)) controls.grant(false, now);
-        else if (pressed && !f8) toggleControl(mc);
-        f8 = pressed;
         if (publisher != null) {
             try {
+                if (publisher.changeLevel(mc)) controls.grant(false, now);
                 publisher.publish(mc, link, controls, now, visible);
             } catch (RuntimeException failure) {
+                LanPublisher.reportFailure(failure);
                 fail(mc, "SCENE");
             }
             return;
@@ -227,9 +222,23 @@ public final class MirrorSession {
                 .put((byte)player.getFoodData().getFoodLevel()).array());
     }
 
+    // A press and a release can both happen between client ticks. Only the host can grant control.
+    public static boolean hostKey(Minecraft mc, int key, int action) {
+        if (!hosting() || !mc.isWindowActive() || action == GLFW.GLFW_RELEASE) return false;
+        if (key == GLFW.GLFW_KEY_F9) {
+            if (action == GLFW.GLFW_PRESS) stop();
+            return true;
+        }
+        if (key != GLFW.GLFW_KEY_F8 || !connected() || mc.screen != null) return false;
+        if (action == GLFW.GLFW_PRESS) toggleControl(mc);
+        return true;
+    }
+
     static void toggleControl(Minecraft mc) {
-        if (hosting() && connected() && live.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc))
-            live.controls.grant(!live.controls.granted(), System.nanoTime());
+        if (!hosting()) return;
+        if (granted()) live.controls.grant(false, System.nanoTime());
+        else if (connected() && eligible(mc) && live.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc))
+            live.controls.grant(true, System.nanoTime());
     }
 
     public static void localMouseMoved() {

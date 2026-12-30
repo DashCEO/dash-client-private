@@ -60,6 +60,7 @@ final class LanScene implements AutoCloseable {
     private long lastPose, lastHud;
     private long nextHudRequest;
     private int lastSlot = -1, lastItem = -1;
+    private boolean reopen;
 
     // Populate render registries from the client's own vanilla resources, as for a new local world.
     private static RegistryAccess.Frozen loadRegistries() {
@@ -160,7 +161,7 @@ final class LanScene implements AutoCloseable {
         // after a live pose, retrying if the request was lost or the host was still loading.
         long now = System.nanoTime();
         if (fresh() && lastHud == 0 && (nextHudRequest == 0 || now - nextHudRequest >= 0)) {
-            if (link.sendInput(LanHud.request())) nextHudRequest = now + 1_000_000_000L;
+            if (LanPublisher.requestSnapshot(link)) nextHudRequest = now + 1_000_000_000L;
         }
         if (mc.screen == screen) screen.transmit(link);
         else screen.neutral(link);
@@ -168,19 +169,28 @@ final class LanScene implements AutoCloseable {
 
     private void receive(byte[] frame, LanViewer screen) throws IOException {
         if (world != null && (mc.level != world || mc.getConnection() != view)) throw new IOException("BUSY");
-        if (frame[0] == LanHud.KIND && world != null && mc.player != null) {
+        if (MirrorLink.isReset(frame)) {
+            screen.resetScene();
+            lastPose = lastHud = nextHudRequest = 0;
+            reopen = true;
+            return;
+        }
+        if (!reopen && frame[0] == LanHud.KIND && world != null && mc.player != null) {
             LanHud.apply(mc.player, frame);
             lastHud = System.nanoTime();
             return;
         }
-        if (frame[0] == 42 && world != null) {
+        if (!reopen && frame[0] == 42 && world != null) {
             terrain.receive(world, frame);
             return;
         }
         LanPose p = LanPose.decode(frame);
         screen.status(p);
         if (!p.visible()) { lastPose = 0; return; }
-        if (world == null || !world.dimension().equals(p.world())) open(p);
+        if (reopen || world == null || !world.dimension().equals(p.world())) {
+            open(p);
+            reopen = false;
+        }
         lastPose = System.nanoTime();
         var player = mc.player;
         move(player, p.x(), p.y(), p.z(), p.yaw(), p.pitch());

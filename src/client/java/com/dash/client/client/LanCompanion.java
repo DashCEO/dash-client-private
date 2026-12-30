@@ -1,7 +1,6 @@
 package com.dash.client.client;
 
 import com.google.common.net.HostAndPort;
-import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.util.Locale;
@@ -37,9 +36,8 @@ public final class LanCompanion implements ClientModInitializer {
     private MirrorLink link;
     private String server;
     private long deadline;
-    private ClientPacketListener owner;
+    private LanPublisher.Login login;
     private final LanPublisher publisher = new LanPublisher();
-    private boolean f8;
 
     @Override public void onInitializeClient() {
         ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
@@ -57,18 +55,19 @@ public final class LanCompanion implements ClientModInitializer {
         ClientPlayConnectionEvents.INIT.register((handler, mc) -> {
             LanCompanion pair = active;
             if (pair == null) return;
-            if (pair.owner != null || !paired() || !pair.matches(handler)) {
+            if (!paired() || !pair.matches(handler) || pair.login != null && !pair.login.matches(handler)) {
                 fail(mc, "SERVER");
                 return;
             }
-            pair.owner = handler;
+            if (pair.login == null) pair.login = new LanPublisher.Login(handler);
             ClientPlayNetworking.registerReceiver(Policy.TYPE, (policy, context) -> {
-                if (!policy.allowed && active == pair && pair.owner == handler) fail(mc, "DENIED");
+                if (!policy.allowed && active == pair && pair.login.owns(handler)) fail(mc, "DENIED");
             });
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
-            if (active != null && active.owner == handler) stop();
-        });
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> mc.execute(() -> {
+            if (active != null && active.login != null && active.login.owns(handler)
+                    && !handler.getConnection().isConnected()) stop();
+        }));
         ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
             if (mc.screen instanceof LanCompanionViewer viewer) viewer.endView();
             stop();
@@ -79,6 +78,7 @@ public final class LanCompanion implements ClientModInitializer {
                 active.tick(mc);
             } catch (RuntimeException failure) {
                 // A failed optional snapshot must never disconnect a player from their world.
+                LanPublisher.reportFailure(failure);
                 fail(mc, "SCENE");
             }
         });
@@ -161,40 +161,48 @@ public final class LanCompanion implements ClientModInitializer {
 
     private boolean inGame(Minecraft mc) {
         return mc.screen == null && mc.getOverlay() == null && !mc.isPaused() && mc.player != null
-                && mc.level != null && mc.player.isAlive() && owner != null && owner == mc.getConnection();
+                && mc.level != null && mc.player.isAlive() && login != null && login.live(mc);
     }
 
     private void tick(Minecraft mc) {
         String failure = link.failure();
         if (failure != null) { fail(mc, failure); return; }
         long now = System.nanoTime();
-        if (mc.isWindowActive() && InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F9)) {
-            fail(mc, "STOP");
-            return;
-        }
-        if (owner == null || mc.player == null || mc.level == null) {
+        if (login == null) {
             if (now - deadline >= 0) fail(mc, "EXPIRED");
             return;
         }
-        if (owner != mc.getConnection() || !owner.getConnection().isConnected() || !paired()) {
+        var phase = login.phase(mc, now);
+        if (phase == LanPublisher.Phase.ENDED || !paired()) {
             fail(mc, "SERVER");
             return;
         }
-        boolean visible = inGame(mc);
-        boolean pressed = InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_F8);
-        if (publisher.changeLevel(mc)) {
+        if (phase == LanPublisher.Phase.LOADING) {
             controls.grant(false, now);
-            f8 = pressed;
+            publisher.suspend();
+            return;
         }
-        if (!visible || !mc.isWindowActive() || LanPublisher.localInput(mc)) controls.grant(false, now);
-        else if (pressed && !f8) toggleControl(mc);
-        f8 = pressed;
+        boolean visible = inGame(mc);
+        if (publisher.changeLevel(mc) || !visible || !mc.isWindowActive() || LanPublisher.localInput(mc))
+            controls.grant(false, now);
         publisher.publish(mc, link, controls, now, visible);
     }
 
+    public static boolean hostKey(Minecraft mc, int key, int action) {
+        if (active == null || !mc.isWindowActive() || action == GLFW.GLFW_RELEASE) return false;
+        if (key == GLFW.GLFW_KEY_F9) {
+            if (action == GLFW.GLFW_PRESS) fail(mc, "STOP");
+            return true;
+        }
+        if (key != GLFW.GLFW_KEY_F8 || !paired() || mc.screen != null) return false;
+        if (action == GLFW.GLFW_PRESS) toggleControl(mc);
+        return true;
+    }
+
     static void toggleControl(Minecraft mc) {
-        if (paired() && active.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc))
-            active.controls.grant(!active.controls.granted(), System.nanoTime());
+        if (granted()) active.controls.grant(false, System.nanoTime());
+        else if (paired() && active.inGame(mc) && mc.isWindowActive() && !LanPublisher.localInput(mc))
+            active.controls.grant(true, System.nanoTime());
     }
 
     public static void localMouseMoved() {

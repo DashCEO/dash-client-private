@@ -99,9 +99,9 @@ final class MirrorHostScreen extends Screen {
         g.drawCenteredString(font, title, width / 2, top + 3, 0xFFFFFFFF);
         g.fill(left, top + 17, left + w, top + 18, DashAppearance.menuAccent() | 0xFF000000);
         String code = MirrorSession.invitation();
-        String info = scene ? text("ПК 2 бачить світ, хотбар, броню й ефекти. Введи код у LAN Companion. F8 — керування, F9 — зупинити.",
-                "ПК 2 видит мир, хотбар, броню и эффекты. Введи код в LAN Companion. F8 — управление, F9 — остановить.",
-                "PC 2 sees the world, hotbar, armor and effects. Enter the code in LAN Companion. F8 for control, F9 to stop.")
+        String info = scene ? text("Введи код у LAN Companion на ПК 2. У грі на ПК 1 натисни F8, щоб передати або повернути керування. F9 зупиняє показ.",
+                "Введи код в LAN Companion на ПК 2. В игре на ПК 1 нажми F8, чтобы передать или вернуть управление. F9 завершает показ.",
+                "Enter the code in LAN Companion on PC 2. In game on PC 1, press F8 to give or take back control. F9 stops sharing.")
                 : text("Інший ПК бачить гру. F8 передає й повертає керування. Меню та чат не транслюються.",
                 "Второй ПК видит игру. F8 передаёт и возвращает управление. Меню и чат не транслируются.",
                 "PC 2 sees gameplay. F8 grants or reclaims control. Menus and chat are excluded.");

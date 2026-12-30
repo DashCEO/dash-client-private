@@ -29,6 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** Single-use private LAN invitation. Display frames and fixed-size game input use separate keys. */
 final class MirrorLink implements AutoCloseable {
     static final int MAX_FRAME = 1 << 20;
+    private static final byte[] SCENE_RESET = {44, 1};
     private static final int INPUT_BYTES = 12;
     private static final long INPUT_TTL = TimeUnit.MILLISECONDS.toNanos(350);
     private static final int TAG = 16;
@@ -126,6 +127,21 @@ final class MirrorLink implements AutoCloseable {
         if (!hosting || !connected() || frame == null || frame.length == 0 || frame.length > MAX_FRAME
                 || frames.remainingCapacity() == 0) return false;
         return frames.offer(frame.clone()) && connected();
+    }
+
+    boolean sendTerrain(byte[] column) {
+        // Leave room for the next pose (including F8) and hotbar even on a slow LAN.
+        // LanTerrain retries columns whose offer was refused.
+        return scene && frames.remainingCapacity() > 2 && send(column);
+    }
+
+    static boolean isReset(byte[] frame) { return Arrays.equals(SCENE_RESET, frame); }
+
+    boolean resetScene() {
+        if (!hosting || !scene || !connected()) return false;
+        // Only unsent snapshots can be discarded. The writer keeps its normal order.
+        frames.clear();
+        return send(SCENE_RESET);
     }
 
     byte[] poll() { return !hosting && connected() ? frames.poll() : null; }
@@ -348,9 +364,12 @@ final class MirrorLink implements AutoCloseable {
                     inputs.poll();
                     inputs.offer(next);
                 }
-            } else if (!frames.offer(frame, 5, TimeUnit.SECONDS)) {
-                end("BACKPRESSURE");
-                return;
+            } else {
+                if (scene && isReset(frame)) frames.clear();
+                if (!frames.offer(frame, 5, TimeUnit.SECONDS)) {
+                    end("BACKPRESSURE");
+                    return;
+                }
             }
         }
     }

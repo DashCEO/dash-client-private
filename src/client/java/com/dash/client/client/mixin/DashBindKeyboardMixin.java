@@ -1,6 +1,7 @@
 package com.dash.client.client.mixin;
 
 import com.dash.client.client.DashBindInput;
+import com.dash.client.client.MirrorSession;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.KeyEvent;
@@ -18,6 +19,7 @@ abstract class DashBindKeyboardMixin {
     @Inject(method = "keyPress", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
             target = "Lcom/mojang/blaze3d/platform/FramerateLimitTracker;onInputReceived()V"), cancellable = true)
     private void dash$handleBinding(long window, int action, KeyEvent event, CallbackInfo ci) {
-        if (DashBindInput.keyboard(minecraft, action, event)) ci.cancel();
+        if (MirrorSession.hostKey(minecraft, event.key(), action)
+                || DashBindInput.keyboard(minecraft, action, event)) ci.cancel();
     }
 }

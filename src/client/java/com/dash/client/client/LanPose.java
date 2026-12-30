@@ -24,11 +24,35 @@ record LanPose(int serial, boolean visible, int dimension, double x, double y, d
     private static final int MAX_ACTORS = 48;
     record Actor(int id, int type, float dx, float dy, float dz, float yaw, float pitch, int item) {}
 
-    static int dimension(Level world) {
-        if (Level.OVERWORLD.equals(world.dimension())) return 0;
-        if (Level.NETHER.equals(world.dimension())) return 1;
-        if (Level.END.equals(world.dimension())) return 2;
-        throw new IllegalArgumentException("Unsupported LAN dimension");
+    // Servers can name many worlds independently of their dimension type. The viewer has
+    // only vanilla registries. Project onto one of its three known layouts, never a remote ID.
+    record Layout(int dimension, int sourceMin, int viewMin, int sections) {
+        static Layout forWorld(Level world, int playerSection) {
+            var type = world.dimensionType();
+            int dimension = switch (type.skybox()) {
+                case END -> 2;
+                case NONE -> type.hasCeiling() || !type.hasSkyLight() ? 1 : 0;
+                case OVERWORLD -> 0;
+            };
+            return fit(dimension, world.getMinSectionY(), world.getSectionsCount(), playerSection);
+        }
+
+        static Layout fit(int dimension, int min, int count, int playerSection) {
+            int base = dimension == 0 ? -4 : 0;
+            int size = dimension == 0 ? 24 : 16;
+            // Preserve actual Y wherever possible. Extra-tall worlds use a bounded window
+            // shared by pose, terrain and lighting. This never changes the live player's Y.
+            int start = count <= size ? Math.clamp(base, min + count - size, min)
+                    : Math.clamp(playerSection - size / 2, min, min + count - size);
+            return new Layout(dimension, start, base, size);
+        }
+
+        boolean covers(int min, int count, int playerSection) {
+            return (sourceMin <= min || playerSection >= sourceMin + 3)
+                    && (sourceMin + sections >= min + count || playerSection < sourceMin + sections - 3);
+        }
+
+        double displayY(double y) { return y + 16 * (viewMin - sourceMin); }
     }
 
     ResourceKey<Level> world() {
@@ -51,23 +75,24 @@ record LanPose(int serial, boolean visible, int dimension, double x, double y, d
                 ? ItemStack.EMPTY : new ItemStack(item);
     }
 
-    static byte[] capture(Minecraft mc, int grantSerial, boolean visible) {
+    static byte[] capture(Minecraft mc, int grantSerial, boolean visible, Layout layout) {
         var player = mc.player;
         var world = mc.level;
         ByteBuffer b = ByteBuffer.allocate(96 + MAX_ACTORS * 32);
-        b.put((byte)KIND).putInt(visible ? grantSerial : 0).put((byte)(visible ? 1 : 0)).put((byte)dimension(world));
-        b.putDouble(player.getX()).putDouble(player.getY()).putDouble(player.getZ());
+        b.put((byte)KIND).putInt(visible ? grantSerial : 0).put((byte)(visible ? 1 : 0)).put((byte)layout.dimension());
+        b.putDouble(player.getX()).putDouble(layout.displayY(player.getY())).putDouble(player.getZ());
         b.putFloat(Mth.wrapDegrees(player.getYRot())).putFloat(Mth.clamp(player.getXRot(), -90, 90));
         b.put((byte)(player.isCrouching() ? 1 : player.isSwimming() ? 2 : 0));
-        b.put((byte)Math.clamp((int)Math.ceil(player.getHealth()), 0, 255)).put((byte)player.getFoodData().getFoodLevel())
+        b.put((byte)Math.clamp((int)Math.ceil(player.getHealth()), 0, 255)).put((byte)Math.clamp(player.getFoodData().getFoodLevel(), 0, 20))
             .put((byte)player.getInventory().getSelectedSlot()).putInt(visual(player.getMainHandItem()));
-        b.putLong(world.getDayTime()).putFloat(world.getRainLevel(1)).putFloat(world.getThunderLevel(1));
+        b.putLong(world.getDayTime()).putFloat(weather(world.getRainLevel(1))).putFloat(weather(world.getThunderLevel(1)));
         int offset = b.position(), count = 0;
         b.put((byte)0);
         int rays = 0;
         if (visible) for (var e : world.entitiesForRendering()) {
             if (!(e instanceof LivingEntity actor) || actor == player || !actor.isAlive() || actor.isInvisible()
-                    || actor.distanceToSqr(player) > 48 * 48) continue;
+                    || !(actor.distanceToSqr(player) <= 48 * 48)
+                    || !Float.isFinite(actor.getYHeadRot()) || !Float.isFinite(actor.getXRot())) continue;
             if (++rays > 96) break;
             if (!player.hasLineOfSight(actor)) continue;
             if (!BuiltInRegistries.ENTITY_TYPE.getKey(actor.getType()).getNamespace().equals("minecraft")) continue;
@@ -80,6 +105,10 @@ record LanPose(int serial, boolean visible, int dimension, double x, double y, d
         }
         b.put(offset, (byte)count);
         return Arrays.copyOf(b.array(), b.position());
+    }
+
+    private static float weather(float value) {
+        return Float.isFinite(value) ? Mth.clamp(value, 0, 1) : 0;
     }
 
     private static float bounded(ByteBuffer b, float lo, float hi) throws IOException {

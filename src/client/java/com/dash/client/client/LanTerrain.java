@@ -68,9 +68,9 @@ final class LanTerrain {
     }
 
     // Game thread only. Never load chunks, never block on I/O, and retry rejected offers.
-    void send(Minecraft mc, Predicate<byte[]> offer) {
+    void send(Minecraft mc, LanPose.Layout layout, Predicate<byte[]> offer) {
         var level = mc.level;
-        if (level == null || mc.player == null || level.getSectionsCount() > MAX_SECTIONS) return;
+        if (level == null || mc.player == null) return;
         var here = mc.player.chunkPosition();
         if (!here.equals(center)) {
             center = here;
@@ -87,12 +87,17 @@ final class LanTerrain {
             LevelChunk chunk = level.getChunkSource().getChunkNow(x, z);
             ChunkPos pos = chunk == null ? new ChunkPos(x, z) : chunk.getPos();
             if (chunk != null || sent.containsKey(pos)) {
-                scratch.clear().put((byte) TYPE).putInt(x).putInt(z).put((byte) level.getMinSectionY());
+                scratch.clear().put((byte) TYPE).putInt(x).putInt(z).put((byte) layout.viewMin());
                 if (chunk == null) scratch.put((byte) 0);
                 else {
-                    writeSections(scratch, chunk.getSections());
+                    writeSections(scratch, chunk.getSections(), layout.sourceMin() - level.getMinSectionY(), layout.sections());
                     var light = level.getLightEngine();
-                    for (int y = light.getMinLightSection(); y < light.getMaxLightSection(); y++) {
+                    for (int y = layout.sourceMin() - 1; y <= layout.sourceMin() + layout.sections(); y++) {
+                        if (y < light.getMinLightSection() || y >= light.getMaxLightSection()) {
+                            writeLight(scratch, null);
+                            writeLight(scratch, null);
+                            continue;
+                        }
                         var layer = SectionPos.of(pos, y);
                         writeLight(scratch, light.getLayerListener(LightLayer.BLOCK).getDataLayerData(layer));
                         writeLight(scratch, light.getLayerListener(LightLayer.SKY).getDataLayerData(layer));
@@ -116,10 +121,21 @@ final class LanTerrain {
 
     // The palette is per column. Paths and per-block state indices survive global registry remaps.
     void writeSections(ByteBuffer out, LevelChunkSection[] sections) {
+        writeSections(out, sections, 0, sections.length);
+    }
+
+    void writeSections(ByteBuffer out, LevelChunkSection[] sections, int first, int count) {
+        if (count < 1 || count > MAX_SECTIONS) throw new IllegalArgumentException("LAN section count");
         palette.clear();
         palette.put(Blocks.AIR.defaultBlockState(), 0);
-        out.put((byte) sections.length);
-        for (var section : sections) {
+        out.put((byte) count);
+        for (int n = first; n < first + count; n++) {
+            if (n < 0 || n >= sections.length) {
+                out.putShort((short) 4096).putShort((short) 0).put((byte) 64);
+                writePath(out, "plains");
+                continue;
+            }
+            var section = sections[n];
             if (section.hasOnlyAir()) out.putShort((short) 4096).putShort((short) 0);
             else {
                 BlockState last = section.getBlockState(0, 0, 0);

@@ -123,6 +123,11 @@ final class SceneDisplayChecks {
         return true;
     }
 
+    void afterTravel(Minecraft mc) {
+        check(mc.screen == viewer && mc.level != null && MirrorSession.connected(), "viewer lost during travel");
+        level = mc.level;
+    }
+
     boolean controlMenuClosed(Minecraft mc) {
         check(mc.level == level && MirrorSession.connected(), "lost scene during control handoff");
         if (controlTicks == 0) {
