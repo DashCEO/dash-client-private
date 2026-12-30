@@ -85,7 +85,7 @@ public class ClientPacketListenerMixin {
     @Redirect(method = "handleSetEntityMotion", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/entity/Entity;lerpMotion(Lnet/minecraft/world/phys/Vec3;)V"))
     private void dashScaleKnockback(Entity entity, Vec3 received) {
-        entity.lerpMotion(Velocity.adjustMotion(entity, received));
+        if (!Velocity.onMotion(entity, received)) entity.lerpMotion(received);
     }
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))

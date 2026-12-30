@@ -1,14 +1,11 @@
 package com.dash.client.client.mixin;
 
-import com.dash.client.client.Velocity;
 import com.dash.client.client.DashVisualEffects;
 import com.dash.client.client.render.PackWorldOverlays;
 import com.dash.client.client.render.sky.DashSkyRenderer;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -22,13 +19,5 @@ public class GameRendererMixin {
         DashSkyRenderer.finishShaderSky();
         DashVisualEffects.renderFrame();
         PackWorldOverlays.finish();
-    }
-
-    @Redirect(method = "bobHurt", at = @At(value = "INVOKE",
-            target = "Ljava/lang/Double;doubleValue()D", remap = false))
-    private double dashDamageTilt(Double vanillaTilt) {
-        Minecraft client = Minecraft.getInstance();
-        return Velocity.isActive() && client.player != null && client.getCameraEntity() == client.player
-                ? 0.0 : vanillaTilt.doubleValue();
     }
 }

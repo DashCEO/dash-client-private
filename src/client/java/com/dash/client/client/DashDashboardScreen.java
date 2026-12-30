@@ -387,7 +387,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     private void selectedFooter(GuiGraphics g, int x, int footer, int right) {
         KeyMapping binding = DashModuleBindings.bindingFor(selected.module);
         label(g, text("Гаряча клавіша", "Горячая клавиша", "Keybind"), x, footer + 5, MUTED, 90);
-        String key = captureKey != null ? text("Натисни клавішу…", "Нажми клавишу…", "Press a key…")
+        String key = captureKey != null && captureKey == binding ? text("Натисни клавішу…", "Нажми клавишу…", "Press a key…")
                 : binding == null ? "—" : binding.getTranslatedKeyMessage().getString();
         button(g, x + Math.min(100, (right - x) / 2), footer, right, footer + 24, key, null, Action.KEY_CAPTURE, 0);
         if (selected.module.configure() != null) button(g, x, footer + 32, right, footer + 56,
@@ -433,6 +433,10 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case COLOR -> colorField(g, x, y + 29, right, y + 51, c.color(), Action.SETTING_COLOR, index);
             case TEXT -> {
                 field(g, x, y + 29, right, y + 51);
+                if (captureKey != null && captureKey == ElytraSwap.keyFor(c.id())) {
+                    label(g, text("Натисни клавішу…", "Нажми клавишу…", "Press a key…"), x + 8, y + 36, TEXT, right - x - 16);
+                    break;
+                }
                 String emptyText = c.id().startsWith("helper.") ? text("Невідомо", "Неизвестно", "Unknown")
                         : text("Автоматично", "Автоматически", "Automatic");
                 label(g, c.text().isBlank() ? emptyText : c.text(),
@@ -705,7 +709,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (closeAt != 0) return true;
         if (captureKey != null) {
-            if (InventoryBindSupport.assign(minecraft, captureKey, InputConstants.Type.MOUSE.getOrCreate(event.button()))) captureKey = null;
+            if (InventoryBindSupport.assign(minecraft, captureKey, InputConstants.Type.MOUSE.getOrCreate(event.button()))) endKeyCapture();
             else notifyStatus(text("Ця кнопка зайнята іншим модулем Dash", "Эта кнопка занята другим модулем Dash", "This button is used by another Dash module"));
             return true;
         }
@@ -761,11 +765,15 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             case SETTING_TOGGLE -> {
                 var control = controls.get(h.data);
                 if (!control.setValue(!control.bool())) failed();
-                else if (control.id().equals("warden.teach") && minecraft.screen == this) refreshModuleControls();
+                else if (minecraft.screen == this && (control.id().equals("warden.teach") || hasDependentControls())) refreshModuleControls();
             }
             case SETTING_CHOICE -> openPopup(Popup.CHOICE, h, h.data);
             case SETTING_MULTI -> openPopup(Popup.MULTI, h, h.data);
-            case SETTING_TEXT -> openPopup(Popup.TEXT, h, h.data);
+            case SETTING_TEXT -> {
+                KeyMapping key = ElytraSwap.keyFor(controls.get(h.data).id());
+                if (key == null) openPopup(Popup.TEXT, h, h.data);
+                else { closePopup(); captureKey = key; }
+            }
             case SETTING_COLOR -> openPopup(Popup.COLOR, h, h.data);
             case ACCENT_COLOR -> openPopup(Popup.COLOR, h, -1);
             case TINT_COLOR -> openPopup(Popup.COLOR, h, -2);
@@ -794,9 +802,18 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         if (row == selected && row.module.id().equals("Atmosphere")) refreshModuleControls();
     }
 
+    private boolean hasDependentControls() {
+        return selected != null && switch (selected.module.id()) {
+            case "Velocity", "SwingAnimation", "PearlTracer", "AuctionHelper", "ItemTracker", "SkyShader", "RadiusVisualizer" -> true;
+            default -> false;
+        };
+    }
+
     private void refreshModuleControls() {
         dragging = null;
+        int previousScroll = settingScroll;
         select(selected);
+        if (hasDependentControls()) settingScroll = previousScroll;
         hitCount = 0;
     }
 
@@ -843,7 +860,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
                 }
                 if (!control.setValue(index)) failed();
                 closePopup();
-                if (control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")
+                if (hasDependentControls() || control.id().equals("atmosphere.mode") || control.id().equals("warden.mode")
                         || control.id().equals("warden.style") || control.id().equals("trigger.style")) refreshModuleControls();
             }
             case MULTI -> { var c = controls.get(popupControl); if (!c.setValue(c.selectionMask() ^ 1 << index)) failed(); }
@@ -902,6 +919,11 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
         return false;
     }
 
+    private void endKeyCapture() {
+        captureKey = null;
+        if (selected != null && selected.module.id().equals("ElytraSwap")) refreshModuleControls();
+    }
+
     @Override public boolean captureDashKey(KeyEvent event) {
         if (captureKey == null) return false;
         if (event.key() == GLFW.GLFW_KEY_BACKSPACE || event.key() == GLFW.GLFW_KEY_DELETE) InventoryBindSupport.unbind(minecraft, captureKey);
@@ -909,7 +931,7 @@ public final class DashDashboardScreen extends Screen implements DashBindInput.K
             notifyStatus(text("Ця клавіша зайнята іншим модулем Dash", "Эта клавиша занята другим модулем Dash", "This key is used by another Dash module"));
             return true;
         }
-        captureKey = null;
+        endKeyCapture();
         return true;
     }
 

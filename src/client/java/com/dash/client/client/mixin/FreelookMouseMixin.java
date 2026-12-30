@@ -3,6 +3,7 @@ package com.dash.client.client.mixin;
 import com.dash.client.client.AimAssist;
 import com.dash.client.client.DashClientClient;
 import com.dash.client.client.Freelook;
+import com.dash.client.client.FreeCam;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Minecraft;
@@ -29,7 +30,7 @@ abstract class FreelookMouseMixin {
             target = "Lnet/minecraft/client/player/LocalPlayer;turn(DD)V"))
     private void dash$turnFreelook(LocalPlayer player, double yaw, double pitch, Operation<Void> original) {
         Minecraft client = Minecraft.getInstance();
-        if (Freelook.turn(client, yaw, pitch)) {
+        if (FreeCam.turn(client, yaw, pitch) || Freelook.turn(client, yaw, pitch)) {
             DashClientClient.cancelAimInput();
             return;
         }

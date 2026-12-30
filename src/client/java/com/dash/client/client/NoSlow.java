@@ -5,46 +5,38 @@ import static com.dash.client.client.DashLanguage.text;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.util.Util;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.ItemUseAnimation;
 
-/** Changes only vanilla's item-use factor. There are no velocity or input overrides. */
+/** Local equivalent of the supplied NoSlowState. Only the item-use factor is changed. */
 public final class NoSlow {
-    public record Settings(boolean enabled, boolean eating, boolean drinking, boolean usingItems) {
-        private boolean matches(ItemUseAnimation animation, boolean food) {
-            if (animation == null) return false;
-            // A honey bottle is both food and a drink. The drinking action takes precedence.
-            return switch (animation) {
-                case EAT -> eating;
-                case DRINK -> drinking;
-                default -> food ? eating : usingItems;
-            };
+    public record Settings(boolean enabled, boolean onlyNaZemle, boolean onlyArbalet) {
+        boolean matches(boolean onGround, boolean crossbowHeld) {
+            return (!onlyNaZemle || onGround) && (!onlyArbalet || crossbowHeld);
         }
 
-        float multiplier(ItemUseAnimation animation, boolean food, float original, boolean allowed, int useTicks) {
-            // Vanilla counts ticks per use. Repeated input calculations cannot advance the pattern.
-            return enabled && allowed && (useTicks & 1) == 0 && original >= 0.0F && original < 1.0F
-                    && matches(animation, food) ? 1.0F : original;
+        float multiplier(boolean onGround, boolean crossbowHeld, float original, boolean allowed) {
+            return enabled && allowed && original >= 0.0F && original < 1.0F
+                    && matches(onGround, crossbowHeld) ? 1.0F : original;
         }
 
         Settings read(Properties values, String prefix, String enabledKey) {
             return new Settings(flag(values, enabledKey, enabled),
-                    flag(values, prefix + "eating", eating), flag(values, prefix + "drinking", drinking),
-                    flag(values, prefix + "usingItems", usingItems));
+                    flag(values, prefix + "onlyGround", onlyNaZemle),
+                    flag(values, prefix + "onlyCrossbow", onlyArbalet));
         }
 
         void writeOptions(Properties values, String prefix) {
-            values.setProperty(prefix + "eating", Boolean.toString(eating));
-            values.setProperty(prefix + "drinking", Boolean.toString(drinking));
-            values.setProperty(prefix + "usingItems", Boolean.toString(usingItems));
+            values.setProperty(prefix + "onlyGround", Boolean.toString(onlyNaZemle));
+            values.setProperty(prefix + "onlyCrossbow", Boolean.toString(onlyArbalet));
         }
 
         private static boolean flag(Properties values, String key, boolean fallback) {
@@ -56,11 +48,12 @@ public final class NoSlow {
         }
     }
 
-    private static Settings settings = new Settings(false, true, true, true);
+    private static Settings settings = new Settings(false, false, false);
     private static boolean registered;
     private enum Feedback { READY, APPLIED, CROUCH, FILTERED, HAND_CHANGED, NO_PENALTY }
     private static Feedback last = Feedback.READY;
     private static int lastTick;
+    private static int useTicks;
     private static CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
 
     private NoSlow() {}
@@ -73,28 +66,33 @@ public final class NoSlow {
             LogUtils.getLogger().warn("Could not read No Slow settings", error);
         }
         NoSlowPermission.register();
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (!isEnabled() || client.player == null || !client.player.isUsingItem()) useTicks = 0;
+            else if (useTicks < 2) useTicks++;
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> writes.join());
         registered = true;
     }
 
     private static Path config() {
-        return FabricLoader.getInstance().getConfigDir().resolve("dash-no-slow.properties");
+        return InventoryBindSupport.configFile("dash-no-slow.properties");
     }
 
     public static boolean isEnabled() { return settings.enabled() && !SaveMode.isPaused(); }
     public static Settings settings() { return settings; }
     public static void toggle() { setEnabled(!isEnabled()); }
+    static void disable() { resetFeedback(); if (!SaveMode.isPaused()) setEnabled(false); }
     public static boolean setEnabled(boolean value) {
-        return update(new Settings(value, settings.eating(), settings.drinking(), settings.usingItems()));
+        return update(new Settings(value, settings.onlyNaZemle(), settings.onlyArbalet()));
     }
-    public static boolean setEating(boolean value) {
-        return update(new Settings(settings.enabled(), value, settings.drinking(), settings.usingItems()));
-    }
-    public static boolean setDrinking(boolean value) {
-        return update(new Settings(settings.enabled(), settings.eating(), value, settings.usingItems()));
-    }
-    public static boolean setUsingItems(boolean value) {
-        return update(new Settings(settings.enabled(), settings.eating(), settings.drinking(), value));
+
+    static void controls(List<DashModuleSettings.Control> out) {
+        out.add(DashModuleSettings.toggle("noSlow.onlyGround", text("Лише на землі", "Только на земле", "Only on ground"),
+                text("Зберігати уповільнення в повітрі", "Сохранять замедление в воздухе", "Keep slowdown while airborne"),
+                () -> settings.onlyNaZemle(), value -> update(new Settings(settings.enabled(), value, settings.onlyArbalet()))));
+        out.add(DashModuleSettings.toggle("noSlow.onlyCrossbow", text("Лише арбалет", "Только арбалет", "Only crossbow"),
+                text("Арбалет у будь-якій руці", "Арбалет в любой руке", "Crossbow in either hand"),
+                () -> settings.onlyArbalet(), value -> update(new Settings(settings.enabled(), settings.onlyNaZemle(), value))));
     }
 
     static void capture(Properties profile) {
@@ -135,13 +133,11 @@ public final class NoSlow {
         return !SaveMode.isPaused() && NoSlowPermission.access(client).allowed();
     }
 
-    static void resetFeedback() { last = Feedback.READY; }
+    static void resetFeedback() { last = Feedback.READY; useTicks = 0; }
 
-    /** The switch stores the preference. Explain the effective state separately, in the module panel only. */
     static String description() {
-        if (!settings.enabled()) return text("Вимкнено. Знімає уповільнення від предмета через тик.",
-                "Выключено. Снимает замедление от предмета через тик.",
-                "Off. Removes item slowdown every other tick.");
+        if (!settings.enabled()) return text("Знімає уповільнення під час використання предмета",
+                "Снимает замедление при использовании предмета", "Remove item-use slowdown");
         if (SaveMode.isPaused()) return text("Dash на паузі", "Dash на паузе", "Dash is paused");
         Minecraft client = Minecraft.getInstance();
         var access = NoSlowPermission.access(client);
@@ -150,21 +146,30 @@ public final class NoSlow {
                 "LAN. Работает только у хозяина без гостей.", "LAN. Only active for a host playing alone.");
         if (access == NoSlowPermission.Access.REMOTE_DENIED) return text("Неактивно. Немає дозволу сервера.",
                 "Неактивно. Нет разрешения сервера.", "Inactive. Server permission not received.");
-        if (!settings.eating() && !settings.drinking() && !settings.usingItems()) {
-            return text("Вибери тип предмета", "Выбери тип предмета", "Select an item type");
-        }
         int age = client.player.tickCount - lastTick;
         return switch (age >= 0 && age < 200 ? last : Feedback.READY) {
-            case READY -> text("Готово. Повна швидкість через тик.", "Готово. Полная скорость через тик.",
-                    "Ready. Full speed every other tick.");
-            case APPLIED -> text("Уповільнення від предмета знімається через тик.",
-                    "Замедление от предмета снимается через тик.", "Item slowdown removed every other tick.");
-            case CROUCH -> text("Через тик. Діє присідання або повзання.",
-                    "Через тик. Активно приседание или ползание.", "Every other tick. Crouching or crawling.");
-            case FILTERED -> text("Цей тип предметів вимкнено", "Этот тип предметов выключен", "This item type is disabled");
+            case READY -> text("Готово", "Готово", "Ready");
+            case APPLIED -> text("Уповільнення від предмета знято", "Замедление от предмета снято", "Item slowdown removed");
+            case CROUCH -> text("Діє присідання або повзання", "Активно приседание или ползание", "Crouching or crawling");
+            case FILTERED -> text("Не виконано умови фільтрів", "Не выполнены условия фильтров", "Filtered by settings");
             case HAND_CHANGED -> text("Предмет у руці змінився", "Предмет в руке изменился", "Held item changed");
             case NO_PENALTY -> text("Предмет не сповільнює рух", "Предмет не замедляет движение", "Item has no slowdown");
         };
+    }
+
+    private static boolean crossbowHeld(LocalPlayer player) {
+        // CritChecks.isClass in the supplied archive checks both hands, not only the active hand.
+        return player.getMainHandItem().getItem() instanceof CrossbowItem
+                || player.getOffhandItem().getItem() instanceof CrossbowItem;
+    }
+
+    /** Gate a redundant local use attempt before a second action starts. No network event is cancelled. */
+    public static boolean blocksDuplicateUse(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (useTicks <= 1 || player == null || !isEnabled() || !player.isUsingItem() || player.getTicksUsingItem() <= 1
+                || !allowed(client) || !settings.matches(player.onGround(), crossbowHeld(player))) return false;
+        useTicks = 0;
+        return true;
     }
 
     public static float itemUseFactor(LocalPlayer player, float original) {
@@ -179,12 +184,10 @@ public final class NoSlow {
             last = Feedback.HAND_CHANGED;
             return original;
         }
-        var animation = active.getUseAnimation();
-        boolean food = active.has(DataComponents.FOOD);
-        float applied = settings.multiplier(animation, food, original, true, player.getTicksUsingItem());
-        // The vanilla half of an active pattern is still an enabled item type.
+        boolean crossbow = crossbowHeld(player);
+        float applied = settings.multiplier(player.onGround(), crossbow, original, true);
         if (!(original >= 0F && original < 1F)) last = Feedback.NO_PENALTY;
-        else if (applied == original && !settings.matches(animation, food)) last = Feedback.FILTERED;
+        else if (!settings.matches(player.onGround(), crossbow)) last = Feedback.FILTERED;
         else last = player.isMovingSlowly() ? Feedback.CROUCH : Feedback.APPLIED;
         return applied;
     }

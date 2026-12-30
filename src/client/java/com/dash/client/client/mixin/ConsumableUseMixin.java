@@ -2,6 +2,7 @@ package com.dash.client.client.mixin;
 
 import com.dash.client.client.CombatActionAssist;
 import com.dash.client.client.ConsumableBind;
+import com.dash.client.client.NoSlow;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Minecraft;
@@ -23,7 +24,8 @@ public abstract class ConsumableUseMixin {
 
     @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
     private void dashPreventSecondUse(CallbackInfo callback) {
-        if (ConsumableBind.blocksHandActions((Minecraft) (Object) this)) callback.cancel();
+        Minecraft client = (Minecraft) (Object) this;
+        if (ConsumableBind.blocksHandActions(client) || NoSlow.blocksDuplicateUse(client)) callback.cancel();
     }
 
     @Inject(method = "continueAttack", at = @At("HEAD"), cancellable = true)

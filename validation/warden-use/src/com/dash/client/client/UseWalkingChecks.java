@@ -85,7 +85,7 @@ public final class UseWalkingChecks {
                 lane = player.blockPosition().above(3);
             }
             boolean drink = pass.item == Items.POTION;
-            configure(new NoSlow.Settings(pass.enabled, !drink, drink, false));
+            configure(new NoSlow.Settings(pass.enabled, !drink, false));
             prepare(client, pass);
             enter(Phase.SETTLE);
             return;
@@ -141,10 +141,7 @@ public final class UseWalkingChecks {
                     if (activeTicks > 10 && activeTicks <= 26) {
                         if (pass.enabled && !LEGACY) {
                             double factor = player.zza / before.forward();
-                            boolean fast = Math.abs(factor - 1.0) < 0.02;
-                            check(fast || Math.abs(factor - 0.2) < 0.02, "unexpected input " + factor + " " + pass);
-                            check(during.count == 0 || fast != during.lastFast, "repeated phase at " + activeTicks + " " + pass);
-                            during.lastFast = fast;
+                            check(Math.abs(factor - 1.0) < 0.02, "unexpected input " + factor + " " + pass);
                         }
                         during.add(player, step);
                     }
@@ -212,13 +209,9 @@ public final class UseWalkingChecks {
         if (module.enabled().getAsBoolean() != requested.enabled()) module.toggle().run();
         check(module.enabled().getAsBoolean() == requested.enabled(), "dashboard master toggle");
         var controls = DashModuleSettings.controls(module);
-        for (String id : new String[] {"noSlow.eating", "noSlow.drinking", "noSlow.usingItems"}) {
+        for (String id : new String[] {"noSlow.onlyGround", "noSlow.onlyCrossbow"}) {
             var control = controls.stream().filter(c -> c.id().equals(id)).findFirst().orElseThrow();
-            boolean selected = switch (id) {
-                case "noSlow.eating" -> requested.eating();
-                case "noSlow.drinking" -> requested.drinking();
-                default -> requested.usingItems();
-            };
+            boolean selected = id.equals("noSlow.onlyGround") ? requested.onlyNaZemle() : requested.onlyArbalet();
             if (control.bool() != selected) check(control.setValue(!control.bool()), "dashboard toggle " + id);
             check(control.bool() == selected, "dashboard readback " + id);
         }
@@ -237,10 +230,8 @@ public final class UseWalkingChecks {
             System.out.println("NO_SLOW SIMULATED_LAN_HOST allowed=" + granted + " speedRatio=" + ratio);
             check(granted == !ORIGINAL, "integrated host eligibility");
         }
-        if (pass.enabled && !LEGACY) {
-            check(during.count == 16 && Math.abs(input - 0.6) < 0.02, "alternating input " + pass);
-            check(Math.abs(ratio - 0.6) < 0.04, "alternating distance " + pass);
-        } else if (pass.enabled && !(simulateShared && ORIGINAL)) {
+        check(during.count == 16, "sample length " + pass);
+        if (pass.enabled && !(simulateShared && ORIGINAL)) {
             check(Math.abs(input - 1) < 0.02, "input still reduced " + pass);
             check(ratio > (pass.sprint ? 0.72 : 0.95) && ratio < 1.05, "distance still reduced " + pass);
         } else {
@@ -253,7 +244,6 @@ public final class UseWalkingChecks {
     private static final class Sample {
         double distance, input;
         int count, sprints;
-        boolean lastFast;
         void add(LocalPlayer player, double step) {
             count++;
             distance += step;

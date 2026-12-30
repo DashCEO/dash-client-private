@@ -19,13 +19,12 @@ import net.minecraft.world.phys.Vec2;
  * The measured value comes from the transformed game method, not NoSlow itself.
  */
 final class UseMovementChecks {
-    private record Use(Item item, int bit) {}
-    private static final Use[] CASES = {
-            new Use(Items.GOLDEN_APPLE, 1), new Use(Items.ENCHANTED_GOLDEN_APPLE, 1),
-            new Use(Items.BREAD, 1), new Use(Items.COOKED_BEEF, 1),
-            new Use(Items.POTION, 2), new Use(Items.HONEY_BOTTLE, 2), new Use(Items.MILK_BUCKET, 2),
-            new Use(Items.BOW, 4), new Use(Items.CROSSBOW, 4), new Use(Items.TRIDENT, 4),
-            new Use(Items.SHIELD, 4), new Use(Items.SPYGLASS, 4)
+    private static final Item[] CASES = {
+            Items.GOLDEN_APPLE, Items.ENCHANTED_GOLDEN_APPLE,
+            Items.BREAD, Items.COOKED_BEEF,
+            Items.POTION, Items.HONEY_BOTTLE, Items.MILK_BUCKET,
+            Items.BOW, Items.CROSSBOW, Items.TRIDENT,
+            Items.SHIELD, Items.SPYGLASS
     };
     private static final int RESERVE = 9;
     private boolean done;
@@ -59,23 +58,29 @@ final class UseMovementChecks {
             modify.setAccessible(true);
             float free = forward(modify, player);
             check(free > 0F, "baseline movement");
-            for (int mask = 0; mask < 8; mask++) {
+            for (int mask = 0; mask < 4; mask++) {
                 Properties selected = new Properties();
                 selected.setProperty("module.No Slow", "true");
-                selected.setProperty("noSlow.eating", Boolean.toString((mask & 1) != 0));
-                selected.setProperty("noSlow.drinking", Boolean.toString((mask & 2) != 0));
-                selected.setProperty("noSlow.usingItems", Boolean.toString((mask & 4) != 0));
+                selected.setProperty("noSlow.onlyGround", Boolean.toString((mask & 1) != 0));
+                selected.setProperty("noSlow.onlyCrossbow", Boolean.toString((mask & 2) != 0));
                 check(NoSlow.apply(selected) && NoSlow.isEnabled(), "select mask " + mask);
-                for (Use use : CASES) {
+                for (Item use : CASES) {
                     for (var hand : InteractionHand.values()) {
-                        ItemStack active = new ItemStack(use.item());
+                        ItemStack active = new ItemStack(use);
                         float vanilla = active.getOrDefault(DataComponents.USE_EFFECTS, UseEffects.DEFAULT).speedMultiplier();
                         check(vanilla < 1F, "expected item-use slowdown " + active);
-                        float expected = (mask & use.bit()) == 0 ? vanilla : 1F;
-                        measure(modify, player, hand, active, free, expected, mask == 7, false);
+                        boolean grounded = (mask & 1) == 0 || player.onGround();
+                        boolean bow = (mask & 2) == 0 || use == Items.CROSSBOW;
+                        float expected = grounded && bow ? 1F : vanilla;
+                        measure(modify, player, hand, active, free, expected, false, false);
+                        measure(modify, player, hand, active, free, grounded ? 1F : vanilla, true, false);
                     }
                 }
             }
+            Properties all = new Properties();
+            all.setProperty("noSlow.onlyGround", "false");
+            all.setProperty("noSlow.onlyCrossbow", "false");
+            check(NoSlow.apply(all), "reset filters");
             for (float custom : new float[] {0F, 0.63F, 1F}) {
                 var stack = new ItemStack(Items.GOLDEN_APPLE);
                 stack.set(DataComponents.USE_EFFECTS, new UseEffects(false, false, custom));
@@ -98,23 +103,23 @@ final class UseMovementChecks {
         check(player.getMainHandItem() == main && player.getOffhandItem() == off
                 && inventory.getItem(RESERVE) == spare && !player.isUsingItem(), "inventory restoration");
         System.out.println("NO_SLOW PASS LocalPlayer.modifyInput: " + CASES.length
-                + " items x 2 hands x 8 masks, 3 custom factors, in-use toggle, stale stack, profile and inventory restore");
+                + " items x 2 hands x 4 masks x 2 opposite hands, 3 custom factors, in-use toggle, stale stack, profile and inventory restore");
         done = true;
         return true;
     }
 
     private static Properties invalidProfile() {
         Properties invalid = new Properties();
-        invalid.setProperty("noSlow.drinking", "not-a-boolean");
+        invalid.setProperty("noSlow.onlyCrossbow", "not-a-boolean");
         return invalid;
     }
 
     private static void measure(Method modify, LocalPlayer player, InteractionHand hand, ItemStack stack,
-                                float free, float factor, boolean reserveBow, boolean toggle)
+                                float free, float factor, boolean otherBow, boolean toggle)
             throws ReflectiveOperationException {
         var other = hand == InteractionHand.MAIN_HAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-        ItemStack guard = new ItemStack(Items.TOTEM_OF_UNDYING);
-        ItemStack reserve = reserveBow ? new ItemStack(Items.CROSSBOW) : ItemStack.EMPTY;
+        ItemStack guard = new ItemStack(otherBow ? Items.CROSSBOW : Items.TOTEM_OF_UNDYING);
+        ItemStack reserve = new ItemStack(Items.CROSSBOW);
         player.getInventory().setItem(RESERVE, reserve);
         player.setItemInHand(other, guard);
         player.setItemInHand(hand, stack);

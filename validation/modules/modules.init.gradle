@@ -1,0 +1,49 @@
+// Offline integration fixture. No test classes or test resources go into DashClient.
+allprojects { p ->
+    if (p != p.rootProject) return
+    p.afterEvaluate {
+        def suite = p.file("validation/modules")
+        def client = p.sourceSets.client
+        def checks = p.sourceSets.create("moduleChecks")
+        checks.java.setSrcDirs([new File(suite, "src"), p.file("validation/warden-use/src"), p.file("validation/no-slow")])
+        checks.java.include("com/dash/client/client/ModuleSmoke.java", "com/dash/client/client/SessionChecks.java",
+                "com/dash/client/client/UseMovementChecks.java", "com/dash/client/client/ImportedRenderChecks.java",
+                "com/dash/client/client/ItemChecks.java", "com/dash/client/client/SkyProgramChecks.java",
+                "dashmodulesmoke/mixin/ActiveWindowMixin.java", "dashmodulesmoke/mixin/LocalEndpointMixin.java", "NoSlowTest.java", "ActionModulesTest.java")
+        checks.resources.setSrcDirs([new File(suite, "resources")])
+        checks.compileClasspath += client.compileClasspath + client.output
+        p.tasks.named(checks.compileJavaTaskName) { dependsOn(p.tasks.named(client.classesTaskName)) }
+        def runtime = p.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        ["ImportedRenderChecks", "ItemChecks", "NoSlowTest", "ActionModulesTest", "SkyProgramChecks"].each { test ->
+            p.tasks.register("run" + test, JavaExec) {
+                dependsOn(p.tasks.named(checks.classesTaskName))
+                mainClass.set("com.dash.client.client." + test)
+                classpath = client.runtimeClasspath + checks.output
+                javaLauncher.set(runtime)
+                workingDir = p.layout.buildDirectory.dir("module-qa/" + test).get().asFile
+                doFirst { workingDir.mkdirs() }
+            }
+        }
+        def fixture = p.tasks.register("packageModuleSmoke", org.gradle.jvm.tasks.Jar) {
+            from(checks.output)
+            archiveFileName.set("module-qa-named.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("module-qa"))
+        }
+        def loader = p.plugins.getPlugin("net.fabricmc.fabric-loom-remap").class.classLoader
+        p.tasks.register("remapModuleSmoke", loader.loadClass("net.fabricmc.loom.task.RemapJarTask")) {
+            inputFile.set(fixture.flatMap { it.archiveFile })
+            archiveFileName.set("module-qa.jar")
+            destinationDirectory.set(p.layout.buildDirectory.dir("module-qa"))
+            addNestedDependencies.set(false)
+            includesClientOnlyClasses.set(true)
+            classpath.from(client.compileClasspath, client.output)
+        }
+        p.tasks.register("checkSessionAddresses", JavaExec) {
+            dependsOn(p.tasks.named(checks.classesTaskName))
+            mainClass.set("com.dash.client.client.SessionChecks")
+            classpath = client.runtimeClasspath + checks.output
+            workingDir = p.layout.buildDirectory.dir("module-qa").get().asFile
+            doFirst { workingDir.mkdirs() }
+        }
+    }
+}

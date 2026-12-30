@@ -206,7 +206,15 @@ final class DashProfiles {
         profile.setProperty("aim.auraCritTiming", Boolean.toString(aim.auraCritTiming()));
         DashClientClient.captureAimOptions(profile);
         JumpCircles.capture(profile);
-        RadiusVisualizer.capture(profile);
+        ItemRadius.capture(profile);
+        ItemTracker.capture(profile);
+        AuctionHelper.capture(profile);
+        PearlTracer.capture(profile);
+        SkyShader.capture(profile);
+        SwingAnimation.capture(profile);
+        ElytraSwap.capture(profile);
+        FreeCam.capture(profile);
+        Velocity.capture(profile);
         NoRender.capture(profile);
         NoSlow.capture(profile);
         WardenSettings.capture(profile);
@@ -215,7 +223,6 @@ final class DashProfiles {
         TntTimer.capture(profile);
         ShieldBreaker.capture(profile);
         profile.setProperty("helper.config", com.dash.client.client.helper.HelperConfig.encoded());
-        profile.setProperty("velocity.force", Float.toString(Velocity.force()));
         HudSettings.Profile hud = HudSettings.profile();
         profile.setProperty("hud.scale", Float.toString(hud.scale()));
         profile.setProperty("hud.opacity", Float.toString(hud.opacity()));
@@ -267,7 +274,6 @@ final class DashProfiles {
                 ? readBoolean(profile, "aim.auraCritTiming") : AimAssist.DEFAULT_AURA_CRIT_TIMING;
         var aim = new AimAssist.Settings(speed, smoothness, aimRadius, aimDuration, aimMode, auraTurnSpeed,
                 auraPriority, auraCritTiming);
-        float force = readFloat(profile, "velocity.force", 0.0F, 1.0F);
         HudSettings.Profile hud = new HudSettings.Profile(
                 Float.parseFloat(profile.getProperty("hud.scale", "")),
                 Float.parseFloat(profile.getProperty("hud.opacity", "")),
@@ -279,6 +285,8 @@ final class DashProfiles {
         Map<String, Boolean> modules = new LinkedHashMap<>();
         for (String label : DashClientClient.profileModules().keySet()) {
             if (label.equals("Atmosphere") && profile.containsKey("atmosphere.mode")) continue;
+            // Velocity.apply migrates velocity.force=1 to disabled. Do not toggle it back on.
+            if (label.equals("Velocity")) continue;
             String key = "module." + label;
             if (label.equals("FTHelper") && !profile.containsKey(key) && profile.containsKey("module.Trap Preview")) {
                 key = "module.Trap Preview";
@@ -296,13 +304,16 @@ final class DashProfiles {
         }
 
         DashClientClient.applyProfileAim(aim);
-        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !RadiusVisualizer.apply(profile) || !MotionBlur.apply(profile)
+        if (!DashClientClient.applyAimOptions(profile) || !JumpCircles.apply(profile) || !MotionBlur.apply(profile)
+                || !ItemRadius.apply(profile) || !ItemTracker.apply(profile) || !AuctionHelper.apply(profile)
+                || !PearlTracer.apply(profile)
+                || !SkyShader.apply(profile) || !SwingAnimation.apply(profile) || !ElytraSwap.apply(profile)
+                || !FreeCam.apply(profile) || !Velocity.apply(profile)
                 || !NoRender.apply(profile) || !NoSlow.apply(profile) || !WardenSettings.apply(profile)
                 || !TargetEsp.apply(profile) || !TntTimer.apply(profile) || !ShieldBreaker.apply(profile)) {
             throw new IllegalArgumentException("Could not apply ported module settings");
         }
         HudSettings.applyProfile(hud);
-        Velocity.setForce(force);
         DashClientClient.applyProfileModules(modules);
         Atmosphere.applyProfile(profile);
         DashAppearance.applyProfile(profile);

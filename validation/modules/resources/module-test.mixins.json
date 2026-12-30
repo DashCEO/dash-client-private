@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dashmodulesmoke.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["ActiveWindowMixin", "LocalEndpointMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

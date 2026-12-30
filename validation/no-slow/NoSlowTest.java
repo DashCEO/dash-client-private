@@ -10,7 +10,6 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.ItemUseAnimation;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.UseEffects;
 
@@ -32,15 +31,15 @@ public final class NoSlowTest {
         }
     }
 
-    private static void checkItem(Item item, int group) {
+    private static void checkItem(Item item) {
         var stack = new ItemStack(item);
         float factor = stack.getOrDefault(DataComponents.USE_EFFECTS, UseEffects.DEFAULT).speedMultiplier();
         require(factor >= 0 && factor < 1, "expected a slowdown for " + item);
-        for (int mask = 0; mask < 8; mask++) {
-            var options = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0);
-            for (int tick = 0; tick < 4; tick++) {
-                float result = options.multiplier(stack.getUseAnimation(), stack.has(DataComponents.FOOD), factor, true, tick);
-                float expected = (mask & group) != 0 && tick % 2 == 0 ? 1.0F : factor;
+        for (int mask = 0; mask < 4; mask++) {
+            var options = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0);
+            for (int tick = 0; tick < 32; tick++) {
+                float result = options.multiplier(true, item == Items.CROSSBOW, factor, true);
+                float expected = (mask & 2) == 0 || item == Items.CROSSBOW ? 1.0F : factor;
                 require(result == expected, item + " / " + mask + " / tick " + tick);
             }
         }
@@ -50,41 +49,37 @@ public final class NoSlowTest {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         var defaults = NoSlow.settings();
-        require(defaults.equals(new NoSlow.Settings(false, true, true, true)), "defaults");
-        for (int mask = 0; mask < 8; mask++) {
-            var settings = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0);
-            for (var animation : ItemUseAnimation.values()) {
-                int bit = animation == ItemUseAnimation.EAT ? 1 : animation == ItemUseAnimation.DRINK ? 2 : 4;
-                for (int tick = 0; tick < 32; tick++) {
-                    boolean fast = (mask & bit) != 0 && tick % 2 == 0;
-                    for (float original : new float[] {0F, 0.2F, 0.63F, 1F, 1.25F, -0.1F}) {
-                        float expected = fast && original >= 0F && original < 1F ? 1F : original;
-                        require(settings.multiplier(animation, false, original, true, tick) == expected,
-                                mask + " / " + animation + " / tick " + tick);
-                        require(settings.multiplier(animation, false, original, true, tick) == expected, "same tick");
-                        require(settings.multiplier(animation, false, original, false, tick) == original, "no server grant");
-                        require(defaults.multiplier(animation, false, original, true, tick) == original, "disabled module");
-                        require(settings.multiplier(animation, false, expected, true, tick) == expected, "idempotent");
-                    }
+        require(defaults.equals(new NoSlow.Settings(false, false, false)), "defaults");
+        for (int mask = 0; mask < 4; mask++) {
+            var settings = new NoSlow.Settings(true, (mask & 1) != 0, (mask & 2) != 0);
+            for (int held = 0; held < 4; held++) {
+                boolean ground = (held & 1) != 0;
+                boolean bow = (held & 2) != 0;
+                boolean fast = (held & mask) == mask;
+                for (float original : new float[] {0F, .2F, .63F, 1F, 1.25F, -.1F}) {
+                    float expected = fast && original >= 0F && original < 1F ? 1F : original;
+                    require(settings.multiplier(ground, bow, original, true) == expected, mask + " / " + held);
+                    require(settings.multiplier(ground, bow, original, false) == original, "no server grant");
+                    require(defaults.multiplier(ground, bow, original, true) == original, "disabled module");
+                    require(settings.multiplier(ground, bow, expected, true) == expected, "idempotent");
                 }
             }
-            require(settings.multiplier(null, false, 0.2F, true, 0) == 0.2F, "absent animation");
-            require(settings.multiplier(ItemUseAnimation.NONE, true, 0.6F, true, 0) ==
-                    ((mask & 1) != 0 ? 1F : 0.6F), "custom food with no animation");
-            require(settings.multiplier(ItemUseAnimation.NONE, true, 0.6F, true, 1) == 0.6F, "custom slow tick");
             var profile = new Properties();
+            profile.setProperty("noSlow.eating", "true");
+            profile.setProperty("noSlow.drinking", "false");
+            profile.setProperty("noSlow.usingItems", "true");
             require(settings.equals(settings.read(profile, "noSlow.", "module.No Slow")), "legacy profile");
             settings.writeOptions(profile, "noSlow.");
             profile.setProperty("module.No Slow", "true");
             require(settings.equals(defaults.read(profile, "noSlow.", "module.No Slow")), "profile round trip");
         }
         var invalid = new Properties();
-        invalid.setProperty("noSlow.eating", "invalid");
+        invalid.setProperty("noSlow.onlyGround", "invalid");
         try {
             defaults.read(invalid, "noSlow.", "module.No Slow");
             throw new AssertionError("accepted bad profile");
         } catch (IllegalArgumentException expected) {
-            require(expected.getMessage().contains("noSlow.eating"), "malformed setting");
+            require(expected.getMessage().contains("noSlow.onlyGround"), "malformed setting");
         }
         require(decode(1), "explicit allowance");
         require(!decode(0) && !decode(2) && !decode() && !decode(1, 0), "revocation and malformed payloads");
@@ -99,31 +94,28 @@ public final class NoSlowTest {
                     || state == NoSlowPermission.Access.SOLO_HOST
                     || state == NoSlowPermission.Access.REMOTE_GRANTED;
             require(state.allowed() == permitted, "session gate " + state);
-            var active = new NoSlow.Settings(true, true, true, true);
-            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed(), 0)
-                    == (permitted ? 1.0F : 0.2F), "session multiplier " + state);
-            require(active.multiplier(ItemUseAnimation.EAT, true, 0.2F, state.allowed(), 1) == 0.2F,
-                    "vanilla phase " + state);
+            var active = new NoSlow.Settings(true, true, true);
+            require(active.multiplier(true, true, 0.2F, state.allowed()) == (permitted ? 1.0F : 0.2F), "session multiplier " + state);
         }
-        checkItem(Items.GOLDEN_APPLE, 1);
-        checkItem(Items.ENCHANTED_GOLDEN_APPLE, 1);
-        checkItem(Items.POTION, 2);
-        checkItem(Items.MILK_BUCKET, 2);
-        checkItem(Items.HONEY_BOTTLE, 2);
-        checkItem(Items.BOW, 4);
-        checkItem(Items.CROSSBOW, 4);
-        checkItem(Items.SHIELD, 4);
-        checkItem(Items.TRIDENT, 4);
+        checkItem(Items.GOLDEN_APPLE);
+        checkItem(Items.ENCHANTED_GOLDEN_APPLE);
+        checkItem(Items.POTION);
+        checkItem(Items.MILK_BUCKET);
+        checkItem(Items.HONEY_BOTTLE);
+        checkItem(Items.BOW);
+        checkItem(Items.CROSSBOW);
+        checkItem(Items.SHIELD);
+        checkItem(Items.TRIDENT);
         int food = 0;
         for (var item : BuiltInRegistries.ITEM) {
             var stack = new ItemStack(item);
             if (stack.has(DataComponents.FOOD) && stack.has(DataComponents.CONSUMABLE)) {
-                checkItem(item, stack.getUseAnimation() == ItemUseAnimation.DRINK ? 2 : 1);
+                checkItem(item);
                 food++;
             }
         }
         require(food > 0, "empty registry");
-        System.out.println("PASS NoSlow: 32 alternating ticks, 8 option combinations, all animations, profiles, permission codec, "
+        System.out.println("PASS NoSlow: 32 continuous ticks, 4 masks x 4 combinations of ground and crossbow, profiles, permission codec, "
                 + food + " edible stacks, both golden apples, potion, milk, honey, bow/crossbow, shield, trident");
     }
 }

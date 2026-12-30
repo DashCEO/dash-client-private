@@ -2,6 +2,7 @@ package com.dash.client.client.render.sky;
 
 import com.dash.client.DashClient;
 import com.dash.client.client.SaveMode;
+import com.dash.client.client.SkyShader;
 import com.dash.client.client.Atmosphere;
 import com.dash.client.client.render.ShaderPackDefaults;
 import com.dash.client.client.render.DashGraphicsSettings;
@@ -36,6 +37,8 @@ public final class DashSkyRenderer {
     private static boolean drawnClouds;
     private static boolean drawnShadows;
     private static boolean packActive;
+    private static boolean drawPattern;
+    private static float patternFov;
     private static final SkyRenderState deferredSky = new SkyRenderState();
     private static Values failedSettings;
     private static int vao;
@@ -53,6 +56,10 @@ public final class DashSkyRenderer {
                                   float partialTick, boolean skyAllowed) {
         deferredSky.reset();
         packActive = ShaderPackDefaults.active();
+        drawPattern = skyAllowed && SkyShader.isEnabled() && !SaveMode.isPaused() && level != null
+                && level.dimensionType().skybox() == DimensionType.Skybox.OVERWORLD
+                && camera.getFluidInCamera() == FogType.NONE && RenderSystem.getDevice() instanceof GlDevice;
+        if (drawPattern) patternFov = (float) Math.toDegrees(2 * Math.atan(1.0 / projection.m11()));
         drawnSky = false;
         drawnClouds = false;
         drawnShadows = false;
@@ -88,7 +95,7 @@ public final class DashSkyRenderer {
     }
 
     public static boolean prepared() {
-        return settings != null && !packActive;
+        return (settings != null || drawPattern) && !packActive;
     }
 
     public static boolean shaderPackActive() { return packActive; }
@@ -104,6 +111,17 @@ public final class DashSkyRenderer {
     /** Leave Iris' geometry buffers alone. Explicit Dash presets use only far-plane pixels. */
     public static void finishShaderSky() {
         if (packActive && settings != null && !SaveMode.isPaused()) render(deferredSky);
+        if (packActive) drawSkyPattern();
+    }
+
+    /** Vanilla clears scene depth for its late gizmo pass. Draw in the actual sky pass
+     * before terrain. Iris instead retains world depth through its final composite. */
+    public static void drawSkyPattern() {
+        if (drawPattern) {
+            drawPattern = false;
+            if (vao == 0) vao = GL33C.glGenVertexArrays();
+            SkyShader.draw(vao, packActive, patternFov);
+        }
     }
 
     public static boolean usesCustomSky() {
@@ -199,6 +217,7 @@ public final class DashSkyRenderer {
 
     public static void resetWorld() {
         packActive = false;
+        drawPattern = false;
         deferredSky.reset();
         settings = null;
         FRAME.cloudSunDelta = Float.NaN;
@@ -213,6 +232,7 @@ public final class DashSkyRenderer {
 
     public static void shutdown() {
         resetWorld();
+        SkyShader.release();
         CLOUDS.close();
         ATMOSPHERE.close();
         SHADOWS.close();

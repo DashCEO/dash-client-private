@@ -89,19 +89,17 @@ final class DashModuleSettings {
             case "Trigger Bot" -> trigger(result);
             case "Aim Assist" -> aim(result);
             case "Jump Circles" -> jumpCircles(result);
-            case "RadiusVisualizer" -> radiusVisualizer(result);
+            case "RadiusVisualizer" -> ItemRadius.controls(result);
+            case "ItemTracker" -> ItemTracker.controls(result);
+            case "AuctionHelper" -> AuctionHelper.controls(result);
+            case "PearlTracer" -> PearlTracer.controls(result);
+            case "SkyShader" -> SkyShader.controls(result);
+            case "SwingAnimation" -> SwingAnimation.controls(result);
+            case "ElytraSwap" -> ElytraSwap.controls(result);
+            case "FreeCam" -> FreeCam.controls(result);
+            case "Velocity" -> Velocity.controls(result);
+            case "No Slow" -> NoSlow.controls(result);
             case "No Render" -> noRender(result);
-            case "No Slow" -> {
-                result.add(toggle("noSlow.eating", text("Під час їжі", "Во время еды", "While Eating"),
-                        text("Також обидва золоті яблука", "Включая оба золотых яблока", "Includes both golden apples"),
-                        () -> NoSlow.settings().eating(), NoSlow::setEating));
-                result.add(toggle("noSlow.drinking", text("Під час пиття", "Во время питья", "While Drinking"),
-                        text("Зілля, молоко, мед", "Зелья, молоко, мёд", "Potions, milk and honey"),
-                        () -> NoSlow.settings().drinking(), NoSlow::setDrinking));
-                result.add(toggle("noSlow.usingItems", text("Інші предмети", "Другие предметы", "While Using Items"),
-                        text("Щит, лук та інші предмети", "Щит, лук и другие предметы", "Shield, bow and other items"),
-                        () -> NoSlow.settings().usingItems(), NoSlow::setUsingItems));
-            }
             case "Auto Warden" -> {
                 result.add(choice("warden.mode", text("Коли на /spawn", "Когда на /spawn", "Return to /spawn"),
                         text("Через 31 с від відкриття останньої скрині", "Через 31 с после открытия последнего сундука",
@@ -243,9 +241,6 @@ final class DashModuleSettings {
                         text("Пропускати під час використання", "Пропускать во время использования", "Skip while using an item"),
                         "", Option.CLICK_SKIP_WHILE_USING));
             }
-            case "Velocity" -> result.add(slider("velocity.force", text("Сила відкидання", "Сила отбрасывания", "Knockback strength"),
-                    text("Частка отриманого відкидання", "Доля полученного отбрасывания", "Fraction of received knockback"),
-                    () -> Velocity.force(), v -> { Velocity.setForce(v.floatValue()); return true; }, 0, 1, .01));
             case "Atmosphere" -> atmosphere(result);
             case "Target ESP" -> result.addAll(targetEspControls());
             case "Marks" -> {
@@ -279,52 +274,6 @@ final class DashModuleSettings {
             };
             result.add(toggle("noRender." + effect.name().toLowerCase(java.util.Locale.ROOT), label, "",
                     () -> NoRender.selected(effect), enabled -> NoRender.setSelected(effect, enabled)));
-        }
-    }
-
-    private static void radiusVisualizer(List<Control> result) {
-        result.add(toggle("radius.enabled", text("Увімкнути візуалізацію радіуса", "Включить визуализацию радиуса", "Enable Radius Visualizer"),
-                text("Локальне коло біля гравця. Не підтверджує серверну зону або місце встановлення.",
-                        "Локальный круг около игрока. Не подтверждает серверную зону или место установки.",
-                        "Local player-centered display. Does not confirm server range or placement."),
-                RadiusVisualizer::isEnabled, RadiusVisualizer::setEnabled));
-        result.add(toggle("radius.measure", text("Виміряти радіус", "Измерить радиус", "Measure radius"),
-                text("Позначити центр і виміряти всі 360 точок контуру в блоках.",
-                        "Отметить центр и измерить все 360 точек контура в блоках.",
-                        "Mark the center and measure all 360 rim vertices in blocks."),
-                RadiusVisualizer::isMeasuring, RadiusVisualizer::setMeasuring));
-        for (var kind : RadiusVisualizer.ItemKind.values()) {
-            String id = "radius." + kind.id();
-            String label = kind.label() + (kind.fixedRadius() ? text(" · 10 блоків", " · 10 блоков", " · 10 blocks") : "");
-            result.add(toggle(id + ".show", label, text("Показувати, тримаючи предмет у будь-якій руці",
-                    "Показывать при удержании предмета в любой руке", "Show while holding this item in either hand"),
-                    () -> RadiusVisualizer.settings(kind).show(), v -> {
-                        var s = RadiusVisualizer.settings(kind);
-                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(v, s.radiusScale(), s.fillOpacity(), s.outlineThickness(), s.color()));
-                    }));
-            if (!kind.fixedRadius()) {
-                result.add(slider(id + ".scale", kind.label() + " · " + text("Масштаб радіуса", "Масштаб радиуса", "Radius scale"),
-                        text("Базовий радіус прикладу: ", "Базовый радиус примера: ", "Source display radius: ") + kind.defaultRadius(),
-                        () -> RadiusVisualizer.settings(kind).radiusScale(), v -> {
-                            var s = RadiusVisualizer.settings(kind);
-                            return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), v.doubleValue(), s.fillOpacity(), s.outlineThickness(), s.color()));
-                        }, .1, 3, .05));
-            }
-            result.add(slider(id + ".opacity", kind.label() + " · " + text("Прозорість заливки", "Прозрачность заливки", "Fill opacity"), "",
-                    () -> RadiusVisualizer.settings(kind).fillOpacity(), v -> {
-                        var s = RadiusVisualizer.settings(kind);
-                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), v.doubleValue(), s.outlineThickness(), s.color()));
-                    }, 0, 1, .01));
-            result.add(slider(id + ".thickness", kind.label() + " · " + text("Товщина контуру", "Толщина контура", "Outline thickness"), "",
-                    () -> RadiusVisualizer.settings(kind).outlineThickness(), v -> {
-                        var s = RadiusVisualizer.settings(kind);
-                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), v.doubleValue(), s.color()));
-                    }, .5, 6, .1));
-            result.add(new Control(id + ".color", Kind.COLOR, kind.label() + " · " + text("Колір", "Цвет", "Color"), "",
-                    () -> RadiusVisualizer.settings(kind).color(), value -> {
-                        var s = RadiusVisualizer.settings(kind);
-                        return RadiusVisualizer.update(kind, new RadiusVisualizer.ItemSettings(s.show(), s.radiusScale(), s.fillOpacity(), s.outlineThickness(), ((Number) value).intValue()));
-                    }, List.of(), 0, 0, 0));
         }
     }
 
@@ -550,9 +499,16 @@ final class DashModuleSettings {
                     "Скрывает только визуальные признаки выбранных эффектов.",
                     "Hide selected visuals while status effects stay active.");
             case "Target ESP" -> text("Анімована позначка поточної цілі", "Анимированная метка текущей цели", "Animated indicator around the current target");
-            case "RadiusVisualizer" -> text("Коло прикладу навколо гравця для предметів у руках; не серверний радіус чи прогноз встановлення.",
-                    "Круг примера вокруг игрока для предметов в руках; не серверный радиус или прогноз установки.",
-                    "Player-relative item display presets, not server ranges or placement predictions.");
+            case "RadiusVisualizer" -> text("Зони дії предметів у руках за їхнім описом", "Зоны действия предметов в руках по их описанию", "Item zones based on held item descriptions");
+            case "ItemTracker" -> text("Предмети поблизу й таймери їхніх ефектів", "Предметы поблизости и таймеры их эффектов", "Nearby item effects and timers");
+            case "AuctionHelper" -> text("Ціни за лот і за одиницю на аукціоні", "Цены за лот и за единицу на аукционе", "Auction lot and unit prices");
+            case "PlayerChams" -> text("Підсвічування моделей інших гравців", "Подсветка моделей других игроков", "Highlight other players’ models");
+            case "PearlTracer" -> text("Траєкторії польоту перлин Ендера", "Траектории полёта жемчуга Эндера", "Ender pearl flight paths");
+            case "WardenESP" -> text("Скрині й таймери в зоні Вардена", "Сундуки и таймеры в зоне Вардена", "Chests and timers in the Warden area");
+            case "SkyShader" -> text("Змінює вигляд неба та прозорість ефекту", "Меняет вид неба и прозрачность эффекта", "Sky effects with adjustable opacity");
+            case "SwingAnimation" -> text("Анімація замаху від першої особи", "Анимация замаха от первого лица", "First-person swing animation");
+            case "FreeCam" -> text("Вільний рух камери окремо від гравця", "Свободное движение камеры отдельно от игрока", "Move the camera independently of the player");
+            case "ElytraSwap" -> text("Перемикання між елітрами й нагрудником", "Переключение между элитрами и нагрудником", "Switch between elytra and chestplate");
             case "FTHelper" -> text("Розпізнавання предметів, підтверджені перезарядки та 3D-зони з перевірених даних.",
                     "Распознавание предметов, подтверждённые перезарядки и 3D-зоны по проверенным данным.",
                     "Item recognition, confirmed cooldowns and 3D zones from verified data.");
@@ -1012,14 +968,14 @@ final class DashModuleSettings {
         return AutoSwap.preference(defense).equals(matches.getFirst().key());
     }
 
-    private static Control toggle(String id, String label, String description, BooleanSupplier read, Function<Boolean, Boolean> write) {
+    static Control toggle(String id, String label, String description, BooleanSupplier read, Function<Boolean, Boolean> write) {
         return new Control(id, Kind.TOGGLE, label, description, () -> read.getAsBoolean(), v -> write.apply((Boolean) v), List.of(), 0, 0, 0);
     }
-    private static Control slider(String id, String label, String description, Supplier<Number> read,
+    static Control slider(String id, String label, String description, Supplier<Number> read,
                                   Function<Number, Boolean> write, double min, double max, double step) {
         return new Control(id, Kind.SLIDER, label, description, () -> read.get(), v -> write.apply((Number) v), List.of(), min, max, step);
     }
-    private static Control choice(String id, String label, String description, Supplier<Integer> read,
+    static Control choice(String id, String label, String description, Supplier<Integer> read,
                                   Function<Integer, Boolean> write, List<String> options) {
         return new Control(id, Kind.CHOICE, label, description, () -> read.get(), v -> write.apply(((Number) v).intValue()), options, 0, options.size() - 1, 1);
     }

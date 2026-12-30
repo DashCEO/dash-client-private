@@ -58,7 +58,7 @@ final class InventoryBindSupport {
     }
 
     static boolean assign(Minecraft client, KeyMapping mapping, InputConstants.Key key) {
-        if (InputConstants.UNKNOWN.equals(key) || hasConflict(client, mapping, key)) return false;
+        if (InputConstants.UNKNOWN.equals(key) || hasConflict(client, mapping, key, false)) return false;
         setKey(client, mapping, key);
         return true;
     }
@@ -67,10 +67,13 @@ final class InventoryBindSupport {
         setKey(client, mapping, InputConstants.UNKNOWN);
     }
 
-    private static boolean hasConflict(Minecraft client, KeyMapping own, InputConstants.Key key) {
+    private static boolean hasConflict(Minecraft client, KeyMapping own, InputConstants.Key key, boolean dispatch) {
         for (KeyMapping mapping : client.options.keyMappings) {
             if (mapping != own && SaveMode.isManagedBinding(mapping) && !mapping.isUnbound()
                     && KeyBindingHelper.getBoundKeyOf(mapping).equals(key)) {
+                // An imported profile may have assigned G/F before ElytraSwap existed.
+                // Its existing Dash action wins. New assignments still reject duplicate keys.
+                if (dispatch && ElytraSwap.defaultShortcut(mapping) && !ElytraSwap.defaultShortcut(own)) continue;
                 return true;
             }
         }
@@ -78,7 +81,7 @@ final class InventoryBindSupport {
     }
 
     static boolean conflicts(Minecraft client, KeyMapping mapping) {
-        return !mapping.isUnbound() && hasConflict(client, mapping, KeyBindingHelper.getBoundKeyOf(mapping));
+        return !mapping.isUnbound() && hasConflict(client, mapping, KeyBindingHelper.getBoundKeyOf(mapping), true);
     }
 
     private static void setKey(Minecraft client, KeyMapping mapping, InputConstants.Key key) {
@@ -106,7 +109,7 @@ final class InventoryBindSupport {
     }
 
     static boolean reservationActive(Minecraft client) {
-        return WardenModule.isRunning() || SwapBind.serializing(client)
+        return WardenModule.isRunning() || ElytraSwap.blocksMovement() || SwapBind.serializing(client)
                 || reservedPlayer != null && reservedPlayer == client.player && System.nanoTime() < reserveUntil;
     }
 

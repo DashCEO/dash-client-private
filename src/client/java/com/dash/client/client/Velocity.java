@@ -1,38 +1,45 @@
 package com.dash.client.client;
 
+import static com.dash.client.client.DashLanguage.text;
+
+import com.dash.client.client.core.DashRotationController;
+import java.util.List;
+import java.util.Properties;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
-import net.minecraft.tags.DamageTypeTags;
-import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
+/** The two donor event types are dispatched separately to avoid casting an unrelated packet. */
 public final class Velocity {
-    private static final int MATCH_TICKS = 2;
-    private static final int CORRECTION_TICKS = 40;
-    private static final double MIN_CORRECTION_DISTANCE_SQUARED = 0.05 * 0.05;
+    private enum Mode { NORMAL, LEGIT }
+    private static final ActionOptions CONFIG = new ActionOptions("dash-velocity.properties", Velocity::capture);
     private static boolean enabled;
-    private static float force;
-    private static LocalPlayer pendingPlayer;
-    private static int damageTick;
-    private static LocalPlayer lastReducedPlayer;
-    private static int reducedTick;
+    private static Mode mode = Mode.LEGIT;
+    private static boolean jump = true;
+    private static boolean respectForward = true;
+    private static Vec3 motion = Vec3.ZERO;
+    private static int tickTimer;
+    private static LocalPlayer damaged;
     private static ClientPacketListener fallbackConnection;
 
     private Velocity() {}
 
-    static boolean isEnabled() { return enabled; }
-    static float force() { return force; }
-    static void setForce(float value) { force = value; }
+    static void register() { CONFIG.register(Velocity::apply); }
+    static boolean isEnabled() { return enabled && !SaveMode.isPaused(); }
+    public static boolean isActive() { return isEnabled(); }
 
     static void toggle() {
+        if (SaveMode.isPaused()) return;
         enabled = !enabled;
         resetConnection();
+        CONFIG.save();
     }
 
     static void disable() {
@@ -40,95 +47,116 @@ public final class Velocity {
         resetConnection();
     }
 
-    public static boolean isActive() {
-        return enabled && !SaveMode.isPaused();
-    }
-
-    public static boolean isServerKnockback() {
-        return fallbackConnection != null && fallbackConnection == Minecraft.getInstance().getConnection();
-    }
-
     static void reset() {
-        pendingPlayer = null;
-        lastReducedPlayer = null;
+        motion = Vec3.ZERO;
+        tickTimer = 0;
+        damaged = null;
     }
 
-    static void resetConnection() {
+    private static void resetConnection() {
         reset();
         fallbackConnection = null;
     }
 
+    static void controls(List<DashModuleSettings.Control> out) {
+        out.add(DashModuleSettings.choice("velocity.mode", text("Режим відкидання", "Режим анти-отбрасывания", "Knockback mode"),
+                "", () -> mode.ordinal(), i -> { mode = Mode.values()[i]; reset(); return CONFIG.save(); },
+                List.of(text("Звичайний", "Обычный", "Normal"), text("Легітний", "Легитный", "Legit"))));
+        if (mode == Mode.LEGIT) {
+            out.add(DashModuleSettings.toggle("velocity.jump", text("Стрибати", "Прыгать в легит", "Jump when grounded"),
+                    "", () -> jump, v -> { jump = v; return CONFIG.save(); }));
+            out.add(DashModuleSettings.toggle("velocity.forward", text("Легітний", "Легитный", "Legit"),
+                    text("Зберігати рух уперед", "Сохранять движение вперёд", "Keep forward input"),
+                    () -> respectForward, v -> { respectForward = v; return CONFIG.save(); }));
+        }
+    }
+
+    static void capture(Properties p) {
+        p.setProperty("module.Velocity", Boolean.toString(enabled));
+        p.setProperty("velocity.mode", mode.name());
+        p.setProperty("velocity.jump", Boolean.toString(jump));
+        p.setProperty("velocity.forward", Boolean.toString(respectForward));
+    }
+
+    static boolean apply(Properties p) {
+        try {
+            boolean active = ActionOptions.flag(p, "module.Velocity", enabled);
+            Mode next = mode;
+            if (p.containsKey("velocity.mode")) next = Mode.valueOf(p.getProperty("velocity.mode"));
+            else if (p.containsKey("velocity.force")) {
+                // Only the former zero-force value maps to complete local cancellation.
+                float old = ActionOptions.number(p, "velocity.force", 1, 0, 1);
+                next = old == 0 ? Mode.NORMAL : Mode.LEGIT;
+                if (old == 1) active = false;
+            }
+            boolean nextJump = ActionOptions.flag(p, "velocity.jump", jump);
+            boolean nextForward = ActionOptions.flag(p, "velocity.forward", respectForward);
+            enabled = active;
+            mode = next;
+            jump = nextJump;
+            respectForward = nextForward;
+            reset();
+            return CONFIG.save();
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
     public static void onDamage(ClientboundDamageEventPacket packet) {
         LocalPlayer player = Minecraft.getInstance().player;
-        if (player == null || packet.entityId() != player.getId()) return;
-
-        pendingPlayer = null;
-        if (isActive() && !isServerKnockback() && force < 1.0F && isCombatDamage(packet)) {
-            pendingPlayer = player;
-            damageTick = player.tickCount;
+        if (!isActive() || player == null || packet.entityId() != player.getId()) return;
+        if (packet.getSource(player.level()).getEntity() instanceof Player) {
+            damaged = player;
+            tickTimer = player.tickCount;
+        } else {
+            reset();
         }
     }
 
-    private static boolean isCombatDamage(ClientboundDamageEventPacket packet) {
-        var type = packet.sourceType();
-        if (type.is(DamageTypeTags.IS_EXPLOSION) || type.is(DamageTypeTags.NO_IMPACT)) return false;
-
-        // Older translated protocols can report an ordinary hurt event without a source.
-        boolean legacyHurt = type.is(DamageTypes.GENERIC) && packet.sourceCauseId() < 0
-                && packet.sourceDirectId() < 0 && packet.sourcePosition().isEmpty();
-        return legacyHurt || type.is(DamageTypeTags.IS_PROJECTILE) || type.is(DamageTypeTags.IS_PLAYER_ATTACK)
-                || type.is(DamageTypes.PLAYER_ATTACK) || type.is(DamageTypes.MACE_SMASH)
-                || type.is(DamageTypes.MOB_ATTACK) || type.is(DamageTypes.MOB_ATTACK_NO_AGGRO)
-                || type.is(DamageTypes.STING) || type.is(DamageTypes.ARROW);
-    }
-
-    public static Vec3 adjustMotion(Entity entity, Vec3 received) {
-        if (pendingPlayer == null || entity != pendingPlayer) return received;
-
-        LocalPlayer player = pendingPlayer;
-        pendingPlayer = null;
-        int elapsed = player.tickCount - damageTick;
-        if (!isActive() || isServerKnockback() || player != Minecraft.getInstance().player
-                || elapsed < 0 || elapsed > MATCH_TICKS) {
-            return received;
-        }
-        Vec3 adjusted = player.getDeltaMovement().lerp(received, force);
-        if (adjusted.distanceToSqr(received) > 1.0E-12) {
-            lastReducedPlayer = player;
-            reducedTick = player.tickCount;
-        }
-        return adjusted;
+    /** Run from the existing local motion hook. A server position correction always wins. */
+    public static boolean onMotion(Entity entity, Vec3 received) {
+        Minecraft client = Minecraft.getInstance();
+        if (!isActive() || entity != client.player || client.getConnection() == fallbackConnection) return false;
+        if (mode == Mode.NORMAL) return true;
+        motion = new Vec3(received.x, 0.0, received.z);
+        return false;
     }
 
     public static void onPositionCorrection(ClientboundPlayerPositionPacket packet) {
+        if (isActive() && mode == Mode.NORMAL) fallbackConnection = Minecraft.getInstance().getConnection();
+        reset();
+    }
+
+    public static Input onInput(Input input) {
         Minecraft client = Minecraft.getInstance();
         LocalPlayer player = client.player;
-        pendingPlayer = null;
-        if (player == null || player != lastReducedPlayer) {
-            return;
-        }
-
-        int elapsed = player.tickCount - reducedTick;
-        if (!isActive() || elapsed < 0 || elapsed > CORRECTION_TICKS) {
+        if (!isActive() || mode != Mode.LEGIT || player == null || damaged != player || player.hurtTime <= 0) {
             reset();
-            return;
+            return input;
         }
+        int ticks = player.tickCount - tickTimer;
+        if (ticks < 0 || ticks > 10 || motion.lengthSqr() == 0.0 || client.screen != null
+                || client.getCameraEntity() != player || WardenModule.isRunning()) return input;
+        double angle = Mth.wrapDegrees((Math.toDegrees(Math.atan2(-motion.z, -motion.x)) - 90.0)
+                - DashRotationController.viewYaw(player, player.getYRot()));
+        return counterInput(input, angle, respectForward, jump, player.onGround());
+    }
 
-        PositionMoveRotation current = PositionMoveRotation.of(player);
-        PositionMoveRotation corrected = PositionMoveRotation.calculateAbsolute(current,
-                packet.change(), packet.relatives());
-        if (current.position().distanceToSqr(corrected.position()) <= MIN_CORRECTION_DISTANCE_SQUARED) {
-            return;
+    static Input counterInput(Input input, double angle, boolean preserve, boolean shouldJump, boolean grounded) {
+        if (preserve && input.forward() && Math.abs(angle) >= 140.0) return input;
+        float forward;
+        float strafe;
+        if (angle <= -45.0 || angle >= 45.0) {
+            forward = (angle > 135.0 || angle < -135.0) ? -1.0F : 0.0F;
+        } else {
+            forward = 1.0F;
         }
-
-        // Stop reducing future impulses when the server corrects movement after a reduced hit.
-        // Keep this fallback across respawns and pause/resume on the same connection.
-        fallbackConnection = client.getConnection();
-        reset();
-        if (fallbackConnection != null) {
-            client.gui.getChat().addMessage(Component.literal(
-                    "[Dash] Velocity: сервер скоригував позицію після удару. "
-                            + "Звичайне відкидання увімкнено до перепідключення або перемикання Velocity."));
+        if (angle < 45.0 || angle > 135.0) {
+            strafe = (angle > -45.0 || angle < -135.0) ? 0.0F : 1.0F;
+        } else {
+            strafe = -1.0F;
         }
+        return new Input(forward > 0, forward < 0, strafe > 0, strafe < 0,
+                input.jump() || shouldJump && grounded, input.shift(), input.sprint());
     }
 }

@@ -84,8 +84,8 @@ public final class DashBindInput {
     private static boolean dispatch(Minecraft client, InputConstants.Key key) {
         if (!canDispatch(client)) return false;
         for (Binding binding : bindings) {
-            if (matches(binding.key(), key)) {
-                return !InventoryBindSupport.conflicts(client, binding.key()) && binding.onPress().test(client);
+            if (matches(binding.key(), key) && !InventoryBindSupport.conflicts(client, binding.key())) {
+                return binding.onPress().test(client);
             }
         }
         return false;

@@ -66,6 +66,7 @@ final class CombatEquipment {
         Holder<Enchantment> protection = player.registryAccess().lookup(Registries.ENCHANTMENT)
                 .flatMap(registry -> registry.get(Enchantments.PROTECTION)).orElse(null);
         for (EquipmentSlot equipment : ARMOR_SLOTS) {
+            if (equipment == EquipmentSlot.CHEST && ElytraSwap.isEnabled() && player.getItemBySlot(equipment).is(Items.ELYTRA)) continue;
             int destination = InventoryMenu.ARMOR_SLOT_END - 1 - equipment.getIndex();
             int source = findArmorUpgrade(player, equipment, destination, protection);
             if (source >= 0 && equipArmor(client, player, source, destination)) return;
@@ -111,7 +112,7 @@ final class CombatEquipment {
         return protection == null ? 0 : EnchantmentHelper.getItemEnchantmentLevel(protection, stack);
     }
 
-    private static boolean equipArmor(Minecraft client, LocalPlayer player, int source, int destination) {
+    static boolean equipArmor(Minecraft client, LocalPlayer player, int source, int destination) {
         var inventory = player.getInventory();
         var menu = player.inventoryMenu;
         ItemStack upgrade = inventory.getItem(source).copy();

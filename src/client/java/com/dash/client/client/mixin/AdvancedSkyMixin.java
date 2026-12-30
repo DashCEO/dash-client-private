@@ -54,6 +54,7 @@ abstract class AdvancedSkyMixin {
                     vanilla.run();
                 }
             }
+            DashSkyRenderer.drawSkyPattern();
         });
     }
 

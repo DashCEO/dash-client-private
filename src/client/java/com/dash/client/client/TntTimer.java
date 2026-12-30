@@ -157,13 +157,13 @@ final class TntTimer {
             if (!Float.isFinite(projectedScale) || projectedScale <= 0) continue;
             float x = (float) ((projected.x + 1) * graphics.guiWidth() * .5);
             float y = (float) ((1 - projected.y) * graphics.guiHeight() * .5);
-            drawLabel(graphics, client, x, y, projectedScale, label(tnt.getFuse()));
+            drawLabel(graphics, client, x, y, projectedScale, label(tnt.getFuse()), TNT_ICON);
         }
         scales.keySet().retainAll(visibleIds);
     }
 
-    private static void drawLabel(GuiGraphics graphics, Minecraft client, float centerX, float centerY,
-                                  float projectedScale, String text) {
+    static void drawLabel(GuiGraphics graphics, Minecraft client, float centerX, float centerY,
+                          float projectedScale, String text, ItemStack icon) {
         var font = DashTypography.font(client.font);
         GigaFont msdf = DashRenderManager.ready() ? DashRenderManager.FONTS.font(Weight.MEDIUM) : null;
         if (msdf != null && !DashRenderManager.FONTS.supports(msdf, text)) msdf = null;
@@ -175,7 +175,7 @@ final class TntTimer {
         try {
             DashShape.fill(graphics, left, -13, left + width, 13, 8,
                     DashAppearance.panel(DashAppearance.background()));
-            graphics.renderItem(TNT_ICON, left + 10, -8);
+            graphics.renderItem(icon, left + 10, -8);
             if (msdf != null) {
                 DashUIRenderer.drawText(graphics, font, text, left + 32, -8.5F, 0xFFFFFFFF, false,
                         Weight.MEDIUM, TEXT_SIZE, DashUIRenderer.Alignment.LEFT);
