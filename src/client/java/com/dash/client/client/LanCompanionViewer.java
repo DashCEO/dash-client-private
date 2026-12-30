@@ -52,7 +52,4 @@ final class LanCompanionViewer extends LanViewer {
     @Override String waitLabel() {
         return LanCompanion.label(link.connected() ? "viewer_waiting" : "viewer_pairing").getString();
     }
-    @Override String barLabel(boolean control) {
-        return LanCompanion.label(control ? "viewer_control" : "viewer_watch").getString();
-    }
 }

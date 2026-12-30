@@ -135,6 +135,7 @@ tasks.withType(JavaCompile).configureEach {
 def companionOnly = ['**/LanCompanion*.class', '**/LanPairScreen*.class']
 tasks.named('jar') { exclude companionOnly }
 def companionNamed = tasks.register('companionNamed', Jar) {
+    inputs.property 'version', project.version
     archiveFileName.set("lan-companion-named.jar")
     destinationDirectory.set(layout.buildDirectory.dir('companion'))
     from(sourceSets.client.output) {

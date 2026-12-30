@@ -11,7 +11,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -82,14 +81,6 @@ public final class LanCompanion implements ClientModInitializer {
                 // A failed optional snapshot must never disconnect a player from their world.
                 fail(mc, "SCENE");
             }
-        });
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("lan-companion", "status"), (gui, dt) -> {
-            if (!paired() || active.owner == null) return;
-            Minecraft mc = Minecraft.getInstance();
-            Component hint = label(granted() ? "handoff" : "view");
-            int left = (mc.getWindow().getGuiScaledWidth() - mc.font.width(hint)) / 2;
-            gui.fill(left - 4, 32, left + mc.font.width(hint) + 4, 48, 0xDB151525);
-            gui.drawString(mc.font, hint, left, 36, granted() ? 0xFFFFCF8A : 0xFF95E7BC);
         });
     }
 

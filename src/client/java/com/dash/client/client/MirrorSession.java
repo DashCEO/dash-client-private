@@ -10,12 +10,10 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Input;
 import org.lwjgl.glfw.GLFW;
 
@@ -55,16 +53,6 @@ public final class MirrorSession {
             if (live != null && live.owner == connection) stop();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> stop());
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("dash-client", "mirror_status"), (g, delta) -> {
-            if (!hosting()) return;
-            Minecraft mc = Minecraft.getInstance();
-            String hint = !connected() ? "LAN  ·  /dashmirror" : live.controls.granted()
-                    ? text("ПК 2 керує · F8 повернути · F9 стоп", "ПК 2 управляет · F8 вернуть · F9 стоп", "PC 2 in control · F8 reclaim · F9 stop")
-                    : text("Перегляд · F8 передати · F9 стоп", "Просмотр · F8 передать · F9 стоп", "Watching · F8 hand over · F9 stop");
-            int x = (mc.getWindow().getGuiScaledWidth() - mc.font.width(hint)) / 2;
-            g.fill(x - 5, 34, x + mc.font.width(hint) + 5, 49, 0xC510101A);
-            g.drawString(mc.font, hint, x, 37, live.controls.granted() ? 0xFFFFCA80 : 0xFF90EBC7);
-        });
     }
 
     static boolean eligible(Minecraft mc) {
@@ -215,8 +203,6 @@ public final class MirrorSession {
         if (!wasConnected) {
             wasConnected = true;
             f8 = pressed;
-            mc.gui.setOverlayMessage(Component.literal(text("Другий ПК підключено · F8 передає керування",
-                    "Второй ПК подключён · F8 передаёт управление", "PC 2 connected · F8 hands over control")), false);
         }
         if (publisher != null && publisher.changeLevel(mc)) {
             controls.grant(false, now);

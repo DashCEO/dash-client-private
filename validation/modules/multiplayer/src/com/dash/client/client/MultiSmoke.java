@@ -310,6 +310,7 @@ public final class MultiSmoke implements ClientModInitializer {
                 if (moved && jumped && turned && ready("sent")) {
                     check(MirrorSession.granted() && mc.player.getInventory().getSelectedSlot() == 4, "control and hotbar slot");
                     pass("F8, manual movement, jump, yaw and item selection on PC 1");
+                    photo(mc, "host-moved");
                     mc.options.keyLeft.setDown(true);
                     next();
                 }
@@ -488,6 +489,7 @@ public final class MultiSmoke implements ClientModInitializer {
                         check(LanCompanion.granted(), "control unexpectedly revoked");
                         check(p.getInventory().getSelectedSlot() == 4, "selected slot not applied on PC 2");
                         pass("explicit F8, movement, jump and yaw");
+                        photo(mc, "host-moved");
                         mc.options.keyLeft.setDown(true);
                         next();
                     }

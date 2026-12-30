@@ -36,11 +36,6 @@ final class MirrorViewer extends LanViewer {
                 : text("Чекаємо на гру першого ПК", "Ожидаем игру первого ПК", "Waiting for host gameplay");
     }
 
-    @Override String barLabel(boolean control) {
-        String label = control ? text("Керування", "Управление", "Control") : text("Перегляд", "Просмотр", "Viewing");
-        return isScene() ? label + "  ·  " + DashClientClient.dashboardKeyLabel() : label;
-    }
-
     @Override boolean drawVideo(GuiGraphics g) { return MirrorSession.draw(this, g, width, height); }
     @Override void drawVideoHud(GuiGraphics g) {
         int cx = width / 2, cy = height / 2;

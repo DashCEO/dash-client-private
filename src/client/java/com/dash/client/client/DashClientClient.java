@@ -348,10 +348,6 @@ public class DashClientClient implements ClientModInitializer {
         return openMenuKey != null && openMenuKey.matches(event);
     }
 
-    static String dashboardKeyLabel() {
-        return openMenuKey == null ? "" : openMenuKey.getTranslatedKeyMessage().getString();
-    }
-
     // The replica has no connected game listener. Only run modules whose outputs belong to this screen.
     static boolean localModule(DashboardModule module) {
         return switch (module.id()) {

@@ -67,7 +67,6 @@ abstract class LanViewer extends Screen {
     abstract boolean recent();
     abstract boolean isScene();
     abstract String waitLabel();
-    abstract String barLabel(boolean control);
     abstract void endView();
     boolean beginLocal(KeyEvent event) { return false; }
     boolean localAction(KeyEvent event, boolean pressed) { return false; }
@@ -203,18 +202,13 @@ abstract class LanViewer extends Screen {
     @Override public void render(GuiGraphics g, int x, int y, float tick) {
         boolean scene = isScene();
         shown = reason == null && fresh() && (scene ? recent() : drawVideo(g));
-        int cx = width / 2, cy = height / 2;
         if (!shown) {
+            int cx = width / 2, cy = height / 2;
             g.fill(0, 0, width, height, 0xFF11141B);
             g.drawCenteredString(font, title, cx, cy - 18, 0xFFFFFFFF);
             g.drawCenteredString(font, reason != null ? reason : waitLabel(), cx, cy,
                     reason == null ? 0xFFADBBDC : 0xFFFFA28F);
         } else if (!scene) drawVideoHud(g);
-        String info = font.plainSubstrByWidth((scene ? "LAN 3D" : "LAN") + "  ·  " + barLabel(locked) + "  ·  Esc", width - 14);
-        int left = scene ? cx - font.width(info) / 2 : 7;
-        int top = scene ? Math.max(6, height - 84) : 6;
-        if (scene) g.fill(left - 4, top - 3, left + font.width(info) + 4, top + 11, 0xBF10141E);
-        g.drawString(font, info, left, top, locked ? 0xFF91FFC7 : 0xFFFFFFFF);
     }
 
     @Override public void removed() { resetLocal(); if (!settings) endView(); }
