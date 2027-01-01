@@ -1,68 +1,77 @@
 package com.dash.client.client;
 
-import java.util.IdentityHashMap;
-import java.util.Map;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.ItemStack;
 
+/** Presentation state for a single HUD card. It never selects or controls a combat target. */
 final class TargetActivity {
-    private static final long RECENT_USE_NANOS = 2_500_000_000L;
-    private static final Map<LivingEntity, ObservedUse> recentUses = new IdentityHashMap<>();
+    private static final long VISIBLE_NANOS = 500_000_000L;
+    private static final long FADE_NANOS = 150_000_000L;
+    private static final long FACE_NANOS = 125_000_000L;
 
-    private TargetActivity() {
+    private static LivingEntity displayed;
+    private static long lastSeen;
+    private static long firstFrame;
+    private static long faceChanged;
+    private static long previousFrame;
+    private static float health;
+    private static float opacity;
+    private static float faceOpacity;
+
+    private TargetActivity() {}
+
+    static LivingEntity current() { return displayed; }
+    static float health() { return health; }
+    static float opacity() { return opacity; }
+    static float faceOpacity() { return faceOpacity; }
+
+    static void reset() {
+        displayed = null;
+        lastSeen = firstFrame = faceChanged = previousFrame = 0;
+        health = opacity = faceOpacity = 0;
     }
 
-    static void tick(Minecraft client, LivingEntity target) {
-        if (SaveMode.isPaused() || client.level == null || client.player == null) {
+    // Also release the reference if no HUD frames are rendered (e.g. F1, menus).
+    static void tick(Minecraft client) {
+        if (displayed != null && (client.player == null || !client.player.isAlive()
+                || displayed.level() != client.level || System.nanoTime() - lastSeen >= VISIBLE_NANOS)) {
+            reset();
+        }
+    }
+
+    static void update(LivingEntity active, long now) {
+        if (active == null && displayed == null) return;
+        if (active != null) {
+            if (displayed == null) firstFrame = now;
+            if (active != displayed) {
+                displayed = active;
+                faceChanged = now;
+                // A new opponent must never inherit the previous opponent's HP animation.
+                health = fraction(active);
+            }
+            lastSeen = now;
+        } else if (now - lastSeen >= VISIBLE_NANOS) {
             reset();
             return;
         }
 
-        long now = System.nanoTime();
-        recentUses.entrySet().removeIf(entry -> entry.getKey().level() != client.level
-                || !entry.getKey().isAlive() || now - entry.getValue().observedAt() >= RECENT_USE_NANOS);
-
-        for (AbstractClientPlayer player : client.level.players()) {
-            if (player != client.player && player.isAlive()) {
-                observe(player, now);
-            }
-        }
-        if (target != null && !(target instanceof AbstractClientPlayer)
-                && target.level() == client.level && target.isAlive()) {
-            observe(target, now);
-        }
+        // Match the reference's 0.15 blend at 60 FPS without tying animation speed to FPS.
+        float blend = 1.0F - (float) Math.exp(-Math.max(0L, now - previousFrame) / 103_000_000.0);
+        health += (fraction(displayed) - health) * blend;
+        previousFrame = now;
+        float visible = smooth((VISIBLE_NANOS - (now - lastSeen)) / (float) FADE_NANOS);
+        opacity = smooth((now - firstFrame) / (float) FACE_NANOS) * visible;
+        faceOpacity = smooth((now - faceChanged) / (float) FACE_NANOS);
     }
 
-    static void reset() {
-        recentUses.clear();
+    static float fraction(LivingEntity entity) {
+        float ratio = entity.getHealth() / Math.max(1.0F, entity.getMaxHealth());
+        return Float.isFinite(ratio) ? Mth.clamp(ratio, 0, 1) : 0;
     }
 
-    static ItemStack activeItem(LivingEntity entity) {
-        return entity.isUsingItem() ? entity.getUseItem() : ItemStack.EMPTY;
-    }
-
-    static ItemStack recentItem(LivingEntity entity) {
-        ObservedUse use = recentUses.get(entity);
-        if (use == null || System.nanoTime() - use.observedAt() >= RECENT_USE_NANOS) {
-            return ItemStack.EMPTY;
-        }
-        return use.item();
-    }
-
-    private static void observe(LivingEntity entity, long now) {
-        ItemStack item = activeItem(entity);
-        if (item.isEmpty()) {
-            return;
-        }
-
-        ObservedUse previous = recentUses.get(entity);
-        ItemStack snapshot = previous != null && ItemStack.isSameItemSameComponents(previous.item(), item)
-                ? previous.item() : item.copyWithCount(1);
-        recentUses.put(entity, new ObservedUse(snapshot, now));
-    }
-
-    private record ObservedUse(ItemStack item, long observedAt) {
+    private static float smooth(float t) {
+        t = Mth.clamp(t, 0, 1);
+        return t * t * (3 - 2 * t);
     }
 }

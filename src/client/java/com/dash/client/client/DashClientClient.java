@@ -75,11 +75,6 @@ public class DashClientClient implements ClientModInitializer {
     private static MobEffectInstance dashNightVisionEffect;
 
 
-    private static final StringBuilder SB = new StringBuilder();
-    private static final EquipmentSlot[] HUD_ARMOR_SLOTS = {
-            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-    };
-
     // ==================== GETTERS ====================
 
     public static boolean isNoFireEnabled() {
@@ -208,6 +203,7 @@ public class DashClientClient implements ClientModInitializer {
             case TOTEMS -> totemCounterEnabled;
             case HELPER -> com.dash.client.client.helper.HelperConfig.get().hud();
             case HIT_FEEDBACK -> HudSettings.hitFeedback();
+            default -> false;
         };
     }
 
@@ -273,7 +269,8 @@ public class DashClientClient implements ClientModInitializer {
             NoRender.clearView();
             ManualHitFeedback.clear();
             TargetEsp.clear();
-            TargetActivity.reset();
+            DashHudLayout.clearTransient();
+            DashTelemetry.reset();
             pendingHits.clear();
             dashNightVisionEffect = null;
         });
@@ -309,9 +306,13 @@ public class DashClientClient implements ClientModInitializer {
         registerModuleTick(DashBindInput::tick);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (SaveMode.isPaused()) {
+                DashHudLayout.clearTransient();
+                DashTelemetry.reset();
                 PauseManager.discardBindingInput();
                 return;
             }
+            DashHudLayout.tick(client);
+            DashTelemetry.tick(client,DashHudLayout.enabled(Widget.COOLDOWNS));
             ManualHitFeedback.tick(client);
             if (!hitParticlesEnabled || client.player == null || client.level == null) {
                 pendingHits.clear();
@@ -319,7 +320,7 @@ public class DashClientClient implements ClientModInitializer {
                 expirePendingHits(System.nanoTime());
             }
             if (targetHudEnabled) {
-                TargetActivity.tick(client, getAimedTarget(client));
+                TargetActivity.tick(client);
             } else {
                 TargetActivity.reset();
             }
@@ -355,10 +356,10 @@ public class DashClientClient implements ClientModInitializer {
                     if (client.player == null || client.level == null || client.options.hideGui) {
                         return;
                     }
-                    if (client.screen instanceof DashDashboardScreen) return;
+                    if (client.screen instanceof DashDashboardScreen || client.screen instanceof DashHudEditor) return;
                     boolean paused = SaveMode.isPaused();
                     boolean showActiveStatus = !paused && client.screen == null && isMultiplayerWorld(client);
-                    if (showActiveStatus) drawActiveStatus(graphics, client);
+                    if (showActiveStatus && !hudEnabled) drawActiveStatus(graphics, client);
                     if (paused) return;
 
                     if (targetRenderEnabled) {
@@ -391,13 +392,12 @@ public class DashClientClient implements ClientModInitializer {
                     }
 
                     drawHud(graphics, client, showActiveStatus);
-            HelperHUD.render(graphics, client);
                 }
         );
         com.dash.client.client.runtime.LoaderRuntimeBridge.register();
     }
 
-    private static boolean isMultiplayerWorld(Minecraft client) {
+    static boolean isMultiplayerWorld(Minecraft client) {
         var listener = client.getConnection();
         if (listener == null || !listener.getConnection().isConnected()) return false;
         // The LAN host still uses the integrated server's memory connection.
@@ -419,66 +419,11 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
-        LivingEntity target = targetHudEnabled ? getAimedTarget(client) : null;
-        var displayedEffects = NoRender.visibleEffects(client.player.getActiveEffects());
-        float scale = Math.min(HudSettings.scale(), Math.min(
-                graphics.guiHeight() / 224.0F, graphics.guiWidth() / 120.0F));
-        var pose = graphics.pose();
-        pose.pushMatrix();
-        try {
-            pose.scale(scale);
-            int x = 8;
-            int y = reserveStatusSpace ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
-            int gap = DashAppearance.hudSpacing();
-
-            if (fpsEnabled && DashHudLayout.begin(graphics, Widget.FPS, x, y, 104, 13, scale)) {
-                try {
-                    int fps = client.getFps();
-                    int color = fps >= 120 ? HudSettings.secondary() : fps >= 60 ? HudSettings.accent() : 0xFFFFBE87;
-                    DashHud.drawMetric(graphics, client.font, x, y, "FPS", Integer.toString(fps), color);
-                } finally { DashHudLayout.end(graphics); }
-                y += 13 + gap;
-            }
-            if (keysEnabled && DashHudLayout.begin(graphics, Widget.KEYSTROKES, x, y, 104, 13, scale)) {
-                try { DashHud.drawKeys(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                y += 13 + gap;
-            }
-            if (HudSettings.hitFeedback() && DashHudLayout.begin(graphics, Widget.HIT_FEEDBACK, x, y, 104, 13, scale)) {
-                try { y = ManualHitFeedback.draw(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-            }
-            if (totemCounterEnabled && DashHudLayout.enabled(Widget.TOTEMS)) {
-                int totems = countItem(client.player, Items.TOTEM_OF_UNDYING);
-                if ((totems > 0 || !HudSettings.hideEmpty())
-                        && DashHudLayout.begin(graphics, Widget.TOTEMS, x, y, 104, 13, scale)) {
-                    try {
-                        DashHud.drawMetric(graphics, client.font, x, y, text("ТОТЕМИ", "ТОТЕМЫ", "TOTEMS"),
-                                Integer.toString(totems), HudSettings.accent());
-                    } finally { DashHudLayout.end(graphics); }
-                    y += 13 + gap;
-                }
-            }
-
-            if (armorHudEnabled && DashHudLayout.begin(graphics, Widget.ARMOR, x, y, 104, 40, scale)) {
-                int before = y;
-                try { y = drawArmorHud(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                if (y != before) y += gap - 2;
-            }
-            int potionRows = Math.max(1, Math.min(5, displayedEffects.size()));
-            if (potionHudEnabled && DashHudLayout.begin(graphics, Widget.POTIONS, x, y, 104, potionRows * 15 - 2, scale)) {
-                try { drawPotionHud(graphics, client, displayedEffects, x, y); }
-                finally { DashHudLayout.end(graphics); }
-            }
-        } finally {
-            pose.popMatrix();
-        }
-        if (targetHudEnabled) {
-            DashHud.drawTarget(graphics, client, target);
-        }
+        DashHud.drawPanels(graphics,client,reserveStatusSpace);
+        HelperHUD.render(graphics,client);
+        if (targetHudEnabled) DashHud.drawTarget(graphics,client,getAimedTarget(client));
+        DashHudLayout.drawExtras(graphics,client);
     }
-
 
     // ==================== RENDER LINE ====================
 
@@ -607,135 +552,6 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private record PendingHit(Player player, LivingEntity target, long time) {}
-
-    // ==================== ARMOR HUD ====================
-
-    private static int drawArmorHud(
-            GuiGraphics graphics,
-            Minecraft client,
-            int x,
-            int y
-    ) {
-        Player player = client.player;
-
-        if (player == null) return y;
-        if (HudSettings.hideEmpty() && !player.hasItemInSlot(EquipmentSlot.HEAD)
-                && !player.hasItemInSlot(EquipmentSlot.CHEST) && !player.hasItemInSlot(EquipmentSlot.LEGS)
-                && !player.hasItemInSlot(EquipmentSlot.FEET)) return y;
-
-        DashHud.panel(graphics, x, y, x + 104, y + 40);
-
-        Font font = DashTypography.font(client.font);
-        DashUIRenderer.drawString(graphics, font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
-                HudSettings.textColor(HudSettings.accent()), false);
-
-        for (int i = 0; i < HUD_ARMOR_SLOTS.length; i++) {
-            ItemStack stack = player.getItemBySlot(HUD_ARMOR_SLOTS[i]);
-            int drawX = x + 6 + i * 24;
-
-            if (!stack.isEmpty()) {
-                graphics.renderItem(stack, drawX, y + 13);
-
-                String durability = stack.isDamageableItem()
-                        ? String.valueOf(
-                                stack.getMaxDamage() - stack.getDamageValue()
-                        )
-                        : "OK";
-
-                DashUIRenderer.drawString(
-                        graphics,
-                        font,
-                        durability,
-                        drawX,
-                        y + 29,
-                        HudSettings.textColor(DashHud.textColor()), false
-                );
-            } else {
-                DashUIRenderer.drawString(
-                        graphics,
-                        font,
-                        "--",
-                        drawX + 2,
-                        y + 17,
-                        HudSettings.textColor(DashHud.mutedColor()), false
-                );
-            }
-        }
-
-        return y + 42;
-    }
-
-    // ==================== POTION HUD ====================
-
-    private static void drawPotionHud(
-            GuiGraphics graphics,
-            Minecraft client,
-            Collection<MobEffectInstance> displayedEffects,
-            int x,
-            int y
-    ) {
-        if (displayedEffects.isEmpty()) {
-            if (!HudSettings.hideEmpty()) {
-                DashHud.drawMetric(graphics, client.font, x, y, text("ЗІЛЛЯ", "ЗЕЛЬЯ", "POTIONS"),
-                        text("НЕМАЄ", "НЕТ", "NONE"), DashHud.MUTED);
-            }
-            return;
-        }
-
-        Font font = DashTypography.font(client.font);
-        int count = 0;
-        for (MobEffectInstance effect : displayedEffects) {
-            if (count >= 5) break;
-
-            String name = effect.getEffect().value()
-                    .getDisplayName().getString();
-
-            int seconds = effect.getDuration() / 20;
-
-            SB.setLength(0);
-            SB.append(seconds / 60).append(":");
-
-            int s = seconds % 60;
-
-            if (s < 10) {
-                SB.append("0");
-            }
-
-            SB.append(s);
-
-            String duration = effect.isInfiniteDuration() ? "∞" : SB.toString();
-            int durationX = x + 98 - DashUIRenderer.width(font, duration);
-            DashHud.panel(graphics, x, y, x + 104, y + 13);
-            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
-                    HudSettings.textColor(DashHud.textColor()), false);
-            DashUIRenderer.drawString(graphics, font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
-
-            y += 15;
-            count++;
-        }
-    }
-
-    // ==================== INVENTORY ====================
-
-    private static int countItem(Player player, Item item) {
-        int count = 0;
-        var inventory = player.getInventory();
-
-        for (int i = 0; i < inventory.getContainerSize(); i++) {
-            ItemStack stack = inventory.getItem(i);
-            if (stack.is(item)) {
-                count += stack.getCount();
-            }
-        }
-
-        ItemStack offhand = player.getOffhandItem();
-
-        if (offhand.is(item)) {
-            count += offhand.getCount();
-        }
-
-        return count;
-    }
 
         private record Module(String label, String ukrainian, String russian,
                               BooleanSupplier enabledState, Runnable activate, Runnable configure) {

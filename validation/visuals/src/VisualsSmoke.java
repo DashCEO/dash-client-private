@@ -1,5 +1,11 @@
 package com.dash.client.client;
 
+import net.minecraft.world.effect.MobEffects;
+
+import net.minecraft.world.item.Items;
+
+import net.minecraft.world.item.ItemStack;
+
 import com.dash.client.client.render.sky.DashSkyRenderer;
 import java.nio.file.Path;
 import java.util.List;
@@ -111,7 +117,9 @@ public final class VisualsSmoke implements ClientModInitializer {
             case 65 -> VisualsControlsProbe.checkItems(c);
             case 84 -> VisualsControlsProbe.checkGeometry(c);
             case 90 -> VisualsControlsProbe.reset(c);
+            case 92 -> { hudChecks(); hudScene(c); }
             case 110 -> capture(c, "SUNRISE");
+            case 152 -> hudScene(c);
             case 115 -> Atmosphere.setCommandMode(5);
             case 175 -> capture(c, "MIDNIGHT");
             case 180 -> c.setScreen(new DashDashboardScreen());
@@ -143,7 +151,7 @@ public final class VisualsSmoke implements ClientModInitializer {
         var groups = registry.stream().collect(Collectors.groupingBy(m -> m.category(),
                 Collectors.mapping(m -> m.id(), Collectors.toSet())));
         require(registry.size() == 29 && groups.equals(CATALOG), "Wrong module set " + groups);
-        require(DashHudLayout.Widget.values().length == 9, "Wrong HUD widgets");
+        require(DashHudLayout.Widget.values().length == 18, "Wrong HUD widgets");
         require(DashConfigSession.root().getFileName().toString().equals("dash-visuals"), "Shared configuration");
         if (java.nio.file.Files.exists(c.gameDirectory.toPath().resolve("config/full-client-sentinel"))) {
             require(HudSettings.profile().scale() == .75F && HudSettings.profile().opacity() == 1.0F,
@@ -171,6 +179,55 @@ public final class VisualsSmoke implements ClientModInitializer {
     }
 
     // All world edits are limited to the new, disposable single-player fixture.
+    private static void hudScene(Minecraft mc) {
+        var p = mc.player;
+        var items = new net.minecraft.world.item.Item[]{Items.ENDER_PEARL, Items.GOLDEN_APPLE, Items.FIREWORK_ROCKET,
+                Items.IRON_SWORD, Items.GOLDEN_CARROT, Items.ENCHANTED_GOLDEN_APPLE, Items.WIND_CHARGE, Items.COBWEB,
+                Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.COOKED_BEEF, Items.SPLASH_POTION, Items.ARROW};
+        for (int i=0; i<27; ++i) {
+            var stack = new ItemStack(items[i%items.length]);
+            stack.setCount(Math.min(stack.getMaxStackSize(), 1+(i*7)%63));
+            p.getInventory().setItem(i+9,stack);
+            if (i<3) p.getCooldowns().addCooldown(stack, 90 + 40*i);
+        }
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD,new ItemStack(Items.DIAMOND_HELMET));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,new ItemStack(Items.DIAMOND_CHESTPLATE));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS,new ItemStack(Items.DIAMOND_LEGGINGS));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET,new ItemStack(Items.DIAMOND_BOOTS));
+        for (var type : java.util.List.of(MobEffects.ABSORPTION, MobEffects.SPEED, MobEffects.STRENGTH,
+                MobEffects.FIRE_RESISTANCE, MobEffects.RESISTANCE, MobEffects.REGENERATION))
+            p.addEffect(new net.minecraft.world.effect.MobEffectInstance(type, 3200, 1));
+        DashHudLayout.notify("Dash", "HUD");
+        DashHudLayout.notify("FreeLook", "Alt");
+        DashHudLayout.notify("Zoom", "C");
+    }
+
+    private static void hudChecks() {
+        var target = DashHudLayout.Widget.TARGET;
+        var fps = DashHudLayout.Widget.FPS;
+        require(DashHud.docked(fps), "default FPS");
+        DashHudLayout.move(fps, 29, 35, 700, 400);
+        require(!DashHud.docked(fps), "detach FPS");
+        DashHudLayout.reset(fps);
+        require(DashHud.docked(fps), "restore FPS");
+        DashHudLayout.move(target, 275, 110, 700, 400);
+        var snapshot = new java.util.Properties();
+        DashHudLayout.capture(snapshot);
+        DashHudLayout.resetPositions();
+        DashHudLayout.apply(snapshot);
+        require(Math.abs(DashHudLayout.positionX(target,700,400)-275)<1 &&
+                Math.abs(DashHudLayout.positionY(target,700,400)-110)<1, "fixed target save");
+        DashHudLayout.reset(target);
+        for (int width : new int[]{320,480,640,960,1280}) {
+            int height = Math.max(240, width*9/16);
+            for (var widget : DashHudLayout.Widget.values()) {
+                float x = DashHudLayout.positionX(widget,width,height), y = DashHudLayout.positionY(widget,width,height);
+                require(x>=-.01 && y>=-.01 && x+DashHudLayout.displayedWidth(widget,width,height)<=width+.1 &&
+                        y+DashHudLayout.displayedHeight(widget,width,height)<=height+.1, "widget bounds " + width + " " + widget);
+            }
+        }
+    }
+
     private void setupScene(Minecraft c) {
         var server = c.getSingleplayerServer();
         commands = server.submit(() -> {

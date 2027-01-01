@@ -4,6 +4,8 @@
   "package": "com.dash.client.client.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "DashHudClickMixin",
+    "TelemetryTimeMixin",
     "CosmicSkyMixin",
     "AdvancedSkyMixin",
     "AdvancedCloudMixin",
