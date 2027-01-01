@@ -2,6 +2,8 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.DashDashboardScreen.Icon;
+import net.minecraft.client.gui.Font;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -33,6 +35,7 @@ public final class DashHudLayout {
     private static final long[] CLICKS = new long[128];
     private static final Notice[] NOTICES = new Notice[4];
     private static final String[] ACTIVE_NAMES = new String[8];
+    private static final Icon[] ACTIVE_ICONS = new Icon[8];
     private static List<DashClientClient.DashboardModule> moduleList = List.of();
     private static boolean[] moduleStates = {};
     private static int clickHead;
@@ -62,25 +65,26 @@ public final class DashHudLayout {
     }
 
     enum Widget {
-        WATERMARK("Водяний знак", "Водяной знак", "Watermark", 200, 25, .50F, .00F),
+        WATERMARK("Водяний знак", "Водяной знак", "Watermark", 250, 18, .50F, .10F),
         FPS("FPS", "FPS", "FPS", 104, 13, .00F, .08F),
         PING("Пінг", "Пинг", "Ping", 104, 13, 1.00F, .00F),
         COORDINATES("Координати", "Координаты", "Coordinates", 166, 13, .00F, .91F),
         CPS("Кліки/с", "Клики/с", "CPS", 104, 13, .00F, .97F),
         KEYSTROKES("Клавіші руху", "Клавиши движения", "Keystrokes", 104, 13, .00F, .14F),
-        ARMOR("Броня", "Броня", "Armor", 104, 40, .00F, .26F),
-        POTIONS("Ефекти зілля", "Эффекты зелий", "Potions", 104, 28, .00F, .48F),
-        NOTIFICATIONS("Повідомлення", "Уведомления", "Notifications", 164, 24, .50F, .00F),
-        TARGET("Панель цілі", "Панель цели", "Target HUD", DashHud.TARGET_WIDTH, DashHud.TARGET_HEIGHT, .55F, .63F),
+        ARMOR("Броня", "Броня", "Armor", 92, 34, .50F, .99F),
+        POTIONS("Ефекти зілля", "Эффекты зелий", "Potions", 112, 67, .00F, .41F),
+        NOTIFICATIONS("Повідомлення", "Уведомления", "Notifications", 180, 20, .50F, .70F),
+        TARGET("Панель цілі", "Панель цели", "Target HUD", DashHud.TARGET_WIDTH, DashHud.TARGET_HEIGHT, .64F, .432F),
         ACTIVE_MODULES("Активні модулі", "Активные модули", "Active modules", 104, 45, 1.00F, .45F),
         WAYPOINTS("Мітки маршруту", "Точки маршрута", "Waypoints", 104, 13, .00F, .85F),
         STAFF("Модератори", "Модераторы", "StaffList", 104, 24, 1.00F, .36F),
-        KEYBINDS("Гарячі клавіші", "Горячие клавиши", "Keybinds", 104, 24, 1.00F, .23F),
+        KEYBINDS("Гарячі клавіші", "Горячие клавиши", "Keybinds", 112, 81, .16F, .23F),
         RADAR("Радар", "Радар", "Radar", 104, 31, 1.00F, .14F),
         SERVER_TPS("TPS сервера", "TPS сервера", "Server TPS", 104, 13, 1.00F, .07F),
-        COOLDOWNS("Перезарядка", "Перезарядки", "Cooldowns", 104, 13, 1.00F, .30F),
+        COOLDOWNS("Перезарядка", "Перезарядки", "Cooldowns", 112, 67, .32F, .23F),
         TOTEMS("Тотеми", "Тотемы", "Totems", 104, 13, .00F, .58F),
         HIT_FEEDBACK("Останній удар", "Последний удар", "Hit feedback", 104, 30, .00F, .68F),
+        INVENTORY("Інвентар", "Инвентарь", "Inventory", 166, 58, .50F, .80F),
         HELPER("FT Helper", "FT Helper", "FT Helper", 180, 55, .00F, .76F);
 
         final String uk;
@@ -107,7 +111,7 @@ public final class DashHudLayout {
 
         boolean usesLegacyFeature() {
             return switch (this) {
-                case ACTIVE_MODULES, CPS, COORDINATES, NOTIFICATIONS -> false;
+                case ACTIVE_MODULES, CPS, COORDINATES, NOTIFICATIONS, INVENTORY -> false;
                 default -> true;
             };
         }
@@ -130,14 +134,18 @@ public final class DashHudLayout {
         private float y = Float.NaN;
     }
 
-    private record Notice(String title, String detail, long started) {}
+    private record Notice(String title, String detail, long started, Icon icon) {}
 
     private DashHudLayout() {}
 
     static boolean enabled(Widget widget) {
         if (widget.usesLegacyFeature()) return DashClientClient.hudWidgetFeatureEnabled(widget);
         int visibility = entry(widget).visibility;
-        return visibility >= 0 ? visibility == 1 : widget == Widget.COORDINATES;
+        if (visibility >= 0) return visibility == 1;
+        return switch (widget) {
+            case COORDINATES, CPS, NOTIFICATIONS, INVENTORY -> true;
+            default -> false;
+        };
     }
 
     static void toggle(Widget widget) {
@@ -279,7 +287,7 @@ public final class DashHudLayout {
 
     static float positionY(Widget widget, int width, int height) {
         if (widget == Widget.WATERMARK) {
-            return (float) (35.0 / Math.max(1.0, Minecraft.getInstance().getWindow().getGuiScale()));
+            return Math.min(height*.105F, Math.max(MARGIN, height - MARGIN - displayedHeight(widget,width,height)));
         }
         float span = Math.max(0, height - 2 * MARGIN - displayedHeight(widget, width, height));
         float custom = entry(widget).y;
@@ -294,7 +302,7 @@ public final class DashHudLayout {
 
     private static float verticalAnchorSpan(Widget widget, int width, int height) {
         // Existing hudLayout.target.y values use a 34-unit reference card. Keep that reference
-        // for both drag and restore. The visible 36-unit card is clamped at the bottom edge.
+        // for both drag and restore. The visible card is clamped at the bottom edge.
         float referenceHeight = widget == Widget.TARGET
                 ? 34 * displayedScale(widget, width, height) : displayedHeight(widget, width, height);
         return Math.max(0, height - 2 * MARGIN - referenceHeight);
@@ -302,14 +310,17 @@ public final class DashHudLayout {
 
     private static float displayedScale(Widget widget, int width, int height) {
         var bounds = bounds(widget);
-        float base = bounds.scale > 0 ? bounds.scale : HudSettings.scale();
-        int w = bounds.width;
-        int h = bounds.height;
+        float base = widget == Widget.HELPER && bounds.scale > 0 ? bounds.scale : DashHud.scale(width,height);
+        if (widget == Widget.WATERMARK) base = DashHud.stripScale(width,height);
+        if (widget == Widget.KEYBINDS || widget == Widget.POTIONS || widget == Widget.COOLDOWNS)
+            base = DashHud.panelScale(width,height);
+        int w = bounds.width == 0 ? widget.width : bounds.width;
+        int h = bounds.height == 0 ? widget.height : bounds.height;
         if (widget == Widget.TARGET) {
             // Identical in the editor and in game, even before the first target appears.
             w = widget.width;
             h = widget.height;
-            base = Math.min(HudSettings.scale(), width * .44F / (w + 28));
+            base = Math.min(DashHud.scale(width,height), width * .44F / (w + 28));
         }
         float maxX = (width - 2F * MARGIN) / Math.max(1, w);
         float maxY = (height - 2F * MARGIN) / Math.max(1, h);
@@ -427,11 +438,15 @@ public final class DashHudLayout {
     }
 
     static void notify(String title, String detail) {
+        notify(title,detail,Icon.DASH);
+    }
+
+    private static void notify(String title, String detail, Icon icon) {
         if (!enabled(Widget.NOTIFICATIONS) || SaveMode.isPaused()) return;
         if (noticeCount == NOTICES.length) {
             System.arraycopy(NOTICES, 1, NOTICES, 0, --noticeCount);
         }
-        NOTICES[noticeCount++] = new Notice(title, detail, System.nanoTime());
+        NOTICES[noticeCount++] = new Notice(title, detail, System.nanoTime(), icon);
     }
 
     static void tick(Minecraft client) {
@@ -442,10 +457,12 @@ public final class DashHudLayout {
         }
         boolean changedWorld = world != client.level;
         if (changedWorld) {
+            DashHud.clear();
             world = client.level;
             clickCount = 0;
             clearNotices();
         }
+        DashHud.sample(client);
         long now = System.nanoTime();
         expireClicks(now);
         if (enabled(Widget.CPS) && sampledClicks != clickCount) {
@@ -475,6 +492,7 @@ public final class DashHudLayout {
     }
 
     static void clearTransient() {
+        DashHud.clear();
         clickHead = 0;
         clickCount = 0;
         sampledClicks = -1;
@@ -511,11 +529,14 @@ public final class DashHudLayout {
             boolean on = module.enabled().getAsBoolean();
             if (on) {
                 activeCount++;
-                if (visibleActiveCount < ACTIVE_NAMES.length) ACTIVE_NAMES[visibleActiveCount++] = module.label().get();
+                if (visibleActiveCount < ACTIVE_NAMES.length && enabled(Widget.ACTIVE_MODULES)) {
+                    ACTIVE_ICONS[visibleActiveCount] = DashTelemetry.categoryIcon(module.category());
+                    ACTIVE_NAMES[visibleActiveCount++] = module.label().get();
+                }
             }
             if (!initial && on != moduleStates[i]) {
                 notify(module.label().get(), on ? text("Увімкнено", "Включено", "Enabled")
-                        : text("Вимкнено", "Выключено", "Disabled"));
+                        : text("Вимкнено", "Выключено", "Disabled"), DashTelemetry.categoryIcon(module.category()));
             }
             moduleStates[i] = on;
         }
@@ -523,103 +544,103 @@ public final class DashHudLayout {
         if (overflow != oldOverflow) activeOverflow = overflow > 0 ? "+" + overflow : "";
     }
 
-    static void drawExtras(GuiGraphics graphics, Minecraft client) {
-        if (SaveMode.isPaused() || client.level == null || client.player == null) return;
-        int height = graphics.guiHeight();
-        int width = graphics.guiWidth();
-        metric(graphics, client, Widget.COORDINATES, 8, height - 51, Widget.COORDINATES.width, "XYZ", coordinates);
-        metric(graphics, client, Widget.CPS, 8, height - 35, METRIC_WIDTH, "CPS", rate);
-        if (waypoint != null) metric(graphics, client, Widget.WAYPOINTS, 8, height - 67, METRIC_WIDTH,
-                text("Мітка", "Метка", "Mark"), waypoint);
-        drawActive(graphics, client, width - METRIC_WIDTH - 8, height / 2);
-        drawNotifications(graphics, client);
+    static int cps() { return clickCount; }
+
+    static boolean detached(Widget widget) {
+        var e = entry(widget);
+        return Float.isFinite(e.x) || Float.isFinite(e.y);
+    }
+
+    static void drawExtras(GuiGraphics g, Minecraft mc) {
+        if (SaveMode.isPaused() || mc.level==null || mc.player==null) return;
+        int h=g.guiHeight(), w=g.guiWidth();
+        float scale=DashHud.scale(w,h);
+        // Vanilla chat ends 40 GUI units above the bottom. Keep the readout below it and clear of the hotbar.
+        int y = h - 36;
+        int xyzX = 6;
+        if (xyzX + Widget.COORDINATES.width * scale * size(Widget.COORDINATES) > w * .5F - 116) {
+            xyzX = Math.round((w - Widget.COORDINATES.width * scale * size(Widget.COORDINATES)) * .5F);
+            y = Math.round(h * .105F + 45 * scale);
+        }
+        metric(g, mc, Widget.COORDINATES, xyzX, y, Widget.COORDINATES.width, "XYZ", coordinates);
+        if (!DashHud.docked(Widget.CPS)) metric(g, mc, Widget.CPS, 6, h-21, METRIC_WIDTH, "CPS", rate);
+        if (waypoint != null) metric(g,mc,Widget.WAYPOINTS,6,h-52,METRIC_WIDTH,
+                text("Мітка","Метка","Mark"),waypoint);
+        drawActive(g,mc,Math.round(w-METRIC_WIDTH*scale-6), h/2);
+        drawNotifications(g,mc);
     }
 
     private static void metric(GuiGraphics graphics, Minecraft client, Widget widget,
                                int x, int y, int width, String label, String value) {
-        if (!beginProjected(graphics, widget, x, y, width, METRIC_HEIGHT, HudSettings.scale())) return;
+        if (!beginProjected(graphics, widget, x, y, width, METRIC_HEIGHT,
+                DashHud.scale(graphics.guiWidth(),graphics.guiHeight()))) return;
         try {
-            if (width == METRIC_WIDTH) {
-                DashHud.drawMetric(graphics, client.font, 0, 0, label, value, HudSettings.accent());
-            } else {
-                var font = DashTypography.font(client.font);
-                DashHud.panel(graphics, 0, 0, width, METRIC_HEIGHT);
-                DashUIRenderer.drawString(graphics, font, label, 6, 3, HudSettings.textColor(DashHud.mutedColor()), false);
-                String amount = DashHud.fit(font, value, width - 30);
-                DashUIRenderer.drawString(graphics, font, amount, width - DashUIRenderer.width(font, amount) - 6, 3,
-                        HudSettings.textColor(DashHud.textColor()), false);
-            }
-        } finally {
-            end(graphics);
-        }
+            Font font = DashTypography.font(client.font);
+            var b = HudCanvas.begin(graphics,font,0,0,width,METRIC_HEIGHT,1);
+            b.surface(0,0,width,METRIC_HEIGHT);
+            b.icon(widget==Widget.CPS ? Icon.FULL : Icon.PIN,4,2,b.accent());
+            b.text(label,17,3,HudCanvas.MUTED);
+            String amount = DashHud.fit(font,value,width-27-b.measure(label));
+            b.text(amount,width-b.measure(amount)-6,3,HudCanvas.WHITE,true);
+            b.flush();
+        } finally { end(graphics); }
     }
 
-    private static void drawActive(GuiGraphics graphics, Minecraft client, int x, int y) {
-        if (activeCount == 0) return;
-        int spacing = 12 + DashAppearance.hudSpacing();
+    private static void drawActive(GuiGraphics g, Minecraft mc, int x, int y) {
+        if (activeCount == 0 || !enabled(Widget.ACTIVE_MODULES)) return;
         int overflow = activeCount - visibleActiveCount;
-        int height = (visibleActiveCount + (overflow > 0 ? 1 : 0)) * spacing + 3;
-        if (!beginProjected(graphics, Widget.ACTIVE_MODULES, x, y, METRIC_WIDTH, height, HudSettings.scale())) return;
+        int n = visibleActiveCount + (overflow>0 ? 1 : 0);
+        int height = DashHud.listHeight(n);
+        if (!beginProjected(g,Widget.ACTIVE_MODULES,x,y,METRIC_WIDTH,height,DashHud.scale(g.guiWidth(),g.guiHeight()))) return;
         try {
-            var font = DashTypography.font(client.font);
-            DashHud.panel(graphics, 0, 0, METRIC_WIDTH, height);
-            for (int i = 0; i < visibleActiveCount; i++) {
-                int top = 3 + i * spacing;
-                DashShape.fill(graphics, 5, top + 1, 7, top + 8, 1, HudSettings.color(HudSettings.accent()));
-                DashUIRenderer.drawString(graphics, font, DashHud.fit(font, ACTIVE_NAMES[i], METRIC_WIDTH - 16), 10,
-                        top, HudSettings.textColor(DashHud.textColor()), false);
+            var font = DashTypography.font(mc.font);
+            var b = HudCanvas.begin(g,font,0,0,METRIC_WIDTH,height,1);
+            b.header(text("Активні","Активны","Enabled"),Icon.ELEMENTS,0,0,METRIC_WIDTH,n*DashHud.rowHeight());
+            for (int i=0;i<n;i++) {
+                int top = DashHud.LIST_TOP+i*DashHud.rowHeight();
+                b.icon(i<visibleActiveCount ? ACTIVE_ICONS[i] : Icon.GRID,5,top-1,b.accent());
+                b.text(DashHud.fit(font,i<visibleActiveCount ? ACTIVE_NAMES[i] : activeOverflow,METRIC_WIDTH-21),
+                        17,top,HudCanvas.WHITE);
             }
-            if (overflow > 0) {
-                DashUIRenderer.drawString(graphics, font, activeOverflow, 10, 3 + visibleActiveCount * spacing,
-                        HudSettings.textColor(DashHud.mutedColor()), false);
-            }
-        } finally {
-            end(graphics);
-        }
+            b.flush();
+        } finally { end(g); }
     }
 
-    private static void drawNotifications(GuiGraphics graphics, Minecraft client) {
-        if (noticeCount == 0) return;
-        int width = 164;
-        int height = noticeCount * 24;
-        float defaultScale = Math.min(HudSettings.scale(), graphics.guiWidth() / 408.0F);
-        float x = (graphics.guiWidth() - width * defaultScale) * .5F;
-        float y = enabled(Widget.WATERMARK)
-                ? positionY(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight())
-                    + displayedHeight(Widget.WATERMARK, graphics.guiWidth(), graphics.guiHeight()) + 6
-                : 8;
-        if (!beginProjected(graphics, Widget.NOTIFICATIONS, x, y, width, height, defaultScale)) return;
+    private static void drawNotifications(GuiGraphics g, Minecraft mc) {
+        if (noticeCount==0 || !enabled(Widget.NOTIFICATIONS)) return;
+        int w = 180;
+        float scale = DashHud.scale(g.guiWidth(),g.guiHeight());
+        float s = scale * size(Widget.NOTIFICATIONS);
+        float below = enabled(Widget.INVENTORY) && !detached(Widget.INVENTORY)
+                ? DashHud.inventoryY(g.guiHeight(),scale*size(Widget.INVENTORY)) : g.guiHeight()-58;
+        // Protect the crosshair and hotbar on small viewports. A manually dragged stack keeps all rows.
+        float safeTop = .54F * g.guiHeight();
+        int count = detached(Widget.NOTIFICATIONS) ? noticeCount :
+                Math.clamp((int)((below-safeTop-3) / (20*s)), 1, noticeCount);
+        int h = count * 20;
+        float top = Math.max(safeTop, Math.min(.676F*g.guiHeight()-h*s*.5F,below-h*s-3));
+        if (!beginProjected(g,Widget.NOTIFICATIONS,(g.guiWidth()-w*s)*.5F,top,w,h,scale)) return;
         try {
-            var font = DashTypography.font(client.font);
+            Font f = DashTypography.font(mc.font);
             long now = System.nanoTime();
-            int background = DashAppearance.panel(0xE9121920);
-            for (int i = 0; i < noticeCount; i++) {
-                Notice notice = NOTICES[i];
-                long age = now - notice.started();
-                float fade = Mth.clamp(Math.min(age / 180_000_000F, (NOTICE_DURATION - age) / 240_000_000F), 0, 1);
-                int top = i * 24 + Math.round((1 - fade) * 2);
-                int topShade = faded(ARGB.srgbLerp(.14F, background, HudSettings.accent()), fade);
-                int bottomShade = faded(background, fade);
-                Dash2DRenderer.gradient(graphics, 0, top, width, 22, 5, topShade, bottomShade, bottomShade, bottomShade);
-                Dash2DRenderer.glow(graphics, 3, top + 5, 2, 12, 1, 6, faded(HudSettings.accent(), fade * .45F));
-                DashShape.fill(graphics, 3, top + 5, 5, top + 17, 1, faded(HudSettings.accent(), fade));
-                if (fade > .02F) {
-                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.title(), width - 18), 9, top + 2,
-                            HudSettings.textColor(withFade(DashHud.textColor(), fade)), false);
-                    DashUIRenderer.drawString(graphics, font, DashHud.fit(font, notice.detail(), width - 18), 9, top + 12,
-                            HudSettings.textColor(withFade(DashHud.mutedColor(), fade)), false);
-                }
+            for (int row=0; row<count; row++) {
+                int i = noticeCount - count + row;
+                Notice n = NOTICES[i];
+                long age = now-n.started();
+                float a = Mth.clamp(Math.min(age/140_000_000F,(NOTICE_DURATION-age)/220_000_000F),0,1);
+                if (a<=.01F) continue;
+                String label = DashHud.fit(f,n.title(),86);
+                int labelWidth = DashUIRenderer.width(f,label);
+                String detail = DashHud.fit(f,n.detail(),w-32-labelWidth);
+                int width = Math.min(w,30+labelWidth+DashUIRenderer.width(f,detail));
+                int x = (w-width)/2, y = row*20+Math.round(2*(1-a));
+                var b=HudCanvas.begin(g,f,x,y,width,17,a);
+                b.surface(x,y,width,17);
+                b.icon(n.icon(),x+5,y+4,b.accent());
+                b.text(detail,x+18,y+5,HudCanvas.MUTED);
+                b.text(label,x+width-6-labelWidth,y+5,HudCanvas.WHITE,true);
+                b.flush();
             }
-        } finally {
-            end(graphics);
-        }
-    }
-
-    private static int faded(int color, float fade) {
-        return HudSettings.color(withFade(color, fade));
-    }
-
-    private static int withFade(int color, float fade) {
-        return (Math.round((color >>> 24) * fade) << 24) | (color & 0xFFFFFF);
+        } finally { end(g); }
     }
 }

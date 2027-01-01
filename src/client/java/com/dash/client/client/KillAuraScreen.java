@@ -5,7 +5,7 @@ import static com.dash.client.client.DashLanguage.text;
 import com.dash.client.client.core.CombatAttackFilters;
 import com.dash.client.client.core.DashCombat;
 import com.dash.client.client.core.DashCombatSettings;
-import com.dash.client.client.core.DashRotationController.RotationStyle;
+import com.dash.client.client.core.DashCombat.RotationMode;
 import java.util.Locale;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleConsumer;
@@ -17,8 +17,8 @@ import net.minecraft.network.chat.Component;
 /** Settings for the imported aura; edits are committed only with Save. */
 final class KillAuraScreen extends Screen {
     private final Screen parent;
-    private RotationStyle rotationStyle;
-    private DashCombat.SortMode sortMode;
+    private RotationMode rotationStyle;
+    private DashCombat.Priority sortMode;
     private boolean silentRotation;
     private double range;
     private double fov;
@@ -30,7 +30,13 @@ final class KillAuraScreen extends Screen {
     private boolean shieldBreaker;
     private boolean passiveMobs;
     private boolean smartCriticals;
-    private boolean lockTarget;
+    private boolean npcBots;
+    private boolean noCritsIfObsidian;
+    private boolean spaceOnly;
+    private boolean shieldDesync;
+    private boolean weaponOnly;
+    private boolean targetHud;
+    private boolean targetEsp;
     private boolean requireAim;
     private double trackingExtra;
     private CombatAttackFilters attackFilters;
@@ -59,7 +65,13 @@ final class KillAuraScreen extends Screen {
         shieldBreaker = DashCombat.auraShieldBreaker;
         passiveMobs = DashCombat.auraPassiveMobs;
         smartCriticals = DashCombat.auraSmartCriticals;
-        lockTarget = DashCombat.auraLockTarget;
+        npcBots = DashCombat.npcBots;
+        noCritsIfObsidian = DashCombat.noCritsIfObsidian;
+        spaceOnly = DashCombat.spaceOnly;
+        shieldDesync = DashCombat.shieldDesync;
+        weaponOnly = DashCombat.weaponOnly;
+        targetHud = DashCombat.targetHud;
+        targetEsp = DashCombat.targetEsp;
         requireAim = DashCombat.auraRequireAim;
         trackingExtra = DashCombat.auraTrackingExtra;
         attackFilters = DashCombat.attackFilters;
@@ -89,20 +101,20 @@ final class KillAuraScreen extends Screen {
         switch (page) {
             case ROTATIONS -> {
                 addRenderableWidget(DashButton.create(rotationLabel(), button -> {
-                    var values = RotationStyle.AURA_STYLES;
+                    var values = java.util.List.of(RotationMode.values());
                     rotationStyle = values.get((values.indexOf(rotationStyle) + 1) % values.size());
                     button.setMessage(rotationLabel());
                 }).bounds(left + 12, rowY(0), innerWidth, controlHeight).build());
                 toggle(1, text("Приховане обертання", "Скрытое вращение", "Silent rotation"),
                         () -> silentRotation, () -> silentRotation = !silentRotation);
                 addRenderableWidget(DashButton.create(sortLabel(), button -> {
-                    DashCombat.SortMode[] values = DashCombat.SortMode.values();
+                    DashCombat.Priority[] values = DashCombat.Priority.values();
                     sortMode = values[(sortMode.ordinal() + 1) % values.length];
                     button.setMessage(sortLabel());
                 }).bounds(left + 12, rowY(2), innerWidth, controlHeight).build());
                 addRenderableWidget(new AuraSlider(3, text("Дистанція", "Дистанция", "Range"),
-                        range, 2.5, 6.0, 0.1, false, value -> range = value));
-                addRenderableWidget(new AuraSlider(4, "FOV", fov, 30, 360, 5, true, value -> fov = value));
+                        range, DashCombatSettings.MIN_RANGE, DashCombatSettings.MAX_RANGE, 0.1, false, value -> range = value));
+                addRenderableWidget(new AuraSlider(4, "FOV", fov, 1, 360, 1, true, value -> fov = value));
             }
             case TARGETS -> {
                 toggle(0, text("Гравці", "Игроки", "Players"), () -> players, () -> players = !players);
@@ -110,6 +122,7 @@ final class KillAuraScreen extends Screen {
                 toggle(2, DashModuleSettings.passiveMobsLabel(), () -> passiveMobs, () -> passiveMobs = !passiveMobs);
                 toggle(3, text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"),
                         () -> ignoreFriends, () -> ignoreFriends = !ignoreFriends);
+                toggle(4, "NPC / Bots", () -> npcBots, () -> npcBots = !npcBots);
             }
             case ATTACK -> {
                 toggle(0, text("Тільки крити", "Только криты", "Only criticals"),
@@ -120,13 +133,21 @@ final class KillAuraScreen extends Screen {
                         () -> shieldBreaker, () -> shieldBreaker = !shieldBreaker);
                 toggle(3, DashModuleSettings.smartCriticalsLabel(),
                         () -> smartCriticals, () -> smartCriticals = !smartCriticals);
-                toggle(4, DashModuleSettings.requireAimLabel(), () -> requireAim, () -> requireAim = !requireAim);
+                toggle(4, "Ray-Trace · Advanced (<70 ms)", () -> requireAim, () -> requireAim = !requireAim);
             }
             case TRACKING -> {
-                toggle(0, DashModuleSettings.lockTargetLabel(), () -> lockTarget, () -> lockTarget = !lockTarget);
-                addRenderableWidget(new AuraSlider(1, DashModuleSettings.trackingExtraLabel(),
+
+                addRenderableWidget(new AuraSlider(0, DashModuleSettings.trackingExtraLabel(),
                         trackingExtra, 0.0, DashCombatSettings.MAX_TRACKING_EXTRA, 0.1, false,
                         value -> trackingExtra = value));
+                toggle(1, text("Без критів біля обсидіану", "Без критов у обсидиана", "No crits near obsidian"), () -> noCritsIfObsidian, () -> noCritsIfObsidian = !noCritsIfObsidian);
+                toggle(2, text("Крити лише зі стрибком", "Криты только с прыжком", "Only on jump key"), () -> spaceOnly, () -> spaceOnly = !spaceOnly);
+                toggle(3, "Shield Desync", () -> shieldDesync, () -> shieldDesync = !shieldDesync);
+                toggle(4, text("Лише меч або сокира", "Только меч или топор", "Sword or axe only"), () -> weaponOnly, () -> weaponOnly = !weaponOnly);
+            }
+            case OVERLAY -> {
+                toggle(0, "Target HUD", () -> targetHud, () -> targetHud = !targetHud);
+                toggle(1, "Target ESP", () -> targetEsp, () -> targetEsp = !targetEsp);
             }
             case FILTERS -> DashModuleSettings.addAttackFilterButtons(this::addRenderableWidget,
                     left + 12, rowY(1), innerWidth, controlHeight, rowStep,
@@ -161,9 +182,10 @@ final class KillAuraScreen extends Screen {
 
     private Component sortLabel() {
         String value = switch (sortMode) {
-            case NEAREST -> text("Найближча", "Ближайшая", "Nearest");
-            case HEALTH -> text("Найменше HP", "Меньше всего HP", "Lowest HP");
-            case FOV -> text("Біля прицілу", "У прицела", "Crosshair");
+            case DISTANCE -> "Distance";
+            case HEALTH -> "Health";
+            case FOV -> "FOV";
+            case SINGLE -> "Single";
         };
         return Component.literal(text("Пріоритет · ", "Приоритет · ", "Priority · ") + value);
     }
@@ -172,7 +194,8 @@ final class KillAuraScreen extends Screen {
         Values previous = Values.capture();
         new Values(rotationStyle, sortMode, silentRotation, range, fov, players, mobs, ignoreFriends,
                 onlyCrits, sprintReset, shieldBreaker, attackFilters,
-                passiveMobs, smartCriticals, lockTarget, requireAim, trackingExtra).apply();
+                passiveMobs, smartCriticals, requireAim, trackingExtra,
+                npcBots, noCritsIfObsidian, spaceOnly, shieldDesync, weaponOnly, targetHud, targetEsp).apply();
         if (DashCombat.save()) {
             onClose();
         } else {
@@ -209,7 +232,7 @@ final class KillAuraScreen extends Screen {
     @Override public void onClose() { minecraft.setScreen(parent); }
 
     private enum Page {
-        ROTATIONS, TARGETS, ATTACK, TRACKING, FILTERS;
+        ROTATIONS, TARGETS, ATTACK, TRACKING, OVERLAY, FILTERS;
 
         String label() {
             return switch (this) {
@@ -217,22 +240,24 @@ final class KillAuraScreen extends Screen {
                 case TARGETS -> text("Цілі", "Цели", "Targets");
                 case ATTACK -> text("Удар", "Удар", "Attack");
                 case TRACKING -> text("Стеження", "Слежение", "Tracking");
+                case OVERLAY -> "HUD";
                 case FILTERS -> text("Фільтри", "Фильтры", "Filters");
             };
         }
     }
 
-    private record Values(RotationStyle rotation, DashCombat.SortMode sort, boolean silent, double range,
+    private record Values(RotationMode rotation, DashCombat.Priority sort, boolean silent, double range,
                           double fov, boolean players, boolean mobs, boolean friends, boolean crits,
                           boolean sprint, boolean shield, CombatAttackFilters attackFilters, boolean passiveMobs,
-                          boolean smartCriticals, boolean lockTarget, boolean requireAim, double trackingExtra) {
+                          boolean smartCriticals, boolean requireAim, double trackingExtra,
+                          boolean npcBots, boolean noCritsIfObsidian, boolean spaceOnly, boolean shieldDesync, boolean weaponOnly, boolean targetHud, boolean targetEsp) {
         static Values capture() {
             return new Values(DashCombat.rotationStyle, DashCombat.sortMode, DashCombat.silentRotation,
                     DashCombat.auraRange, DashCombat.auraFov, DashCombat.auraPlayers, DashCombat.auraMobs,
                     DashCombat.auraIgnoreFriends, DashCombat.auraOnlyCrits, DashCombat.auraSprintReset,
                     DashCombat.auraShieldBreaker, DashCombat.attackFilters, DashCombat.auraPassiveMobs,
-                    DashCombat.auraSmartCriticals, DashCombat.auraLockTarget, DashCombat.auraRequireAim,
-                    DashCombat.auraTrackingExtra);
+                    DashCombat.auraSmartCriticals, DashCombat.auraRequireAim,
+                    DashCombat.auraTrackingExtra, DashCombat.npcBots, DashCombat.noCritsIfObsidian, DashCombat.spaceOnly, DashCombat.shieldDesync, DashCombat.weaponOnly, DashCombat.targetHud, DashCombat.targetEsp);
         }
 
         void apply() {
@@ -249,7 +274,13 @@ final class KillAuraScreen extends Screen {
             DashCombat.auraShieldBreaker = shield;
             DashCombat.auraPassiveMobs = passiveMobs;
             DashCombat.auraSmartCriticals = smartCriticals;
-            DashCombat.auraLockTarget = lockTarget;
+            DashCombat.npcBots = npcBots;
+            DashCombat.noCritsIfObsidian = noCritsIfObsidian;
+            DashCombat.spaceOnly = spaceOnly;
+            DashCombat.shieldDesync = shieldDesync;
+            DashCombat.weaponOnly = weaponOnly;
+            DashCombat.targetHud = targetHud;
+            DashCombat.targetEsp = targetEsp;
             DashCombat.auraRequireAim = requireAim;
             DashCombat.auraTrackingExtra = trackingExtra;
             DashCombat.attackFilters = attackFilters;

@@ -1,5 +1,8 @@
 package com.dash.client.client;
 
+import com.dash.client.client.core.DashCombat;
+import net.minecraft.world.effect.MobEffects;
+
 import com.dash.client.client.render.ShaderPackDefaults;
 import com.mojang.authlib.GameProfile;
 import io.netty.buffer.Unpooled;
@@ -144,6 +147,7 @@ public final class ModuleSmoke implements ClientModInitializer {
             return;
         }
         panel(mc);
+        mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);
         mc.options.pauseOnLostFocus = false;
         var rules = new GameRules(FeatureFlags.DEFAULT_FLAGS);
         rules.set(GameRules.SPAWN_MOBS, false, null);
@@ -192,6 +196,7 @@ public final class ModuleSmoke implements ClientModInitializer {
             dummy = new EmbeddedChannel(connection);
             var target = new ServerPlayer(server, level, profile, cookie.clientInformation());
             server.getPlayerList().placeNewPlayer(connection, target, cookie);
+            other = target;
             target.setPos(-2001, -58, -2002);
             target.setNoGravity(true);
             var pearl = new ThrownEnderpearl(level, target, new ItemStack(Items.ENDER_PEARL));
@@ -405,11 +410,197 @@ public final class ModuleSmoke implements ClientModInitializer {
                         "equipment and movement after G " + chest);
                 pass("G swap " + chest);
             }
-            if (ticks == 310) finish(mc, true);
+            if (ticks >= 310) testAura(mc);
         } catch (Throwable t) {
             System.err.println("MODULE_SMOKE FAIL tick " + ticks);
             t.printStackTrace();
             finish(mc, false);
+        }
+    }
+
+    private static void hudScene(Minecraft mc) {
+        var p = mc.player;
+        var items = new net.minecraft.world.item.Item[]{Items.ENDER_PEARL, Items.GOLDEN_APPLE, Items.FIREWORK_ROCKET,
+                Items.IRON_SWORD, Items.GOLDEN_CARROT, Items.ENCHANTED_GOLDEN_APPLE, Items.WIND_CHARGE, Items.COBWEB,
+                Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.COOKED_BEEF, Items.SPLASH_POTION, Items.ARROW};
+        for (int i=0; i<27; ++i) {
+            var stack = new ItemStack(items[i%items.length]);
+            stack.setCount(Math.min(stack.getMaxStackSize(), 1+(i*7)%63));
+            p.getInventory().setItem(i+9,stack);
+            if (i<3) p.getCooldowns().addCooldown(stack, 90 + 40*i);
+        }
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD,new ItemStack(Items.DIAMOND_HELMET));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,new ItemStack(Items.DIAMOND_CHESTPLATE));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS,new ItemStack(Items.DIAMOND_LEGGINGS));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET,new ItemStack(Items.DIAMOND_BOOTS));
+        for (var type : java.util.List.of(MobEffects.ABSORPTION, MobEffects.SPEED, MobEffects.STRENGTH,
+                MobEffects.FIRE_RESISTANCE, MobEffects.RESISTANCE, MobEffects.REGENERATION))
+            p.addEffect(new net.minecraft.world.effect.MobEffectInstance(type, 3200, 1));
+        DashHudLayout.notify("Dash", "HUD");
+        DashHudLayout.notify("FreeLook", "Alt");
+        DashHudLayout.notify("Zoom", "C");
+    }
+
+    private static void hudChecks() {
+        var target = DashHudLayout.Widget.TARGET;
+        var fps = DashHudLayout.Widget.FPS;
+        require(DashHud.docked(fps), "default FPS");
+        DashHudLayout.move(fps, 29, 35, 700, 400);
+        require(!DashHud.docked(fps), "detach FPS");
+        DashHudLayout.reset(fps);
+        require(DashHud.docked(fps), "restore FPS");
+        DashHudLayout.move(target, 275, 110, 700, 400);
+        var snapshot = new java.util.Properties();
+        DashHudLayout.capture(snapshot);
+        DashHudLayout.resetPositions();
+        DashHudLayout.apply(snapshot);
+        require(Math.abs(DashHudLayout.positionX(target,700,400)-275)<1 &&
+                Math.abs(DashHudLayout.positionY(target,700,400)-110)<1, "fixed target save");
+        DashHudLayout.reset(target);
+        for (int width : new int[]{320,480,640,960,1280}) {
+            int height = Math.max(240, width*9/16);
+            for (var widget : DashHudLayout.Widget.values()) {
+                float x = DashHudLayout.positionX(widget,width,height), y = DashHudLayout.positionY(widget,width,height);
+                require(x>=-.01 && y>=-.01 && x+DashHudLayout.displayedWidth(widget,width,height)<=width+.1 &&
+                        y+DashHudLayout.displayedHeight(widget,width,height)<=height+.1, "widget bounds " + width + " " + widget);
+            }
+        }
+    }
+
+    private static final String AURA = "KillAura (Crits)";
+    private net.minecraft.world.entity.animal.pig.Pig fixture;
+    private float initialHp;
+    private ServerPlayer other;
+    private float cardX, cardY;
+
+    private void testAura(Minecraft mc) throws Exception {
+        if (ticks == 310) {
+            hudChecks();
+            pass("HUD strip, detach/reset, fixed target persistence and 5 viewport sizes");
+            require(option(AURA,"combat.style").options().equals(java.util.List.of("Advanced","Vulcan")), "rotations");
+            require(option(AURA,"combat.priority").options().size()==4, "priorities");
+            for (var k : java.util.List.of("targetHud","targetEsp","shieldDesync","spaceOnly","noCritsIfObsidian","npcBots","weaponOnly")) {
+                var ctrl = option(AURA,"combat."+k);
+                boolean old = ctrl.bool();
+                require(ctrl.setValue(!old) && ctrl.bool()!=old && ctrl.setValue(old), k);
+            }
+            for (int style=0; style<4; ++style) require(option(AURA,"combat.priority").setValue(style), "priority");
+            require(option(AURA,"combat.targets").setValue(4) && option(AURA,"combat.targetEsp").setValue(true)
+                    && option(AURA,"combat.weaponOnly").setValue(true) && option(AURA,"combat.requireAim").setValue(true)
+                    && option(AURA,"combat.fov").setValue(360), "setup");
+            DashCombat.load();
+            require(DashCombat.sortMode==DashCombat.Priority.SINGLE && DashCombat.targetEsp && DashCombat.weaponOnly, "reload settings");
+            var server=mc.getSingleplayerServer();
+            var id=mc.player.getUUID();
+            server.submit(() -> {
+                var level=server.overworld();
+                var p=server.getPlayerList().getPlayer(id);
+                p.teleportTo(level,12.5,-60,10.5,Set.of(),0,0,false);
+                p.setItemInHand(InteractionHand.MAIN_HAND,new ItemStack(Items.IRON_SWORD));
+                fixture=net.minecraft.world.entity.EntityType.PIG.create(level,net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                fixture.setNoAi(true);
+                fixture.setPos(12.5,-60,12.8);
+                fixture.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(200);
+                fixture.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+                fixture.setHealth(200);
+                fixture.setCustomName(Component.literal("DashTarget"));
+                level.addFreshEntity(fixture);
+                initialHp=fixture.getHealth();
+            }).get(15,TimeUnit.SECONDS);
+            mc.options.guiScale().set(2);
+            mc.resizeDisplay();
+        }
+        if (ticks==332) {
+            require(mc.level.getEntity(fixture.getId())!=null, "target in local world");
+            mc.mouseHandler.grabMouse();
+            toggle(AURA,true);
+            hudScene(mc);
+        }
+        if (ticks==354 || ticks==392) {
+            var target=DashCombat.currentTarget();
+            require(target!=null && target.getId()==fixture.getId() && DashClientClient.hudTarget(mc)==target, "active target "
+                    + target + " mouse="+mc.mouseHandler.isMouseGrabbed()+" player="+mc.player.position()+" target="+fixture.position());
+            float actual=mc.getSingleplayerServer().submit(()->fixture.getHealth()).get(10,TimeUnit.SECONDS);
+            require(actual<initialHp, "server confirmed damage " + actual+" "+initialHp);
+            initialHp=actual;
+            pass("AttackAura " + DashCombat.rotationStyle + " target and server damage hp="+actual);
+            screen(mc, "hud-"+DashCombat.rotationStyle);
+        }
+        if (ticks==358) {
+            require(option(AURA,"combat.style").setValue(1), "Vulcan");
+            DashCombat.load();
+            require(DashCombat.rotationStyle==DashCombat.RotationMode.VULCAN, "persisted Vulcan");
+            mc.getSingleplayerServer().submit(()->fixture.setPos(13.3,-60,12.4)).get(10,TimeUnit.SECONDS);
+            hudScene(mc);
+            mc.options.guiScale().set(3);
+            mc.resizeDisplay();
+        }
+        if (ticks==395) {
+            toggle(AURA,false);
+            require(DashCombat.currentTarget()==null && !com.dash.client.client.core.DashRotationController.owns(
+                    com.dash.client.client.core.DashRotationController.Owner.KILL_AURA), "aura cleanup");
+            toggle(AURA,true);
+            require(option(AURA,"combat.targets").setValue(0), "empty target set");
+        }
+        if (ticks==406) {
+            require(DashCombat.currentTarget()==null, "filter clears target");
+            toggle(AURA,false);
+            pass("AttackAura disable, filters and owner release");
+            var server=mc.getSingleplayerServer();
+            var id=mc.player.getUUID();
+            server.submit(()->{
+                var level=server.overworld();
+                fixture.discard();
+                var me=server.getPlayerList().getPlayer(id);
+                me.teleportTo(level,12.5,-60,10.5,Set.of(),0,0,false);
+                other.setGameMode(GameType.SURVIVAL);
+                other.teleportTo(level,12.5,-60,13,Set.of(),180,0,false);
+                other.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD,new ItemStack(Items.NETHERITE_HELMET));
+                other.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,new ItemStack(Items.NETHERITE_CHESTPLATE));
+                other.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS,new ItemStack(Items.NETHERITE_LEGGINGS));
+                other.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET,new ItemStack(Items.NETHERITE_BOOTS));
+                other.setItemInHand(InteractionHand.MAIN_HAND,new ItemStack(Items.DIAMOND_SWORD));
+                other.setItemInHand(InteractionHand.OFF_HAND,new ItemStack(Items.GOLDEN_APPLE));
+                other.setHealth(17);
+                var src=server.createCommandSourceStack().withSuppressedOutput();
+                var commands=server.getCommands();
+                for (String line:java.util.List.of("time set 12500","fill 2 -61 8 23 -61 24 stone_bricks",
+                        "fill 2 -60 18 23 -58 18 stone_bricks","fill 2 -57 18 23 -57 18 dark_oak_slab",
+                        "fill 3 -60 18 3 -52 18 spruce_log","fill 8 -60 18 8 -52 18 spruce_log",
+                        "fill 16 -60 18 16 -52 18 spruce_log","fill 21 -60 18 21 -52 18 spruce_log",
+                        "setblock 8 -51 18 lantern","setblock 16 -51 18 lantern",
+                        "setblock 10 -60 15 sea_lantern","setblock 14 -60 15 sea_lantern"))
+                    commands.performPrefixedCommand(src,line);
+            }).get(15,TimeUnit.SECONDS);
+            mc.options.guiScale().set(2);
+            mc.resizeDisplay();
+        }
+        if (ticks==422) {
+            require(option(AURA,"combat.targets").setValue(1),"player filter");
+            require(option(AURA,"combat.crits").setValue(true),"only critical");
+            toggle(AURA,true);
+            hudScene(mc);
+        }
+        if (ticks==441 || ticks==466) {
+            var target=mc.level.getEntity(other.getId());
+            require(target!=null && target == DashCombat.currentTarget() && target==TargetActivity.current()
+                    && TargetActivity.opacity()>.95f, "player selected and rendered "+target);
+            int w=mc.getWindow().getGuiScaledWidth(), h=mc.getWindow().getGuiScaledHeight();
+            float x=DashHudLayout.positionX(DashHudLayout.Widget.TARGET,w,h);
+            float y=DashHudLayout.positionY(DashHudLayout.Widget.TARGET,w,h);
+            if (ticks==441) {
+                cardX=x; cardY=y;
+                screen(mc,"hud-player");
+                mc.getSingleplayerServer().submit(()->other.setPos(13.75,-60,12.4)).get(10,TimeUnit.SECONDS);
+            } else {
+                require(Math.abs(target.getX()-13.75)<.1 && x==cardX && y==cardY,"fixed player card");
+                screen(mc,"hud-player-offset");
+                pass("player portrait and fixed card after lateral movement");
+                toggle(AURA,false);
+            }
+        }
+        if (ticks==485) {
+            finish(mc,true);
         }
     }
 

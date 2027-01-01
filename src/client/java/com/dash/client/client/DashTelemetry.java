@@ -2,6 +2,7 @@ package com.dash.client.client;
 
 import static com.dash.client.client.DashLanguage.text;
 
+import com.dash.client.client.DashDashboardScreen.Icon;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -30,7 +31,8 @@ public final class DashTelemetry {
     private static final int ROW_HEIGHT = 13;
     private static final int RADAR_RANGE = 32;
     private static final int MAX_RADAR_DOTS = 12;
-    private static final int MAX_COOLDOWNS = 3;
+    private static final int MAX_COOLDOWNS = 5;
+    private static final java.util.IdentityHashMap<KeyMapping,DashClientClient.DashboardModule> modulesByKey = new java.util.IdentityHashMap<>();
     private static final int TIME_WINDOW = 6;
     private static final long STALE_TIME_NANOS = 30_000_000_000L;
 
@@ -68,6 +70,11 @@ public final class DashTelemetry {
         if (knownMappings != mappings) {
             knownMappings = mappings;
             DASH_KEYS.clear();
+            modulesByKey.clear();
+            for (var module : DashClientClient.dashboardModules()) {
+                var key = DashModuleBindings.bindingFor(module);
+                if (key!=null) modulesByKey.put(key,module);
+            }
             for (KeyMapping mapping : mappings) {
                 if (SaveMode.isManagedBinding(mapping)) {
                     DASH_KEYS.add(mapping);
@@ -75,6 +82,7 @@ public final class DashTelemetry {
             }
         }
 
+        refreshBindings(client);
         LocalPlayer player = client.player;
         if (!radarEnabled || level == null || player == null) {
             clearRadar();
@@ -138,6 +146,7 @@ public final class DashTelemetry {
 
     static void reset() {
         level = null;
+        refreshKeys = keyRows = 0;
         resetTimeSamples();
         clearRadar();
         cooldownRefresh = 0;
@@ -266,7 +275,7 @@ public final class DashTelemetry {
 
         float attackRemaining = 1.0F - player.getAttackStrengthScale(0.0F);
         if (attackRemaining > 0.0F && COOLDOWNS.size() < MAX_COOLDOWNS) {
-            COOLDOWNS.add(new Cooldown(Component.translatable("key.attack"), (int) Math.ceil(attackRemaining * 100)));
+            COOLDOWNS.add(new Cooldown(Component.translatable("key.attack").getString(), (int) Math.ceil(attackRemaining * 100) + "%", ItemStack.EMPTY));
         }
     }
 
@@ -276,57 +285,137 @@ public final class DashTelemetry {
         }
         float remaining = cooldowns.getCooldownPercent(stack, 0.0F);
         if (remaining > 0.0F && COOLDOWN_GROUPS.add(cooldowns.getCooldownGroup(stack))) {
-            COOLDOWNS.add(new Cooldown(stack.getHoverName(), (int) Math.ceil(remaining * 100)));
+            COOLDOWNS.add(new Cooldown(NameProtect.mask(stack.getHoverName()).getString(), (int) Math.ceil(remaining * 100) + "%", stack));
         }
     }
 
-    static int drawCooldowns(GuiGraphics graphics, Minecraft client, int x, int y) {
-        Font font = DashTypography.font(client.font);
-        String title = text("Кулдауни", "Откаты", "Cooldowns");
-        if (level != client.level || COOLDOWNS.isEmpty()) {
-            return emptyMetric(graphics, font, x, y, title, text("Готово", "Готово", "Ready"));
-        }
+    private static final int KEY_LIMIT = 7;
+    private static final String[] keyLabels = new String[KEY_LIMIT];
+    private static final String[] keyValues = new String[KEY_LIMIT];
+    private static final Icon[] keyIcons = new Icon[KEY_LIMIT];
+    private static final boolean[] keyActive = new boolean[KEY_LIMIT];
+    private static int keyRows, refreshKeys;
+    private static final int LIST_WIDTH = DashHud.PANEL_WIDTH;
 
-        int bottom = y + 12 + COOLDOWNS.size() * 10;
-        DashHud.panel(graphics, x, y, x + WIDTH, bottom);
-        int titleColor = HudSettings.isObsidian() ? DashHud.textColor() : DashHud.mutedColor();
-        DashUIRenderer.drawString(graphics, font, title, x + 6, y + 3, HudSettings.textColor(titleColor), false);
-        int rowY = y + 12;
-        for (Cooldown cooldown : COOLDOWNS) {
-            drawRow(graphics, font, x + 6, x + WIDTH - 6, rowY,
-                    NameProtect.mask(cooldown.name()).getString(), cooldown.percent() + "%", HudSettings.secondary());
-            rowY += 10;
-        }
-        return bottom + 2;
-    }
+    static int keyCount() { return keyRows; }
+    static int cooldownCount() { return COOLDOWNS.size(); }
 
-    static int drawKeybinds(GuiGraphics graphics, Minecraft client, int x, int y) {
-        Font font = DashTypography.font(client.font);
-        int startY = y;
-        for (KeyMapping key : DASH_KEYS) {
-            if (key.isUnbound() && HudSettings.hideEmpty()) {
-                continue;
+    /** Resample bindings outside the rendering loop. Only the labels we will draw are resolved. */
+    private static void refreshBindings(Minecraft mc) {
+        if (!DashHudLayout.enabled(DashHudLayout.Widget.KEYBINDS)) {
+            keyRows = refreshKeys = 0;
+            return;
+        }
+        if (--refreshKeys > 0) return;
+        refreshKeys = 4;
+        keyRows = 0;
+        // Prioritise enabled or held bindings when the compact list is full.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i=0;i<DASH_KEYS.size();i++) {
+                var k = DASH_KEYS.get(i);
+                if (k.isUnbound()) continue;
+                var module = modulesByKey.get(k);
+                boolean active = k.isDown() || (module != null && module.enabled().getAsBoolean());
+                if (active != (pass == 0)) continue;
+                int row = keyRows++;
+                keyIcons[row] = Icon.GRID;
+                keyActive[row] = active;
+                if (module != null) {
+                    keyLabels[row] = switch (module.id()) {
+                        case "Freelook", "FreeLook" -> "Freelook";
+                        case "Zoom" -> "Zoom";
+                        case "KillAura (Crits)" -> "KillAura";
+                        default -> module.label().get();
+                    };
+                    keyIcons[row] = categoryIcon(module.category());
+                } else {
+                    String id = k.getName();
+                    keyLabels[row] = id.endsWith(".open_menu") ? text("Меню", "Меню", "Menu")
+                            : id.contains("elytra") && id.contains("swap") ? "Elytra Swap"
+                            : id.contains("elytra") && id.contains("firework") ? "Firework"
+                            : id.endsWith(".freelook") ? "Freelook"
+                            : Component.translatableWithFallback(id,id.substring(id.lastIndexOf('.')+1).replace('_',' ')).getString();
+                }
+                keyValues[row] = k.isUnbound() ? "–" : shortKey(k.getTranslatedKeyMessage().getString());
+                if (keyRows == KEY_LIMIT) return;
             }
-            String id = key.getName();
-            String label = switch (id) {
-                case "key.dash-client.open_menu" -> text("Меню", "Меню", "Menu");
-                case "key.dash-client.freelook" -> text("Вільний огляд", "Свободный обзор", "Freelook");
-                case "key.dash-client.trigger_bot" -> text("Тригер-бот", "Триггер-бот", "Trigger Bot");
-                case "key.dash-client.zoom" -> text("Наближення", "Приближение", "Zoom");
-                case "key.basefinder.toggle_esp" -> text("Пошук баз", "Поиск баз", "Base Finder");
-                case "key.basefinder.toggle_freecam" -> text("Вільна камера", "Свободная камера", "Freecam");
-                case "Toggle Nightvision" -> text("Нічний зір", "Ночное зрение", "Night Vision");
-                default -> Component.translatableWithFallback(id,
-                        id.substring(id.lastIndexOf('.') + 1).replace('_', ' ')).getString();
-            };
-            String value = key.isUnbound() ? text("Не задано", "Не задана", "Unbound")
-                    : key.getTranslatedKeyMessage().getString();
-            DashHud.panel(graphics, x, y, x + WIDTH, y + ROW_HEIGHT);
-            drawRow(graphics, font, x + 6, x + WIDTH - 6, y + 3, label, value, HudSettings.accent());
-            y += ROW_HEIGHT + 2;
         }
-        return y != startY ? y : emptyMetric(graphics, font, x, y, text("Клавіші", "Клавиши", "Keys"),
-                text("Немає", "Нет", "None"));
+    }
+
+    static Icon categoryIcon(String category) {
+        return switch (category) {
+            case "Combat" -> Icon.COMBAT;
+            case "Movement" -> Icon.MOVE;
+            case "Render" -> Icon.RENDER;
+            case "Visual", "Cosmetics" -> Icon.VISUAL;
+            case "Player" -> Icon.PLAYER;
+            case "FT Helper" -> Icon.PIN;
+            default -> Icon.GRID;
+        };
+    }
+
+    private static String shortKey(String s) {
+        return switch(s.toUpperCase(java.util.Locale.ROOT)) {
+            case "LEFT ALT" -> "L ALT";
+            case "RIGHT ALT" -> "R ALT";
+            case "RIGHT SHIFT" -> "R SHIFT";
+            case "LEFT SHIFT" -> "L SHIFT";
+            case "LEFT CONTROL" -> "L CTRL";
+            case "RIGHT CONTROL" -> "R CTRL";
+            default -> s;
+        };
+    }
+
+    static void drawKeybinds(GuiGraphics g, Minecraft mc, int x, int y) {
+        Font font = DashTypography.font(mc.font);
+        int step = DashHud.rowHeight();
+        var b = HudCanvas.begin(g,font,x,y,LIST_WIDTH,DashHud.listHeight(keyRows),1);
+        b.header(text("Клавіші","Клавиши","Keybinds"),Icon.GRID,x,y,LIST_WIDTH,step*Math.max(1,keyRows));
+        if (keyRows==0) b.text(text("Немає","Нет","None"),x+6,y+DashHud.LIST_TOP,DashHud.MUTED);
+        for (int i=0;i<keyRows;i++) {
+            int top = y+DashHud.LIST_TOP+i*step;
+            int color = keyActive[i] ? b.accent() : DashHud.MUTED;
+            b.icon(keyIcons[i],x+5,top-1,color);
+            b.row(x,top,LIST_WIDTH,keyLabels[i],keyValues[i],color,false);
+        }
+        b.flush();
+    }
+
+    static void drawCooldowns(GuiGraphics g,Minecraft mc,int x,int y) {
+        int step = DashHud.rowHeight(), rows = COOLDOWNS.size();
+        Font font = DashTypography.font(mc.font);
+        var b = HudCanvas.begin(g,font,x,y,LIST_WIDTH,DashHud.listHeight(rows),1);
+        String title = NameProtect.isEnabled() ? "Dash Player" : mc.getUser().getName();
+        b.header(title,Icon.PLAYER,x,y,LIST_WIDTH,step*Math.max(1,rows));
+        if (rows==0) b.text(text("Готово","Готово","Ready"),x+6,y+DashHud.LIST_TOP,HudCanvas.GREEN);
+        for (int i=0; i<rows;i++) {
+            var cd = COOLDOWNS.get(i);
+            int top = y+DashHud.LIST_TOP+i*step;
+            b.row(x,top,LIST_WIDTH,cd.name(),cd.percent(),DashHud.MUTED,true);
+            if (cd.icon().isEmpty()) b.icon(Icon.COMBAT,x+5,top-1,b.accent());
+        }
+        b.flush();
+        for (int i=0;i<rows;i++) {
+            var cd = COOLDOWNS.get(i);
+            if (cd.icon().isEmpty()) continue;
+            g.pose().pushMatrix();
+            try {
+                g.pose().translate(x+4,y+DashHud.LIST_TOP-1+i*step).scale(.6F);
+                g.renderItem(cd.icon(),0,0);
+            } finally { g.pose().popMatrix(); }
+        }
+    }
+
+    static int latency(Minecraft mc) {
+        var connection = mc.getConnection();
+        var info = mc.player==null || connection==null ? null : connection.getPlayerInfo(mc.player.getUUID());
+        return info==null ? -1 : info.getLatency();
+    }
+
+    static String tps(Minecraft mc) {
+        if (mc.level==null || mc.isPaused() || mc.level.tickRateManager().isFrozen()) return "–";
+        return level == mc.level && tpsText != null && System.nanoTime()-lastTimePacket<=STALE_TIME_NANOS
+                ? tpsText : "–";
     }
 
     private static int emptyMetric(GuiGraphics graphics, Font font, int x, int y, String label, String value) {
@@ -350,6 +439,6 @@ public final class DashTelemetry {
     private record RadarDot(int dx, int dz, double distanceSquared, boolean player, boolean friend) {
     }
 
-    private record Cooldown(Component name, int percent) {
+    private record Cooldown(String name, String percent, ItemStack icon) {
     }
 }

@@ -69,21 +69,23 @@ final class StaffList {
         return namePosition > 0 && ROLE.matcher(label.substring(0, namePosition)).find();
     }
 
-    static int draw(GuiGraphics graphics, Minecraft client, int x, int y) {
-        if (visibleNames.isEmpty() && HudSettings.hideEmpty()) return y;
-        var font = DashTypography.font(client.font);
+    static int height() { return DashHud.listHeight(Math.min(MAX_NAMES, visibleNames.size())); }
+
+    static void draw(GuiGraphics g, Minecraft mc, int x, int y) {
+        if (visibleNames.isEmpty() && HudSettings.hideEmpty()) return;
+        var font = DashTypography.font(mc.font);
         int rows = Math.min(MAX_NAMES, visibleNames.size());
-        DashHud.panel(graphics, x, y, x + 104, y + 13 + 10 * rows);
-        DashUIRenderer.drawString(graphics, font, "STAFF · TAB", x + 6, y + 3, HudSettings.color(HudSettings.accent()), false);
-        String count = Integer.toString(visibleNames.size());
-        DashUIRenderer.drawString(graphics, font, count, x + 98 - DashUIRenderer.width(font, count), y + 3,
-                HudSettings.color(HudSettings.secondary()), false);
-        for (int index = 0; index < rows; index++) {
-            Component name = NameProtect.mask(Component.literal(visibleNames.get(index)));
-            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name.getString(), 92), x + 6, y + 13 + 10 * index,
-                    HudSettings.color(DashHud.textColor()), false);
+        var b = HudCanvas.begin(g,font,x,y,104,height(),1);
+        b.header("Staff · " + visibleNames.size(), DashDashboardScreen.Icon.FRIEND,x,y,104,
+                DashHud.rowHeight()*Math.max(1,rows));
+        if (rows==0) b.text("–",x+7,y+DashHud.LIST_TOP,DashHud.MUTED);
+        for (int i=0;i<rows;i++) {
+            String name = NameProtect.mask(Component.literal(visibleNames.get(i))).getString();
+            int top = y+DashHud.LIST_TOP+i*DashHud.rowHeight();
+            b.icon(DashDashboardScreen.Icon.PLAYER,x+5,top-1,b.accent());
+            b.text(DashHud.fit(font,name,82),x+17,top,DashHud.textColor());
         }
-        return y + 15 + 10 * rows;
+        b.flush();
     }
 
     static void reset() {

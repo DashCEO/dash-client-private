@@ -16,26 +16,20 @@ final class HelperHUD {
         var font = DashTypography.font(client.font);
         var lines = FTHelper.lines();
         int width = 110;
-        for (String line : lines) width = Math.max(width, Math.min(260, font.width(line) + 12));
-        int height = 19 + lines.size() * 11;
+        for (String line : lines) width = Math.max(width, Math.min(260, DashUIRenderer.width(font,line) + 12));
+        int height = DashHud.listHeight(lines.size());
         float x = (float) (config.hudX() * Math.max(0, graphics.guiWidth() - width));
         float y = (float) (config.hudY() * Math.max(0, graphics.guiHeight() - height));
         if (!DashHudLayout.beginProjected(graphics, DashHudLayout.Widget.HELPER, x, y, width, height, (float) config.hudScale())) return;
         try {
-            int alpha = (int) Math.round(config.hudOpacity() * 255);
-            int background = HudSettings.color(((int) Math.round(config.hudOpacity() * 229) << 24)
-                    | (HudSettings.shade(.04F) & 0xffffff));
-            int border = HudSettings.color(((int) Math.round(config.hudOpacity() * 114) << 24)
-                    | (HudSettings.shade(.42F) & 0xffffff));
-            DashShape.frame(graphics, 0, 0, width, height, 5, border, background);
-            graphics.drawString(font, "FT Helper", 6, 4,
-                    HudSettings.textColor((alpha << 24) | (DashHudLayout.accentOr(config.color()) & 0xffffff)), false);
-            int rowY = 17;
+            var b = HudCanvas.begin(graphics,font,0,0,width,height,(float)config.hudOpacity());
+            b.header("FT Helper", DashDashboardScreen.Icon.PIN,0,0,width,lines.size()*DashHud.rowHeight());
+            int rowY = DashHud.LIST_TOP;
             for (String line : lines) {
-                String visible = font.plainSubstrByWidth(line, width - 12);
-                graphics.drawString(font, visible, 6, rowY, HudSettings.textColor((alpha << 24) | 0xe1e6ed), false);
-                rowY += 11;
+                b.text(DashHud.fit(font,line,width-12),6,rowY,DashHudLayout.accentOr(config.color()) | 0xff000000);
+                rowY += DashHud.rowHeight();
             }
+            b.flush();
         } finally { DashHudLayout.end(graphics); }
     }
 }

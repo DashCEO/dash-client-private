@@ -2,13 +2,13 @@ package com.dash.client.client.core;
 
 /** Shared validation limits for the imported aura settings; owns no duplicate state. */
 public final class DashCombatSettings {
-    public static final double MIN_RANGE = 1.0;
+    public static final double MIN_RANGE = 3.0;
     public static final double MAX_RANGE = 6.0;
-    public static final double DEFAULT_RANGE = 3.2;
+    public static final double DEFAULT_RANGE = 3.0;
     public static final double MIN_FOV = 1.0;
     public static final double MAX_FOV = 360.0;
     public static final double DEFAULT_FOV = 180.0;
-    public static final double MAX_TRACKING_EXTRA = 3.0;
+    public static final double MAX_TRACKING_EXTRA = 2.0;
 
     private DashCombatSettings() {}
 

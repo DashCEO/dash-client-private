@@ -29,6 +29,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPacketListener.class)
 public class ClientPacketListenerMixin {
+    @Inject(method = "handleEntityEvent", at = @At("TAIL"))
+    private void dash$shieldBreak(net.minecraft.network.protocol.game.ClientboundEntityEventPacket packet, CallbackInfo ci) {
+        if (packet.getEventId() != 30) return;
+        var level = Minecraft.getInstance().level;
+        if (level != null) DashClientClient.onAuraShieldBreak(packet.getEntity(level));
+    }
+
 
     @Inject(method = "handleItemCooldown", at = @At("TAIL"))
     private void dashObserveHelperCooldown(ClientboundCooldownPacket packet, CallbackInfo ci) {

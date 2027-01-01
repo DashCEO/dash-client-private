@@ -234,7 +234,7 @@ public final class RwSmoke implements ClientModInitializer {
         TriggerBot.loadSettings();
         require(TriggerBot.settings().hitChance() == 90, "persist hit chance");
         var combat = DashModuleSettings.controls(aura).stream().filter(c -> c.id().equals("combat.style")).findFirst().orElseThrow();
-        require(combat.options().size() == 6 && !combat.options().contains("RW"), "RW in KillAura");
+        require(combat.options().equals(java.util.List.of("Advanced", "Vulcan")), "RW in KillAura");
         require(choice.setValue(2) && DashModuleSettings.controls(trigger).stream()
                 .anyMatch(c -> c.id().equals("trigger.silent")), "silent setting did not return");
         require(TriggerBot.settings().hitChance() == 90 && DashModuleSettings.controls(trigger).stream()

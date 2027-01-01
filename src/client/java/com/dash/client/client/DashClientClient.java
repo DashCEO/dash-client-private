@@ -96,7 +96,7 @@ public class DashClientClient implements ClientModInitializer {
     private static boolean pingHudEnabled = true;
     private static boolean tpsHudEnabled = true;
     private static boolean radarHudEnabled = false;
-    private static boolean keybindHudEnabled = false;
+    private static boolean keybindHudEnabled = true;
     private static boolean cooldownHudEnabled = true;
 
     private static boolean criticalAssistEnabled = true;
@@ -126,11 +126,6 @@ public class DashClientClient implements ClientModInitializer {
     private static int boneMealAppliedCount = 0;
 
     private static int dashTickCounter = 0;
-
-    private static final StringBuilder SB = new StringBuilder();
-    private static final EquipmentSlot[] HUD_ARMOR_SLOTS = {
-            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-    };
 
     // ==================== GETTERS ====================
 
@@ -284,6 +279,7 @@ public class DashClientClient implements ClientModInitializer {
 
     private static void renderIndicators(MultiBufferSource consumers) {
         TargetEsp.render(consumers, Minecraft.getInstance());
+        if (killAuraEnabled && DashCombat.targetEsp) DashCombat.render(Minecraft.getInstance(), consumers, HudSettings.accent());
         ChinaHat.render(consumers);
         OreHighlight.render(consumers);
     }
@@ -535,6 +531,9 @@ public class DashClientClient implements ClientModInitializer {
         CombatSuiteSettings.load();
         CombatActionAssist.register();
         DashCombat.setAttackObserver(TargetEsp::recordAttack);
+        net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.register((player, world, hand, entity, hit) ->
+                world.isClientSide() && killAuraEnabled && entity == DashCombat.currentTarget() && canRunKillAura(Minecraft.getInstance())
+                        ? net.minecraft.world.InteractionResult.FAIL : net.minecraft.world.InteractionResult.PASS);
         // This callback only releases owned rotation state; it never runs attacks while paused.
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             DashCombat.cleanupIfInactive(client, killAuraEnabled && canRunKillAura(client));
@@ -705,7 +704,8 @@ public class DashClientClient implements ClientModInitializer {
         WorldRenderEvents.AFTER_ENTITIES.register(Atmosphere::render);
         registerModuleTick(client -> TargetEsp.tick(client, TargetEsp.aimTrackingEnabled() ? getAimedTarget(client) : null));
         WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-            if (TargetEsp.isEnabled() || ChinaHat.isEnabled() || OreHighlight.isEnabled()) {
+            if (TargetEsp.isEnabled() || ChinaHat.isEnabled() || OreHighlight.isEnabled()
+                    || (killAuraEnabled && DashCombat.targetEsp && DashCombat.currentTarget() != null)) {
                 PackWorldOverlays.indicators(context.consumers(), DashClientClient::renderIndicators);
             }
         });
@@ -725,10 +725,10 @@ public class DashClientClient implements ClientModInitializer {
                     if (client.player == null || client.level == null || client.options.hideGui) {
                         return;
                     }
-                    if (client.screen instanceof DashDashboardScreen) return;
+                    if (client.screen instanceof DashDashboardScreen || client.screen instanceof DashHudEditor) return;
                     boolean paused = SaveMode.isPaused();
                     boolean showActiveStatus = !paused && client.screen == null && isMultiplayerWorld(client);
-                    if (showActiveStatus) drawActiveStatus(graphics, client);
+                    if (showActiveStatus && !hudEnabled) drawActiveStatus(graphics, client);
                     if (paused) return;
 
                     if (targetRenderEnabled) {
@@ -766,7 +766,7 @@ public class DashClientClient implements ClientModInitializer {
         com.dash.client.client.runtime.LoaderRuntimeBridge.register();
     }
 
-    private static boolean isMultiplayerWorld(Minecraft client) {
+    static boolean isMultiplayerWorld(Minecraft client) {
         var listener = client.getConnection();
         if (listener == null || !listener.getConnection().isConnected()) return false;
         // The LAN host still uses the integrated server's memory connection.
@@ -788,88 +788,29 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private static void drawHud(GuiGraphics graphics, Minecraft client, boolean reserveStatusSpace) {
+        DashHud.drawPanels(graphics,client,reserveStatusSpace);
+        HelperHUD.render(graphics,client);
         Dance.renderHud(graphics);
-        HelperHUD.render(graphics, client);
-        boolean information = pingHudEnabled || tpsHudEnabled || radarHudEnabled || keybindHudEnabled
-                || cooldownHudEnabled || StaffList.isEnabled();
-        LivingEntity target = criticalAssistEnabled ? getAimedTarget(client) : null;
-        var displayedEffects = NoRender.visibleEffects(client.player.getActiveEffects());
-        int infoOffset = displayedEffects.isEmpty() ? 0 : 46;
-        float scale = Math.min(HudSettings.scale(), Math.min(
-                graphics.guiHeight() / 224.0F, graphics.guiWidth() / (information ? 236.0F : 120.0F)));
-        if (information) {
-            scale = Math.min(scale, Math.max(1, graphics.guiHeight() - infoOffset) / 240.0F);
-        }
+        float scale = DashHud.scale(graphics.guiWidth(), graphics.guiHeight());
         var pose = graphics.pose();
         pose.pushMatrix();
         try {
             pose.scale(scale);
-            int x = 8;
-            int y = reserveStatusSpace ? Math.max(8, (int) Math.ceil(15 / scale)) : 8;
-            int gap = DashAppearance.hudSpacing();
-
-            if (fpsEnabled && DashHudLayout.begin(graphics, Widget.FPS, x, y, 104, 13, scale)) {
-                try {
-                    int fps = client.getFps();
-                    int color = fps >= 120 ? HudSettings.secondary() : fps >= 60 ? HudSettings.accent() : 0xFFFFBE87;
-                    DashHud.drawMetric(graphics, client.font, x, y, "FPS", Integer.toString(fps), color);
-                } finally { DashHudLayout.end(graphics); }
-                y += 13 + gap;
-            }
-            if (keysEnabled && DashHudLayout.begin(graphics, Widget.KEYSTROKES, x, y, 104, 13, scale)) {
-                try { DashHud.drawKeys(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                y += 13 + gap;
-            }
-            if (HudSettings.hitFeedback() && DashHudLayout.begin(graphics, Widget.HIT_FEEDBACK, x, y, 104, 13, scale)) {
-                try { y = ManualHitFeedback.draw(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-            }
-            if (totemCounterEnabled && DashHudLayout.enabled(Widget.TOTEMS)) {
-                int totems = countItem(client.player, Items.TOTEM_OF_UNDYING);
-                if ((totems > 0 || !HudSettings.hideEmpty())
-                        && DashHudLayout.begin(graphics, Widget.TOTEMS, x, y, 104, 13, scale)) {
-                    try {
-                        DashHud.drawMetric(graphics, client.font, x, y, text("ТОТЕМИ", "ТОТЕМЫ", "TOTEMS"),
-                                Integer.toString(totems), HudSettings.accent());
-                    } finally { DashHudLayout.end(graphics); }
-                    y += 13 + gap;
-                }
-            }
-
+            int x = Math.round((graphics.guiWidth()/scale - 104)/2);
+            int y = Math.round(graphics.guiHeight()*.105F/scale)+22;
+            LivingEntity target = criticalAssistEnabled ? getAimedTarget(client) : null;
             if (criticalAssistEnabled && (target != null || !HudSettings.hideEmpty())) {
                 var window = target == null ? null : AimCritTiming.assess(client.player, AimAssist.MAX_DURATION_MS);
                 boolean ready = window != null && window.criticalNow();
                 String timing = ready ? text("ГОТОВО", "ГОТОВО", "READY") : text("ЧЕКАЙ", "ЖДИ", "WAIT");
                 if (!ready && window != null && window.untilCriticalMs() > 0) timing = "~" + window.untilCriticalMs() + " ms";
-                DashHud.drawMetric(graphics, client.font, x, y, text("КРИТ", "КРИТ", "CRIT"),
-                        timing,
-                        ready ? HudSettings.secondary() : DashHud.MUTED);
-                y += 13 + gap;
+                DashHud.drawMetric(graphics,client.font,x,y,text("КРИТ","КРИТ","CRIT"),timing,ready ? HudSettings.secondary() : DashHud.MUTED);
+                y+=15;
             }
-            y = drawAuraStatus(graphics, client, x, y);
-            if (armorHudEnabled && DashHudLayout.begin(graphics, Widget.ARMOR, x, y, 104, 40, scale)) {
-                int before = y;
-                try { y = drawArmorHud(graphics, client, x, y); }
-                finally { DashHudLayout.end(graphics); }
-                if (y != before) y += gap - 2;
-            }
-            int potionRows = Math.max(1, Math.min(5, displayedEffects.size()));
-            if (potionHudEnabled && DashHudLayout.begin(graphics, Widget.POTIONS, x, y, 104, potionRows * 15 - 2, scale)) {
-                try { drawPotionHud(graphics, client, displayedEffects, x, y); }
-                finally { DashHudLayout.end(graphics); }
-            }
-            if (information) {
-                drawInformationHud(graphics, client, (int) (graphics.guiWidth() / scale) - 112,
-                        8 + (int) Math.ceil(infoOffset / scale), scale, gap);
-            }
-        } finally {
-            pose.popMatrix();
-        }
-        if (targetHudEnabled) {
-            DashHud.drawTarget(graphics, client, hudTarget(client));
-        }
-        DashHudLayout.drawExtras(graphics, client);
+            drawAuraStatus(graphics,client,x,y);
+        } finally { pose.popMatrix(); }
+        if (targetHudEnabled) DashHud.drawTarget(graphics,client,hudTarget(client));
+        DashHudLayout.drawExtras(graphics,client);
     }
 
     private static int drawAuraStatus(GuiGraphics graphics, Minecraft client, int x, int y) {
@@ -894,39 +835,6 @@ public class DashClientClient implements ClientModInitializer {
             y += 15;
         }
         return y;
-    }
-
-    private static void drawInformationHud(GuiGraphics graphics, Minecraft client, int x, int y, float scale, int gap) {
-        if (pingHudEnabled && DashHudLayout.begin(graphics, Widget.PING, x, y, 104, 13, scale)) {
-            try { y = DashTelemetry.drawPing(graphics, client, x, y) + gap - 2; }
-            finally { DashHudLayout.end(graphics); }
-        }
-        if (tpsHudEnabled && DashHudLayout.begin(graphics, Widget.SERVER_TPS, x, y, 104, 13, scale)) {
-            try { y = DashTelemetry.drawTps(graphics, client, x, y) + gap - 2; }
-            finally { DashHudLayout.end(graphics); }
-        }
-        if (radarHudEnabled && DashHudLayout.begin(graphics, Widget.RADAR, x, y, 104, 31, scale)) {
-            int before = y;
-            try { y = DashTelemetry.drawRadar(graphics, client, x, y); }
-            finally { DashHudLayout.end(graphics); }
-            if (y != before) y += gap - 2;
-        }
-        if (keybindHudEnabled && DashHudLayout.begin(graphics, Widget.KEYBINDS, x, y, 104, 66, scale)) {
-            int before = y;
-            try { y = DashTelemetry.drawKeybinds(graphics, client, x, y); }
-            finally { DashHudLayout.end(graphics); }
-            if (y != before) y += gap - 2;
-        }
-        if (cooldownHudEnabled && DashHudLayout.begin(graphics, Widget.COOLDOWNS, x, y, 104, 52, scale)) {
-            int before = y;
-            try { y = DashTelemetry.drawCooldowns(graphics, client, x, y); }
-            finally { DashHudLayout.end(graphics); }
-            if (y != before) y += gap - 2;
-        }
-        if (StaffList.isEnabled() && DashHudLayout.begin(graphics, Widget.STAFF, x, y, 104, 70, scale)) {
-            try { StaffList.draw(graphics, client, x, y); }
-            finally { DashHudLayout.end(graphics); }
-        }
     }
 
     // ==================== TARGET ESP ====================
@@ -1322,13 +1230,21 @@ public class DashClientClient implements ClientModInitializer {
                 && Friends.isFriendPlayer(target);
     }
 
+    public static void onAuraShieldBreak(Entity entity) {
+        if (killAuraEnabled && DashCombat.auraShieldBreaker && entity != null && entity == DashCombat.currentTarget())
+            DashHudLayout.notify("KillAura", text("Щит зламано", "Щит сломан", "Shield broken"));
+    }
+
     // ==================== TARGET ====================
 
     /** Only the HUD uses this priority. Manual interaction and combat keep their own hit tests. */
     static LivingEntity hudTarget(Minecraft client) {
         if (client.player == null || client.level == null || !client.player.isAlive() || SaveMode.isPaused()) return null;
         LivingEntity active = TriggerBot.activeHudTarget();
-        if (active == null && killAuraEnabled && canRunKillAura(client)) active = DashCombat.currentTarget();
+        if (active == null && killAuraEnabled && canRunKillAura(client) && DashCombat.currentTarget() != null) {
+            if (!DashCombat.targetHud) return null;
+            active = DashCombat.currentTarget();
+        }
         if (active != null && active != client.player && active.level() == client.level
                 && active.isAlive() && !active.isRemoved()) return active;
         LivingEntity aimed = getAimedTarget(client);
@@ -1421,135 +1337,6 @@ public class DashClientClient implements ClientModInitializer {
     }
 
     private record PendingHit(Player player, LivingEntity target, long time) {}
-
-    // ==================== ARMOR HUD ====================
-
-    private static int drawArmorHud(
-            GuiGraphics graphics,
-            Minecraft client,
-            int x,
-            int y
-    ) {
-        Player player = client.player;
-
-        if (player == null) return y;
-        if (HudSettings.hideEmpty() && !player.hasItemInSlot(EquipmentSlot.HEAD)
-                && !player.hasItemInSlot(EquipmentSlot.CHEST) && !player.hasItemInSlot(EquipmentSlot.LEGS)
-                && !player.hasItemInSlot(EquipmentSlot.FEET)) return y;
-
-        DashHud.panel(graphics, x, y, x + 104, y + 40);
-
-        Font font = DashTypography.font(client.font);
-        DashUIRenderer.drawString(graphics, font, text("БРОНЯ", "БРОНЯ", "ARMOR"), x + 6, y + 3,
-                HudSettings.textColor(HudSettings.accent()), false);
-
-        for (int i = 0; i < HUD_ARMOR_SLOTS.length; i++) {
-            ItemStack stack = player.getItemBySlot(HUD_ARMOR_SLOTS[i]);
-            int drawX = x + 6 + i * 24;
-
-            if (!stack.isEmpty()) {
-                graphics.renderItem(stack, drawX, y + 13);
-
-                String durability = stack.isDamageableItem()
-                        ? String.valueOf(
-                                stack.getMaxDamage() - stack.getDamageValue()
-                        )
-                        : "OK";
-
-                DashUIRenderer.drawString(
-                        graphics,
-                        font,
-                        durability,
-                        drawX,
-                        y + 29,
-                        HudSettings.textColor(DashHud.textColor()), false
-                );
-            } else {
-                DashUIRenderer.drawString(
-                        graphics,
-                        font,
-                        "--",
-                        drawX + 2,
-                        y + 17,
-                        HudSettings.textColor(DashHud.mutedColor()), false
-                );
-            }
-        }
-
-        return y + 42;
-    }
-
-    // ==================== POTION HUD ====================
-
-    private static void drawPotionHud(
-            GuiGraphics graphics,
-            Minecraft client,
-            Collection<MobEffectInstance> displayedEffects,
-            int x,
-            int y
-    ) {
-        if (displayedEffects.isEmpty()) {
-            if (!HudSettings.hideEmpty()) {
-                DashHud.drawMetric(graphics, client.font, x, y, text("ЗІЛЛЯ", "ЗЕЛЬЯ", "POTIONS"),
-                        text("НЕМАЄ", "НЕТ", "NONE"), DashHud.MUTED);
-            }
-            return;
-        }
-
-        Font font = DashTypography.font(client.font);
-        int count = 0;
-        for (MobEffectInstance effect : displayedEffects) {
-            if (count >= 5) break;
-
-            String name = effect.getEffect().value()
-                    .getDisplayName().getString();
-
-            int seconds = effect.getDuration() / 20;
-
-            SB.setLength(0);
-            SB.append(seconds / 60).append(":");
-
-            int s = seconds % 60;
-
-            if (s < 10) {
-                SB.append("0");
-            }
-
-            SB.append(s);
-
-            String duration = effect.isInfiniteDuration() ? "∞" : SB.toString();
-            int durationX = x + 98 - DashUIRenderer.width(font, duration);
-            DashHud.panel(graphics, x, y, x + 104, y + 13);
-            DashUIRenderer.drawString(graphics, font, DashHud.fit(font, name, durationX - x - 11), x + 6, y + 3,
-                    HudSettings.textColor(DashHud.textColor()), false);
-            DashUIRenderer.drawString(graphics, font, duration, durationX, y + 3, HudSettings.textColor(HudSettings.accent()), false);
-
-            y += 15;
-            count++;
-        }
-    }
-
-    // ==================== INVENTORY ====================
-
-    private static int countItem(Player player, Item item) {
-        int count = 0;
-        var inventory = player.getInventory();
-
-        for (int i = 0; i < inventory.getContainerSize(); i++) {
-            ItemStack stack = inventory.getItem(i);
-            if (stack.is(item)) {
-                count += stack.getCount();
-            }
-        }
-
-        ItemStack offhand = player.getOffhandItem();
-
-        if (offhand.is(item)) {
-            count += offhand.getCount();
-        }
-
-        return count;
-    }
 
     // ==================== DASH CLICK GUI ====================
 
@@ -2345,7 +2132,7 @@ public class DashClientClient implements ClientModInitializer {
                     }),
                     new Module("Critical Assist", "Допомога з критами", "Помощь с критами",
                             () -> criticalAssistEnabled, () -> criticalAssistEnabled = !criticalAssistEnabled),
-                    new Module("KillAura (Crits)", "KillAura (крити)", "KillAura (криты)",
+                    new Module("KillAura (Crits)", "KillAura", "KillAura",
                             () -> killAuraEnabled, () -> {
                         killAuraEnabled = !killAuraEnabled;
                         if (!killAuraEnabled) DashCombat.reset(Minecraft.getInstance());

@@ -730,11 +730,12 @@ final class DashModuleSettings {
 
     private static void combat(List<Control> out) {
         out.add(choice("combat.style", text("Тип ротацій", "Тип ротаций", "Rotation style"), "",
-                () -> RotationStyle.AURA_STYLES.indexOf(DashCombat.rotationStyle),
-                v -> combatChange(() -> DashCombat.rotationStyle = RotationStyle.AURA_STYLES.get(v)),
-                RotationStyle.AURA_STYLES.stream().map(value -> value.display).toList()));
+                () -> DashCombat.rotationStyle.ordinal(),
+                v -> combatChange(() -> DashCombat.rotationStyle = DashCombat.RotationMode.values()[v]),
+                List.of("Advanced", "Vulcan")));
         out.add(choice("combat.priority", text("Пріоритет цілі", "Приоритет цели", "Target priority"), "",
-                () -> DashCombat.sortMode.ordinal(), v -> combatChange(() -> DashCombat.sortMode = DashCombat.SortMode.values()[v]), priorityNames()));
+                () -> DashCombat.sortMode.ordinal(), v -> combatChange(() -> DashCombat.sortMode = DashCombat.Priority.values()[v]),
+                List.of("Distance", "Health", "FOV", "Single")));
         out.add(slider("combat.range", text("Дальність", "Дальность", "Range"), "",
                 () -> DashCombat.auraRange, v -> combatChange(() -> DashCombat.auraRange = v.doubleValue()), DashCombatSettings.MIN_RANGE, DashCombatSettings.MAX_RANGE, .1));
         out.add(slider("combat.fov", "FOV", "", () -> DashCombat.auraFov,
@@ -752,11 +753,6 @@ final class DashModuleSettings {
                         text("Ворожі моби", "Враждебные мобы", "Hostile mobs"), passiveMobsLabel()), 0, 0, 0));
         out.add(toggle("combat.friends", text("Ігнорувати друзів", "Игнорировать друзей", "Ignore friends"), "",
                 () -> DashCombat.auraIgnoreFriends, v -> combatChange(() -> DashCombat.auraIgnoreFriends = v)));
-        out.add(toggle("combat.lockTarget", lockTargetLabel(),
-                text("Утримує поточну ціль, поки вона відповідає фільтрам",
-                        "Удерживает текущую цель, пока она соответствует фильтрам",
-                        "Keeps the current target while it matches the filters"),
-                () -> DashCombat.auraLockTarget, v -> combatChange(() -> DashCombat.auraLockTarget = v)));
         out.add(slider("combat.trackingExtra", trackingExtraLabel(),
                 text("Додаткова дистанція для стеження за ціллю", "Дополнительная дистанция для отслеживания цели",
                         "Additional distance for tracking a target"),
@@ -766,12 +762,26 @@ final class DashModuleSettings {
                 () -> DashCombat.auraOnlyCrits, v -> combatChange(() -> DashCombat.auraOnlyCrits = v)));
         out.add(toggle("combat.smartCriticals", smartCriticalsLabel(), smartCriticalsDescription(),
                 () -> DashCombat.auraSmartCriticals, v -> combatChange(() -> DashCombat.auraSmartCriticals = v)));
-        out.add(toggle("combat.requireAim", requireAimLabel(), "",
+        out.add(toggle("combat.requireAim", "Ray-Trace", text("Advanced за пінгу до 70 мс", "Advanced при пинге до 70 мс", "Advanced below 70 ms"),
                 () -> DashCombat.auraRequireAim, v -> combatChange(() -> DashCombat.auraRequireAim = v)));
         out.add(toggle("combat.sprint", text("Скидати спринт", "Сбрасывать спринт", "Reset sprint"), "",
                 () -> DashCombat.auraSprintReset, v -> combatChange(() -> DashCombat.auraSprintReset = v)));
         out.add(toggle("combat.shield", text("Ламати щит", "Ломать щит", "Shield breaker"), "",
                 () -> DashCombat.auraShieldBreaker, v -> combatChange(() -> DashCombat.auraShieldBreaker = v)));
+        out.add(toggle("combat.npcBots", "NPC / Bots", "",
+                () -> DashCombat.npcBots, v -> combatChange(() -> DashCombat.npcBots = v)));
+        out.add(toggle("combat.noCritsIfObsidian", text("Без критів біля обсидіану", "Без критов у обсидиана", "No crits near obsidian"), "",
+                () -> DashCombat.noCritsIfObsidian, v -> combatChange(() -> DashCombat.noCritsIfObsidian = v)));
+        out.add(toggle("combat.spaceOnly", text("Крити лише зі стрибком", "Криты только с прыжком", "Only on jump key"), "",
+                () -> DashCombat.spaceOnly, v -> combatChange(() -> DashCombat.spaceOnly = v)));
+        out.add(toggle("combat.shieldDesync", "Shield Desync", "",
+                () -> DashCombat.shieldDesync, v -> combatChange(() -> DashCombat.shieldDesync = v)));
+        out.add(toggle("combat.weaponOnly", text("Лише меч або сокира", "Только меч или топор", "Sword or axe only"), "",
+                () -> DashCombat.weaponOnly, v -> combatChange(() -> DashCombat.weaponOnly = v)));
+        out.add(toggle("combat.targetHud", "Target HUD", "",
+                () -> DashCombat.targetHud, v -> combatChange(() -> DashCombat.targetHud = v)));
+        out.add(toggle("combat.targetEsp", "Target ESP", "",
+                () -> DashCombat.targetEsp, v -> combatChange(() -> DashCombat.targetEsp = v)));
         attackFilters(out, "combat", () -> DashCombat.attackFilters,
                 filters -> combatChange(() -> DashCombat.attackFilters = filters));
     }
@@ -877,7 +887,14 @@ final class DashModuleSettings {
                 friends = DashCombat.auraIgnoreFriends, crits = DashCombat.auraOnlyCrits,
                 sprint = DashCombat.auraSprintReset, shield = DashCombat.auraShieldBreaker,
                 passiveMobs = DashCombat.auraPassiveMobs, smartCriticals = DashCombat.auraSmartCriticals,
-                lockTarget = DashCombat.auraLockTarget, requireAim = DashCombat.auraRequireAim;
+                requireAim = DashCombat.auraRequireAim;
+        boolean npcBots = DashCombat.npcBots;
+        boolean noCritsIfObsidian = DashCombat.noCritsIfObsidian;
+        boolean spaceOnly = DashCombat.spaceOnly;
+        boolean shieldDesync = DashCombat.shieldDesync;
+        boolean weaponOnly = DashCombat.weaponOnly;
+        boolean targetHud = DashCombat.targetHud;
+        boolean targetEsp = DashCombat.targetEsp;
         var filters = DashCombat.attackFilters;
         change.run();
         if (DashCombat.save()) return true;
@@ -887,7 +904,13 @@ final class DashModuleSettings {
         DashCombat.auraOnlyCrits = crits; DashCombat.auraSprintReset = sprint; DashCombat.auraShieldBreaker = shield;
         DashCombat.auraPassiveMobs = passiveMobs;
         DashCombat.auraSmartCriticals = smartCriticals;
-        DashCombat.auraLockTarget = lockTarget;
+        DashCombat.npcBots = npcBots;
+        DashCombat.noCritsIfObsidian = noCritsIfObsidian;
+        DashCombat.spaceOnly = spaceOnly;
+        DashCombat.shieldDesync = shieldDesync;
+        DashCombat.weaponOnly = weaponOnly;
+        DashCombat.targetHud = targetHud;
+        DashCombat.targetEsp = targetEsp;
         DashCombat.auraRequireAim = requireAim;
         DashCombat.auraTrackingExtra = trackingExtra;
         DashCombat.attackFilters = filters;
